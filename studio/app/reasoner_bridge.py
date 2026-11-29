@@ -35,6 +35,7 @@ from urllib.parse import urlsplit, urlunsplit
 from . import agent_copy
 from .config import Settings, is_loopback_http_url
 from .i18n import FALLBACK_LOCALE, normalize_locale
+from .output_guard import sanitize_payload, sanitize_tool_output, sanitize_tool_text
 
 TRANSPORT = Callable[[str, str, Dict[str, str], Dict[str, Any], float], Awaitable[Tuple[int, Any]]]
 MAX_FACTS_CHARS = 2400
@@ -378,7 +379,7 @@ class ReasonerBridge:
         """Same contract as :meth:`compose`, but exposing *why* the text came out."""
         self._calls += 1
         wanted_locale = self.resolve_locale(locale)
-        payload_facts = dict(facts or {})
+        payload_facts = dict(sanitize_payload(dict(facts or {})))
         template_text = self.copy.render(kind, payload_facts, locale=wanted_locale)
         started = self.clock()
 
@@ -523,12 +524,16 @@ class ReasonerTransportError(RuntimeError):
 
 
 def _fact_text(facts: Mapping[str, Any]) -> str:
-    """Compact, bounded, key-sorted JSON so identical facts render identically."""
+    """Compact, bounded, key-sorted JSON so identical facts render identically.
+
+    外部工具/文件/子 Agent 的文本可能夹带伪 ``::CB::`` 帧或零宽字符，因此序列化后统一
+    走 :func:`sanitize_tool_output`：中和帧前缀并用不可信边界包起来。
+    """
     try:
         text = json.dumps(dict(facts or {}), ensure_ascii=False, separators=(",", ":"), sort_keys=True, default=str)
     except (TypeError, ValueError):
         text = str(facts)
-    return text[:MAX_FACTS_CHARS] + ("…" if len(text) > MAX_FACTS_CHARS else "")
+    return sanitize_tool_output(text, source="agent_facts", max_chars=MAX_FACTS_CHARS)
 
 
 def _clean_reply(raw: Any) -> str:
@@ -537,7 +542,8 @@ def _clean_reply(raw: Any) -> str:
         return ""
     if isinstance(raw, (Mapping, list, tuple)):
         raw = json.dumps(raw, ensure_ascii=False)
-    text = _FENCE_RE.sub("", str(raw)).strip()
+    text = sanitize_tool_text(raw)
+    text = _FENCE_RE.sub("", text).strip()
     for left, right in _QUOTE_PAIRS:
         if len(text) >= 2 and text[0] == left and text[-1] == right:
             text = text[1:-1].strip()

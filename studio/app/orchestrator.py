@@ -60,6 +60,7 @@ from .database import (
     LedgerError,
     new_thread_id,
 )
+from .output_guard import sanitize_payload
 
 #: 编排器的稳定原因码。审计与 ``error_code`` 只写这些，绝不写正文。
 REASONS = (
@@ -105,6 +106,8 @@ TERMINAL_STATUSES = ("workspace_cleanup", "failed", "cancelled", "refused")
 
 PROFILE_FIELD_MAX = 64
 PROFILE_LIST_MAX = 32
+#: 资源白名单的单项上限：路径/命令/域名比展示字段长，64 字符会截断真实路径。
+PROFILE_RESOURCE_MAX = 512
 
 #: 内置能力的入参规格。``required`` 缺一项就是 ``bad_args``，多一项未知键也是 ——
 #: 未知键往往意味着调用方拼错了名字，静默吞掉只会让结果看着像"它真的这么回"。
@@ -243,12 +246,12 @@ def validate_args(capability: str, args: Optional[Mapping[str, Any]]) -> Dict[st
     return out
 
 
-def _profile_list(value: Any) -> List[str]:
+def _profile_list(value: Any, *, item_max: int = PROFILE_FIELD_MAX) -> List[str]:
     if not isinstance(value, (list, tuple)):
         return []
     out: List[str] = []
     for item in value[:PROFILE_LIST_MAX]:
-        text = _clean(item, PROFILE_FIELD_MAX)
+        text = _clean(item, item_max)
         if text and text not in out:
             out.append(text)
     return out
@@ -281,6 +284,22 @@ def normalize_profile(raw: Optional[Mapping[str, Any]]) -> Dict[str, Any]:
     retention = _clean(privacy.get("retention_mode"), 32)
     if retention not in RETENTION_MODES:
         retention = "user_owned"
+    # 显式白名单优先；旧画像的 files/network 就是同一份路径/域名列表的别名。
+    paths = (
+        _profile_list(permissions.get("allowed_paths"), item_max=PROFILE_RESOURCE_MAX)
+        if "allowed_paths" in permissions
+        else _profile_list(permissions.get("files"))
+    )
+    domains = (
+        _profile_list(permissions.get("allowed_domains"), item_max=PROFILE_RESOURCE_MAX)
+        if "allowed_domains" in permissions
+        else _profile_list(permissions.get("network"))
+    )
+    commands = (
+        _profile_list(permissions.get("allowed_commands"), item_max=PROFILE_RESOURCE_MAX)
+        if "allowed_commands" in permissions
+        else _profile_list(permissions.get("commands"), item_max=PROFILE_RESOURCE_MAX)
+    )
     return {
         "compute": {
             "preferred_node": _clean(compute.get("preferred_node"), PROFILE_FIELD_MAX),
@@ -292,9 +311,12 @@ def normalize_profile(raw: Optional[Mapping[str, Any]]) -> Dict[str, Any]:
             "memory_write_approval": privacy.get("memory_write_approval") is True,
         },
         "permissions": {
-            "files": _profile_list(permissions.get("files")),
+            "files": paths,
             "browser": _profile_list(permissions.get("browser")),
-            "network": _profile_list(permissions.get("network")),
+            "network": domains,
+            "allowed_paths": paths,
+            "allowed_commands": commands,
+            "allowed_domains": domains,
         },
     }
 
@@ -558,7 +580,7 @@ class Orchestrator:
                 started,
             )
         try:
-            blob = _dump_result(outcome)
+            blob = _dump_result(dict(sanitize_payload(outcome)))
         except OrchestratorError as exc:
             # 体积闸在 await 之后抛：不在这里收口的话，这一行会永远停在 running。
             return self._settle_failed(task, exc, started)
@@ -1052,7 +1074,7 @@ class Orchestrator:
             "bot_id": str(task.get("target_bot_id") or ""),
             "origin_bot_id": str(task.get("origin_bot_id") or ""),
             "capability": str(task.get("capability") or ""),
-            "args": dict(payload),
+            "args": dict(sanitize_payload(dict(payload))),
             "correlation_id": str(task.get("correlation_id") or ""),
             "hops": int(task.get("hops") or 1),
             "deadline_seconds": float(task.get("timeout_seconds") or 0.0),

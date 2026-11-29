@@ -1,10 +1,11 @@
 """``python3 -m app.main --self-test`` 的全量自检运行器。
 
-分组设计（27 组，按运行顺序；权威清单见文件末尾的 ``SELF_TEST_GROUPS``）：
+分组设计（28 组，按运行顺序；权威清单见文件末尾的 ``SELF_TEST_GROUPS``）：
 配置与权限、SQLite 账本、WebSocket 协议帧、进程监督、开通初始化、规则引擎、
 路由引擎、网关管线、插件总线、预设模板与破冰引导、开发者 Open API、Web 后台、
 i18n 完整性、Web 实时链路、隐私邀请链接、跨 Agent 编排、二维码诊断降级、冷备往返、
-生态卡片、.ics、安装脚本与交付物纪律、Mac 节点、A2A、访客门户、替身引擎与替身面板。
+生态卡片、.ics、安装脚本与交付物纪律、Mac 节点、A2A、访客门户、替身引擎与替身面板、
+安全边界。
 
 自检只依赖 ``studio/tests/fake_popopx_cli.py``（一个同样讲真协议的本地替身），
 因此不需要真实的 ``popopx-cli``，也不会连接任何 SMP 服务器。
@@ -4849,7 +4850,8 @@ def group_agent_console(test: SelfTest, h: Harness) -> None:
     t.eq("执行画像随 Bot 导出", named["execution"],
          {"compute": {"preferred_node": "", "isolation": "process", "max_runtime_seconds": 120.0},
           "privacy": {"retention_mode": "user_owned", "memory_write_approval": False},
-          "permissions": {"files": [], "browser": [], "network": []}})
+          "permissions": {"files": [], "browser": [], "network": [],
+                          "allowed_paths": [], "allowed_commands": [], "allowed_domains": []}})
     t.eq("任务账本四段随 Bot 导出", sorted(named["tasks"]),
          ["active_grants", "by_capability", "by_status", "total"])
     t.eq("尚未发卡时卡片表为空", named["task_cards"], [])
@@ -6074,8 +6076,9 @@ def group_orchestration(test: SelfTest, h: Harness) -> None:
           "max_runtime_seconds": DEFAULT_MAX_RUNTIME_SECONDS})
     t.eq("默认隐私两段", defaults["privacy"],
          {"retention_mode": "user_owned", "memory_write_approval": False})
-    t.eq("默认权限三段全空", defaults["permissions"],
-         {"files": [], "browser": [], "network": []})
+    t.eq("默认权限六段全空", defaults["permissions"],
+         {"files": [], "browser": [], "network": [],
+          "allowed_paths": [], "allowed_commands": [], "allowed_domains": []})
     t.eq("非映射输入回默认画像", normalize_profile("nope"), defaults)
     clamped = normalize_profile({
         "compute": {"preferred_node": "n" * 80, "isolation": "vm", "max_runtime_seconds": 999},
@@ -6089,8 +6092,25 @@ def group_orchestration(test: SelfTest, h: Harness) -> None:
     t.eq("未知留存回 user_owned", clamped["privacy"]["retention_mode"], "user_owned")
     t.eq("字符串 'true' 不是布尔真", clamped["privacy"]["memory_write_approval"], False)
     t.eq("权限列表去重且剔空", clamped["permissions"]["files"], ["/a", "x" * 64])
+    t.eq("旧 files 与 allowed_paths 同源", clamped["permissions"]["allowed_paths"],
+         clamped["permissions"]["files"])
     t.eq("非列表权限字段落空", clamped["permissions"]["browser"], [])
     t.eq("列表里的数字转成字符串", clamped["permissions"]["network"], ["1", "smp1"])
+    t.eq("旧 network 与 allowed_domains 同源", clamped["permissions"]["allowed_domains"],
+         clamped["permissions"]["network"])
+    t.eq("未配置命令白名单为空", clamped["permissions"]["allowed_commands"], [])
+    explicit = normalize_profile({"permissions": {
+        "allowed_paths": ["/srv/out", "/srv/out", ""],
+        "allowed_commands": ["git status", "git status"],
+        "allowed_domains": ["*.popopx.im"],
+        "files": ["/old"],
+        "network": ["old.example"],
+    }})["permissions"]
+    t.eq("显式 allowed_paths 覆盖旧 files", explicit["allowed_paths"], ["/srv/out"])
+    t.eq("旧 files 跟随显式列表导出", explicit["files"], ["/srv/out"])
+    t.eq("显式命令去重", explicit["allowed_commands"], ["git status"])
+    t.eq("显式域名覆盖旧 network", explicit["allowed_domains"], ["*.popopx.im"])
+    t.eq("旧 network 跟随显式列表导出", explicit["network"], ["*.popopx.im"])
     t.eq("运行时长有下限",
          normalize_profile({"compute": {"max_runtime_seconds": 0.01}})["compute"]["max_runtime_seconds"],
          MIN_RUNTIME_SECONDS)
@@ -6961,6 +6981,7 @@ SELF_TEST_GROUPS: Dict[str, Callable[[SelfTest, Harness], None]] = {
     "guest_portal": _external_group("selftest_guest", "guest_portal"),
     "agent_engine": _external_group("selftest_agent_engine", "agent_engine"),
     "agent_console": group_agent_console,
+    "security": _external_group("selftest_security", "security"),
 }
 
 

@@ -54,6 +54,7 @@ from .agent_task_cards import (
 from .bot_supervisor import BotPaths, parse_chat_ref
 from .config import SECURE_FILE_MODE, Settings, load_settings
 from .database import Database
+from .deliverables import MANIFEST_NAME, manifest_metadata, purge_staged, stage_deliverables
 from .eco_cards import (
     CALLBACK_ALT,
     CALLBACK_APPROVE,
@@ -68,7 +69,16 @@ from .i18n import normalize_locale, t as translate
 from .mac_node_bridge import CACHE_SOURCE, MacNodeBridge, iso_utc
 from .needle3_runtime import DEFAULT_DURATION_MINUTES, Extraction, NeedleRuntime, ToolCall
 from .orchestrator import OrchestratorError, normalize_profile
+from .output_guard import sanitize_payload, sanitize_tool_text, sanitize_untrusted_text
 from .reasoner_bridge import ReasonerBridge
+from .resource_policy import (
+    DEFAULT_TTL_SECONDS as RESOURCE_TTL_SECONDS,
+    PolicyError,
+    ResourceGate,
+    is_resource_receipt_text,
+    path_allowed,
+    resource_scope,
+)
 
 log = logging.getLogger("popopx.studio.agent")
 
@@ -129,9 +139,20 @@ class ExecutionProfile:
     max_runtime_seconds: float = 120.0
     retention_mode: str = "user_owned"
     memory_write_approval: bool = False
-    files: List[str] = field(default_factory=list)
+    allowed_paths: List[str] = field(default_factory=list)
+    allowed_commands: List[str] = field(default_factory=list)
+    allowed_domains: List[str] = field(default_factory=list)
     browser: List[str] = field(default_factory=list)
-    network: List[str] = field(default_factory=list)
+
+    @property
+    def files(self) -> List[str]:
+        """旧字段别名：``files`` 与 ``allowed_paths`` 是同一份列表。"""
+        return self.allowed_paths
+
+    @property
+    def network(self) -> List[str]:
+        """旧字段别名：``network`` 与 ``allowed_domains`` 是同一份列表。"""
+        return self.allowed_domains
 
     @classmethod
     def from_mapping(cls, raw: Optional[Mapping[str, Any]]) -> "ExecutionProfile":
@@ -145,9 +166,10 @@ class ExecutionProfile:
             max_runtime_seconds=float(compute["max_runtime_seconds"]),
             retention_mode=str(privacy["retention_mode"]),
             memory_write_approval=bool(privacy["memory_write_approval"]),
-            files=list(permissions["files"]),
+            allowed_paths=list(permissions["allowed_paths"]),
+            allowed_commands=list(permissions["allowed_commands"]),
+            allowed_domains=list(permissions["allowed_domains"]),
             browser=list(permissions["browser"]),
-            network=list(permissions["network"]),
         )
 
     def as_mapping(self) -> Dict[str, Any]:
@@ -162,9 +184,12 @@ class ExecutionProfile:
                 "memory_write_approval": self.memory_write_approval,
             },
             "permissions": {
-                "files": list(self.files),
+                "files": list(self.allowed_paths),
                 "browser": list(self.browser),
-                "network": list(self.network),
+                "network": list(self.allowed_domains),
+                "allowed_paths": list(self.allowed_paths),
+                "allowed_commands": list(self.allowed_commands),
+                "allowed_domains": list(self.allowed_domains),
             },
         }
 
@@ -257,6 +282,29 @@ def _decision(kind: str, reply: str = "", *, status: str = "", **meta: Any) -> D
 
 def _clean(value: Any, limit: int) -> str:
     return str(value or "").strip()[:limit]
+
+
+def _size_label(size_bytes: Any) -> str:
+    """卡片/聊天里的人类可读大小；精确字节数仍以清单文件为准。"""
+    try:
+        size = float(size_bytes)
+    except (TypeError, ValueError):
+        return "0 B"
+    if size < 0:
+        size = 0.0
+    for unit in ("B", "KiB", "MiB", "GiB"):
+        if size < 1024 or unit == "GiB":
+            return f"{size:.0f} {unit}" if unit == "B" else f"{size:.1f} {unit}"
+        size /= 1024
+    return f"{size:.0f} B"
+
+
+def _file_sha256(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
 
 
 def _number(value: Any, fallback: float) -> float:
@@ -414,6 +462,11 @@ class AgentRuntime:
         self._task_cards: Dict[str, str] = {}
         #: 任务 id → 首次签名回执绑定的 Ed25519 公钥；同一任务换钥视为冒充。
         self._agent_receipt_keys: Dict[str, str] = {}
+        #: 资源审批卡 → 卡片 id；决定后同样就地改写。
+        self._resource_cards: Dict[str, str] = {}
+        #: 任务 id → 已暂存成果（含清单与哈希）；只在清理回调与结果卡之间存活。
+        self._deliverables: Dict[str, Dict[str, Any]] = {}
+        self.resources = ResourceGate(audit=self._audit, clock=clock, ttl_seconds=RESOURCE_TTL_SECONDS)
         self._task_card_tasks: set[asyncio.Task] = set()
         self._counts = {
             "handled": 0,
@@ -559,6 +612,238 @@ class AgentRuntime:
             except Exception as exc:  # noqa: BLE001 - 画像读不到就退回最保守的默认画像
                 self._fail("execution_profile", exc)
         return ExecutionProfile.from_mapping(raw).as_mapping()
+
+    # --------------------------------------------------------- 资源白名单
+    def resource_hmac_secret(self) -> bytes:
+        """资源审批 HMAC 的本地主密钥；读不到就返回空串（验签必然失败）。"""
+        try:
+            return str(self.settings.ensure_a2a_secret()).encode("utf-8")
+        except Exception as exc:  # noqa: BLE001 - 没有密钥就不放行
+            self._fail("resource_secret", exc)
+            return b""
+
+    async def request_resource(
+        self,
+        bot_id: str,
+        kind: str,
+        value: Any,
+        *,
+        operation: str = "",
+        source: str = "",
+        task_id: str = "",
+        profile: Optional[Mapping[str, Any]] = None,
+        base_dir: Any = "",
+    ) -> Dict[str, Any]:
+        """三级白名单的运行时入口。
+
+        白名单内直接放行；越界则登记一条待审批请求并推卡。若同一请求此前已被签名
+        批准且尚未消费，这里消费掉那一张「单次通行证」后放行 —— 第二次再来就必须
+        重新审批。
+        """
+        bot_id = _clean(bot_id, 64)
+        paths = BotPaths.for_bot(self.settings, bot_id)
+        base = str(base_dir or paths.root)
+        implicit = [str(paths.files_dir)] if _clean(kind, 16).lower() == "file" else []
+        profile_map = dict(profile) if isinstance(profile, Mapping) else self.execution_profile(bot_id)
+        approved = self.resources.find_approved(
+            bot_id, kind, value, operation=operation, base_dir=base
+        )
+        if approved:
+            try:
+                grant = self.resources.consume(str(approved.get("id")), bot_id=bot_id)
+            except PolicyError:
+                grant = None
+            if grant is not None:
+                self._audit("lifecycle", "resource_grant_consumed", bot_id=bot_id,
+                            detail=f"{grant.get('kind')} {grant.get('operation')}",
+                            data={"request_id": grant.get("id"), "kind": grant.get("kind")})
+                return {"allowed": True, "status": "approved_once",
+                        "request_id": str(grant.get("id")), "request": grant}
+        try:
+            outcome = self.resources.request(
+                bot_id, profile_map, kind, value,
+                operation=operation, source=source, task_id=task_id,
+                base_dir=base, implicit_paths=implicit,
+            )
+        except PolicyError as exc:
+            self._audit("lifecycle", "resource_denied", bot_id=bot_id, level="warn",
+                        detail=exc.code, data={"kind": _clean(kind, 16), "source": source})
+            return {"allowed": False, "status": "denied", "reason": exc.code, "request_id": ""}
+        if outcome.get("status") == "awaiting_user":
+            request = dict(outcome.get("request") or {})
+            pushed = await self._push_resource_approval(bot_id, request)
+            outcome["card_pushed"] = pushed
+        return outcome
+
+    async def consume_resource(self, bot_id: str, request_id: str) -> Dict[str, Any]:
+        """显式消费一张已批准通行证；executor 应在真正执行前调用。"""
+        grant = self.resources.consume(request_id, bot_id=bot_id)
+        self._audit("lifecycle", "resource_grant_consumed", bot_id=bot_id,
+                    detail=f"{grant.get('kind')} {grant.get('operation')}",
+                    data={"request_id": grant.get("id"), "kind": grant.get("kind")})
+        return grant
+
+    async def _push_resource_approval(self, bot_id: str, request: Mapping[str, Any]) -> bool:
+        request_id = _clean(request.get("id"), 64)
+        if not request_id:
+            return False
+        row = self.preferences.load(bot_id)
+        language = normalize_locale(self.locale_for(bot_id, row))
+        label = f"resource.{_clean(request.get('kind'), 16) or 'unknown'}"
+        scope = resource_scope(request)
+        allow = ", ".join(str(item) for item in list(request.get("allowlist") or ())) or "-"
+        title = render_copy("task_approval_title", {"task": label}, locale=language)
+        body = (
+            f"{render_copy('task_approval_body', {'capability': label, 'scope': scope}, locale=language)}\n"
+            f"TARGET: {_clean(request.get('value'), 500) or '-'}\n"
+            f"ALLOWLIST: {_clean(allow, 500)}\n"
+            f"SOURCE: {_clean(request.get('source'), 80) or '-'}\n"
+            f"REQUEST: {request_id}"
+        )
+        fields = [
+            {"k": "RESOURCE", "v": _clean(request.get("kind"), 32)},
+            {"k": "OPERATION", "v": _clean(request.get("operation"), 32)},
+            {"k": "TARGET", "v": _clean(request.get("value"), 240), "mono": True},
+            {"k": "ALLOWLIST", "v": _clean(allow, 240)},
+            {"k": "SOURCE", "v": _clean(request.get("source"), 80) or "-"},
+            {"k": "ID", "v": request_id, "mono": True},
+        ]
+        synthetic = {
+            "id": request_id,
+            "status": "awaiting_user",
+            "outcome": "pending",
+            "retention_mode": "user_owned",
+            "capability": label,
+        }
+        try:
+            card, frame = task_approval_card(
+                synthetic,
+                title=_clean(title, 120),
+                body=_clean(body, 2000),
+                fields=fields,
+                scope=scope,
+                approve_label=translate("admin", language, "orch_approve"),
+                reject_label=translate("admin", language, "orch_cancel"),
+                ttl_seconds=float(request.get("ttl_seconds") or RESOURCE_TTL_SECONDS),
+                visible_text=_clean(title, 120),
+            )
+        except Exception as exc:  # noqa: BLE001
+            self._fail("resource_approval_card", exc, bot_id=bot_id)
+            return False
+        target = self.owner_chat(bot_id)
+        if not target:
+            self._audit("card", "resource_card_not_pushed", bot_id=bot_id, level="warn",
+                        detail=f"未配置主人会话，资源请求 {request_id} 无处可发")
+            return False
+        if not await self._send(bot_id, target, frame):
+            return False
+        self._resource_cards[request_id] = _clean(card.get("id"), 64)
+        self._counts["task_cards"] += 1
+        self._audit("card", "resource_approval_pushed", bot_id=bot_id, chat_ref=target,
+                    detail=f"{request_id} {label}",
+                    data={"request_id": request_id, "kind": _clean(request.get("kind"), 16)})
+        return True
+
+    async def _update_resource_card(
+        self, bot_id: str, request: Mapping[str, Any], approved: bool
+    ) -> bool:
+        request_id = _clean(request.get("id"), 64)
+        card_id = self._resource_cards.pop(request_id, "")
+        if not request_id or not card_id:
+            return False
+        row = self.preferences.load(bot_id)
+        language = normalize_locale(self.locale_for(bot_id, row))
+        label = f"resource.{_clean(request.get('kind'), 16) or 'unknown'}"
+        outcome = "APPROVED" if approved else "DENIED"
+        title = render_copy("task_result_title", {"outcome": outcome, "task": label}, locale=language)
+        body = (
+            f"{label}:{_clean(request.get('operation'), 32)}\n"
+            f"TARGET: {_clean(request.get('value'), 500) or '-'}\n"
+            f"METHOD: {_clean(request.get('method'), 16) or '-'}\n"
+            f"REQUEST: {request_id}"
+        )
+        synthetic = {
+            "id": request_id,
+            "status": "completed" if approved else "cancelled",
+            "outcome": "succeeded" if approved else "failed",
+            "retention_mode": "user_owned",
+            "capability": label,
+        }
+        try:
+            _card, frame = task_result_card(
+                synthetic,
+                title=_clean(title, 120),
+                body=_clean(body, 2000),
+                summary=f"{label} {outcome.lower()}",
+                fields=[{"k": "ID", "v": request_id, "mono": True}],
+                card_id=card_id,
+                update=True,
+            )
+        except Exception as exc:  # noqa: BLE001
+            self._fail("resource_result_card", exc, bot_id=bot_id)
+            return False
+        target = self.owner_chat(bot_id)
+        if not target or not await self._send(bot_id, target, frame):
+            return False
+        self._counts["task_cards"] += 1
+        self._audit("card", "resource_result_pushed", bot_id=bot_id, chat_ref=target,
+                    detail=f"{request_id} {outcome}",
+                    data={"request_id": request_id, "approved": approved})
+        return True
+
+    async def _resolve_resource_receipt(
+        self, bot_id: str, request_id: str, text: str, *, chat_ref: str = "", hmac_receipt: bool = False
+    ) -> str:
+        record = self.resources.get(request_id)
+        if record is None:
+            self._audit("card", "resource_receipt_unknown", bot_id=bot_id, level="warn",
+                        chat_ref=chat_ref, detail=f"资源回执指向未知请求 {request_id}")
+            return ""
+        owner = self.owner_chat(bot_id)
+        if owner and chat_ref and chat_ref != owner:
+            self._audit("card", "resource_receipt_wrong_chat", bot_id=bot_id, level="warn",
+                        chat_ref=chat_ref, detail=f"{request_id} != {owner}")
+            return ""
+        secret = self.resource_hmac_secret() if hmac_receipt else b""
+        try:
+            resolved = self.resources.verify_and_resolve(
+                request_id, text, bot_id=bot_id, secret=secret
+            )
+        except PolicyError as exc:
+            self._audit("card", "resource_receipt_rejected", bot_id=bot_id, level="warn",
+                        chat_ref=chat_ref, detail=f"{request_id} {exc.code}")
+            return ""
+        approved = str(resolved.get("status")) == "approved"
+        self._counts["task_approvals" if approved else "task_declines"] += 1
+        self._audit("lifecycle", "resource_approved" if approved else "resource_denied",
+                    bot_id=bot_id, chat_ref=chat_ref,
+                    detail=f"{request_id} {resolved.get('kind')}",
+                    data={"request_id": request_id, "method": resolved.get("method"),
+                          "signer": str(resolved.get("signer") or "")[:12]})
+        await self._update_resource_card(bot_id, resolved, approved)
+        return ""
+
+    async def handle_resource_receipt(self, bot_id: str, text: str, *, chat_ref: str = "") -> str:
+        from .resource_policy import parse_resource_receipt
+
+        parsed = parse_resource_receipt(text)
+        if parsed is None:
+            self._audit("card", "resource_receipt_invalid", bot_id=bot_id, level="warn",
+                        chat_ref=chat_ref, detail="HMAC 回执形状不合法")
+            return ""
+        return await self._resolve_resource_receipt(
+            bot_id, parsed["request"], text, chat_ref=chat_ref, hmac_receipt=True
+        )
+
+    async def handle_resource_callback(
+        self, bot_id: str, kind: str, ref: str, *, chat_ref: str = ""
+    ) -> str:
+        """旧式 ``::CB::ppxok_rq_…`` 没有签名，永远不能放行资源请求。"""
+        if self.resources.get(ref) is None:
+            return ""
+        self._audit("card", "resource_callback_unsigned", bot_id=bot_id, level="warn",
+                    chat_ref=chat_ref, detail=f"{ref} {kind}")
+        return ""
 
     def bot(self, bot_id: str) -> Dict[str, Any]:
         if self.db is None or not bot_id:
@@ -898,6 +1183,12 @@ class AgentRuntime:
             self._counts["handled"] += 1
             return _decision("agent_receipt", reply)
 
+        # HMAC 资源审批回执是新帧类型，必须在普通消息/旧回执之前分流。
+        if is_resource_receipt_text(text):
+            reply = await self.handle_resource_receipt(bot_id, text, chat_ref=chat_ref)
+            self._counts["handled"] += 1
+            return _decision("resource_receipt", reply)
+
         # 机器回执（::CB:: / ::REF:: / ::SSO_SCAN::）只有编排层认得。放任它流到别的插件，
         # 机器人的话就会被当成主人说的话再回答一遍。
         if is_uplink_text(text):
@@ -1174,13 +1465,50 @@ class AgentRuntime:
 
     async def _summarize(self, call: ToolCall, actor: Dict[str, Any]) -> Dict[str, Any]:
         args = dict(call.arguments)
+        bot_id = actor["bot_id"]
+        profile = self.execution_profile(bot_id)
+        allowed_paths = list((profile.get("permissions") or {}).get("allowed_paths") or ())
+        ref = str(args.get("file_ref") or args.get("file_name") or "")
+        max_items = int(min(MAX_SUMMARY_ITEMS, max(1, _number(args.get("max_items"), 6))))
         facts = summarize_workspace_file(
             self.settings,
-            actor["bot_id"],
-            str(args.get("file_ref") or args.get("file_name") or ""),
-            max_items=int(min(MAX_SUMMARY_ITEMS, max(1, _number(args.get("max_items"), 6)))),
+            bot_id,
+            ref,
+            max_items=max_items,
+            allowed_paths=allowed_paths,
         )
         locale = actor["locale"]
+        if facts.get("reason") == "policy":
+            decision = await self.request_resource(
+                bot_id,
+                "file",
+                str(facts.get("path") or ""),
+                operation="read",
+                source="workspace.summarize_file",
+                base_dir=BotPaths.for_bot(self.settings, bot_id).root,
+            )
+            if decision.get("allowed"):
+                facts = summarize_workspace_file(
+                    self.settings,
+                    bot_id,
+                    ref,
+                    max_items=max_items,
+                    allowed_paths=allowed_paths,
+                    granted_paths=[str(facts.get("path") or "")],
+                )
+            else:
+                scope = f"file:read target={_clean(facts.get('path'), 180)} allow={','.join(allowed_paths) or '-'}"
+                reply = render_copy(
+                    "task_approval_body",
+                    {"capability": "resource.file", "scope": scope[:240]},
+                    locale=locale,
+                )
+                return _decision(
+                    "summarize_pending_approval",
+                    reply,
+                    reason="resource_approval",
+                    request_id=str(decision.get("request_id") or ""),
+                )
         if not facts.get("ok"):
             files = ", ".join(facts.get("available") or []) or "-"
             reply = (
@@ -1341,9 +1669,11 @@ class AgentRuntime:
         if self.db is None:
             return ""
         # 任务卡片的回执与日历提案的回执共用同一个通道，靠 ref 前缀分流：
-        # ``tk_…`` 归编排器任务，``pr_…`` 才是提案。
+        # ``tk_…`` 归编排器任务，``rq_…`` 是资源审批（无签名，必须拒绝），``pr_…`` 才是提案。
         if ref.startswith(TASK_REF_PREFIX):
             return await self.handle_task_callback(bot_id, kind, ref, chat_ref=chat_ref)
+        if ref.startswith("rq_"):
+            return await self.handle_resource_callback(bot_id, kind, ref, chat_ref=chat_ref)
         record = self.db.get_proposal(ref)
         row = self.preferences.load(bot_id)
         language = self.locale_for(bot_id, row)
@@ -1592,21 +1922,111 @@ class AgentRuntime:
                     detail=f"{task_id} {label}", data={"task_id": task_id, "capability": label})
         return True
 
-    async def _push_task_result(self, bot_id: str, task: Mapping[str, Any]) -> bool:
-        """任务落定后把当初那张审批卡就地改写成结果卡。
+    def _task_origin_chat(self, bot_id: str, task: Mapping[str, Any]) -> str:
+        """任务发起会话：优先任务入参里显式带的引用，其次才是主人的默认会话。"""
+        args = task.get("args")
+        if not isinstance(args, Mapping):
+            args = {}
+        for key in ("origin_chat_ref", "chat_ref", "origin_chat", "reply_to"):
+            ref = self._owner_ref(args.get(key))
+            if ref:
+                return ref
+        return self.owner_chat(bot_id)
 
-        只有推过审批卡的任务才发结果卡：后台派发与扇出本来就不产生气泡，结果在任务
-        账本（``GET /api/v1/tasks/<id>``）里查，不拿聊天窗口当流水线。
+    async def _deliver_task_deliverables(
+        self,
+        bot_id: str,
+        task: Mapping[str, Any],
+        staged: Mapping[str, Any],
+        target: str,
+    ) -> int:
+        """把暂存成果与清单逐份发到发起会话，零留存随后整目录清除。
+
+        发送前重算 SHA-256 并与清单比对：暂存后被替换/截断的文件不会冒充成果发出去。
+        审计只写文件名、大小、哈希，永不写文件正文。
+        """
+        task_id = _clean(task.get("id"), 64)
+        correlation_id = _clean(task.get("correlation_id"), 64)
+        files = list(staged.get("files") or ())
+        manifest = dict(staged.get("manifest") or {})
+        metadata = manifest_metadata(staged)
+        if not task_id or not files:
+            self._deliverables.pop(task_id, "")
+            return 0
+        delivered = 0
+        if self.sender is None or not target:
+            self._audit("orchestrator", "deliverable_skipped", bot_id=bot_id, level="warn",
+                        correlation_id=_clean(task.get("correlation_id"), 64),
+                        detail=f"{task_id} 无发送通道或发起会话", data={"task_id": task_id})
+        else:
+            for item in files:
+                path = Path(str(item.get("staged_path") or ""))
+                name = _clean(item.get("name"), 120)
+                sha = _clean(item.get("sha256"), 64)
+                try:
+                    actual = _file_sha256(path)
+                except OSError:
+                    actual = ""
+                if not actual or actual != sha:
+                    self._audit("orchestrator", "deliverable_hash_mismatch", bot_id=bot_id,
+                                level="error", correlation_id=correlation_id,
+                                detail=f"{task_id} {name}",
+                                data={"task_id": task_id, "name": name})
+                    continue
+                caption = f"{name} · {_size_label(item.get('size_bytes'))} · SHA-256 {actual[:16]}…"
+                if await self._send(bot_id, target, content={"type": "file", "text": caption},
+                                    file_path=str(path)):
+                    delivered += 1
+                else:
+                    self._audit("orchestrator", "deliverable_send_failed", bot_id=bot_id,
+                                level="warn", chat_ref=target, correlation_id=correlation_id,
+                                detail=f"{task_id} {name}",
+                                data={"task_id": task_id, "name": name})
+            if manifest.get("staged_path"):
+                mpath = Path(str(manifest["staged_path"]))
+                try:
+                    actual = _file_sha256(mpath)
+                except OSError:
+                    actual = ""
+                if actual and actual == _clean(manifest.get("sha256"), 64):
+                    caption = f"{MANIFEST_NAME} · {metadata['count']} file(s) · SHA-256 {actual[:16]}…"
+                    if await self._send(bot_id, target, content={"type": "file", "text": caption},
+                                        file_path=str(mpath)):
+                        delivered += 1
+                else:
+                    self._audit("orchestrator", "deliverable_hash_mismatch", bot_id=bot_id,
+                                level="error", correlation_id=correlation_id,
+                                detail=f"{task_id} manifest",
+                                data={"task_id": task_id, "name": MANIFEST_NAME})
+        self._audit("orchestrator", "deliverable_delivered", bot_id=bot_id,
+                    chat_ref=target, correlation_id=correlation_id,
+                    detail=f"{task_id} {delivered}/{len(files) + 1}",
+                    data={"task_id": task_id, **metadata})
+        if _clean(task.get("retention_mode"), 32) == "zero_retention":
+            purged = purge_staged(self.settings, bot_id, task_id)
+            self._audit("orchestrator", "deliverable_purged", bot_id=bot_id,
+                        level="info" if purged else "warn", correlation_id=correlation_id,
+                        detail=f"{task_id} purged={purged}", data={"task_id": task_id, **metadata})
+        self._deliverables.pop(task_id, "")
+        return delivered
+
+    async def _push_task_result(self, bot_id: str, task: Mapping[str, Any]) -> bool:
+        """任务落定后把当初那张审批卡就地改写成结果卡，并把成果发回发起会话。
+
+        只有推过审批卡的任务才改卡片；但带成果的任务即使没有审批卡（后台/API 派发）
+        也会在发起会话里新建一张结果卡。非成果任务仍不产生气泡，结果在任务账本里查。
         """
         task_id = _clean(task.get("id"), 64)
         card_id = self._task_cards.pop(task_id, "") if task_id else ""
-        if not task_id or not card_id:
+        staged = self._deliverables.get(task_id) or {}
+        has_files = bool(staged.get("files"))
+        if not task_id or (not card_id and not has_files):
             return False
         row = self.preferences.load(bot_id)
         language = normalize_locale(self.locale_for(bot_id, row))
         label = _task_label(task)
         mode = _clean(task.get("retention_mode"), 32) or "user_owned"
-        summary = task_result_summary(task)
+        summary = sanitize_tool_text(_clean(task_result_summary(task), 2000))
         outcome = _clean(task.get("outcome"), 16) or "pending"
         if outcome == "succeeded":
             # 成功结果的第二行永远说明留存去向：零留存时正文就是那句「结果未落盘」，
@@ -1621,14 +2041,30 @@ class AgentRuntime:
             body = f"{summary}\n{sentence}" if summary else sentence
         else:
             body = summary or _clean(task.get("error_code"), 40) or _clean(task.get("status"), 32)
-        title = render_copy("task_result_title", {"outcome": outcome.upper(), "task": label}, locale=language)
         fields = [
             {"k": translate("admin", language, "orch_capability"), "v": label},
             {"k": translate("admin", language, "orch_latency"),
              "v": f"{_number(task.get('latency_ms'), 0.0):.0f} ms"},
             {"k": "ID", "v": task_id, "mono": True},
         ]
-        try:
+        metadata = manifest_metadata(staged) if has_files else {}
+        if has_files:
+            body = f"{body}\nFiles: {metadata['count']} · {_size_label(metadata['total_bytes'])} · " \
+                   f"manifest SHA-256 {metadata['manifest_sha256'][:16]}…"
+            for item in list(staged.get("files") or ())[:4]:
+                fields.append({
+                    "k": _clean(item.get("name"), 80),
+                    "v": f"{_size_label(item.get('size_bytes'))} · sha256:{_clean(item.get('sha256'), 64)[:16]}…",
+                })
+            if len(fields) < 8:
+                fields.append({
+                    "k": "MANIFEST",
+                    "v": f"{metadata['count']} file(s) · sha256:{metadata['manifest_sha256'][:16]}…",
+                    "mono": True,
+                })
+        title = render_copy("task_result_title", {"outcome": outcome.upper(), "task": label}, locale=language)
+
+        def _frame(update: bool, use_card: str) -> str:
             _card, frame = task_result_card(
                 task,
                 title=_clean(title, 120),
@@ -1636,19 +2072,46 @@ class AgentRuntime:
                 summary=summary,
                 fields=fields,
                 latency_ms=_number(task.get("latency_ms"), 0.0),
-                card_id=card_id,
-                update=True,
+                card_id=use_card,
+                update=update,
+                visible_text=_clean(title, 120) if not update else "",
             )
+            return frame
+
+        owner = self.owner_chat(bot_id)
+        origin = self._task_origin_chat(bot_id, task) if has_files else owner
+        target = origin or owner
+        if not target:
+            return False
+        sent_any = False
+        try:
+            if card_id and owner:
+                if await self._send(bot_id, owner, _frame(True, card_id)):
+                    sent_any = True
+                    self._counts["task_cards"] += 1
+                    self._audit("card", "task_result_pushed", bot_id=bot_id, chat_ref=owner,
+                                detail=f"{task_id} {outcome}",
+                                data={"task_id": task_id, "status": _clean(task.get("status"), 32)})
+            if has_files and target != owner:
+                if await self._send(bot_id, target, _frame(False, "")):
+                    sent_any = True
+                    self._counts["task_cards"] += 1
+                    self._audit("card", "task_result_pushed", bot_id=bot_id, chat_ref=target,
+                                detail=f"{task_id} {outcome} (origin)",
+                                data={"task_id": task_id, "status": _clean(task.get("status"), 32)})
+            elif has_files and not card_id:
+                if await self._send(bot_id, target, _frame(False, "")):
+                    sent_any = True
+                    self._counts["task_cards"] += 1
+                    self._audit("card", "task_result_pushed", bot_id=bot_id, chat_ref=target,
+                                detail=f"{task_id} {outcome}",
+                                data={"task_id": task_id, "status": _clean(task.get("status"), 32)})
         except Exception as exc:  # noqa: BLE001
             self._fail("task_result_card", exc, bot_id=bot_id)
-            return False
-        target = self.owner_chat(bot_id)
-        if not target or not await self._send(bot_id, target, frame):
-            return False
-        self._counts["task_cards"] += 1
-        self._audit("card", "task_result_pushed", bot_id=bot_id, chat_ref=target,
-                    detail=f"{task_id} {outcome}", data={"task_id": task_id, "status": _clean(task.get("status"), 32)})
-        return True
+        if has_files:
+            delivered = await self._deliver_task_deliverables(bot_id, task, staged, target)
+            return sent_any or delivered > 0
+        return sent_any
 
     async def push_task_progress(
         self,
@@ -1771,7 +2234,16 @@ class AgentRuntime:
         if self.db is None:
             return ""
         task = self.db.get_task(task_id)
-        if task is None or str(task.get("origin_bot_id")) != str(bot_id):
+        if task is None:
+            # 资源审批复用同一个 Ed25519 信封，只是 task 字段填请求号（rq_…）。
+            if self.resources.get(task_id) is not None:
+                return await self._resolve_resource_receipt(
+                    bot_id, task_id, text, chat_ref=chat_ref, hmac_receipt=False
+                )
+            self._audit("card", "agent_receipt_unknown", bot_id=bot_id, level="warn",
+                        chat_ref=chat_ref, detail=f"回执指向未知任务 {task_id}")
+            return ""
+        if str(task.get("origin_bot_id")) != str(bot_id):
             self._audit("card", "agent_receipt_unknown", bot_id=bot_id, level="warn",
                         chat_ref=chat_ref, detail=f"回执指向未知任务 {task_id}")
             return ""
@@ -1866,10 +2338,12 @@ class AgentRuntime:
         return ""
 
     def cleanup_task_workspace(self, task: Mapping[str, Any]) -> Dict[str, Any]:
-        """编排器的清理回调：删目标 Bot 的 ``task-scratch/<task_id>``，只碰这一个子目录。
+        """编排器的清理回调：先暂存成果，再删目标 Bot 的 ``task-scratch/<task_id>``。
 
-        同步、幂等（目录不在就返回 ``absent``）；任何越界形状（非法 id、符号链接指向
-        别处）一律拒绝删除，并在返回值里说明原因 —— 编排器会把它写进 ``cleanup_detail``。
+        成功任务（``completed``）的成果会复制到**发起 Bot** 的
+        ``files/deliverables/<task_id>``，这样结果卡投递时可以用发起 Bot 自己的
+        ``/_send filePath`` 发回原会话；暂存/复核失败时保留临时工作区并返回原因，
+        宁可让运维看见残留，也不静默丢成果。失败/拒绝任务不碰成果目录。
         """
         task_id = str(task.get("id") or "")
         bot_id = str(task.get("target_bot_id") or "")
@@ -1887,11 +2361,42 @@ class AgentRuntime:
             return {"removed": False, "reason": "unsafe_path"}
         if not scratch.is_dir():
             return {"removed": False, "reason": "absent"}
+        staged: Dict[str, Any] = {}
+        if str(task.get("status") or "") == "completed":
+            delivery_bot = _clean(task.get("origin_bot_id"), 64) or bot_id
+            declared: List[str] = []
+            result = task.get("result")
+            if isinstance(result, Mapping):
+                for key in ("deliverables", "artifacts", "files"):
+                    raw = result.get(key)
+                    if isinstance(raw, (list, tuple)):
+                        declared = [str(item) for item in raw if isinstance(item, str)]
+                        if declared:
+                            break
+            try:
+                staged = stage_deliverables(
+                    self.settings, delivery_bot, task_id, scratch, declared=declared
+                )
+            except Exception as exc:  # noqa: BLE001 - 暂存失败不删源目录
+                self._audit("orchestrator", "deliverables_stage_failed", bot_id=delivery_bot,
+                            level="error", correlation_id=_clean(task.get("correlation_id"), 64),
+                            detail=f"{task_id} {type(exc).__name__}",
+                            data={"task_id": task_id})
+                return {"removed": False, "reason": "deliverable_stage_failed"}
+            if staged.get("files"):
+                self._deliverables[task_id] = staged
+                self._audit("orchestrator", "deliverables_staged", bot_id=delivery_bot,
+                            correlation_id=_clean(task.get("correlation_id"), 64),
+                            detail=f"{task_id} {len(staged['files'])} file(s)",
+                            data={"task_id": task_id, **manifest_metadata(staged)})
         try:
             shutil.rmtree(scratch)
         except OSError as exc:
             return {"removed": False, "reason": f"error:{type(exc).__name__}"}
-        return {"removed": True, "path": f"{TASK_SCRATCH_DIR}/{task_id}"}
+        out: Dict[str, Any] = {"removed": True, "path": f"{TASK_SCRATCH_DIR}/{task_id}"}
+        if staged.get("files"):
+            out["deliverables"] = len(staged["files"])
+        return out
 
     async def deliver_invite(self, bot_id: str, proposal: Mapping[str, Any]) -> bool:
         """把 .ics 邀请写进该 Bot 自己的 files 目录并发给对方（通道 A 与通道 B 共用）。"""
@@ -2206,28 +2711,64 @@ def _attendees(raw: Any) -> List[str]:
     return out[:8]
 
 
-def summarize_workspace_file(settings: Settings, bot_id: str, ref: str, *, max_items: int = 6) -> Dict[str, Any]:
+def summarize_workspace_file(
+    settings: Settings,
+    bot_id: str,
+    ref: str,
+    *,
+    max_items: int = 6,
+    allowed_paths: Sequence[str] = (),
+    granted_paths: Sequence[str] = (),
+) -> Dict[str, Any]:
     """只读该 Bot 自己 ``files`` 目录里的纯文本文件，路径逃逸一律拒绝。
 
     抽取层的 ``workspace_summarize_file`` 桩刻意「只声明引用、不打开文件」；真正读文件
     的是这里，所以路径必须自己收敛，不能相信上游给的形状。
+
+    ``allowed_paths`` 非空时只允许落在这些目录下的文件；为空时保留「只准读自己的
+    ``files`` 根」这一隐式白名单。``granted_paths`` 是调用方已经消费过的一次性批准，
+    只用于重新执行同一条被拦下的读取。
     """
-    root = BotPaths.for_bot(settings, bot_id).files_dir
+    paths = BotPaths.for_bot(settings, bot_id)
+    root = paths.files_dir
     if not root.is_dir():
         return {"ok": False, "reason": "no_dir", "available": []}
-    name = Path(_clean(ref, 260)).name
-    if name:
-        picked = root / name
-        if not picked.is_file():
-            picked = None
-    else:
+    raw_ref = _clean(ref, 1024)
+    name = Path(raw_ref).name
+    allow = [str(item) for item in allowed_paths or () if str(item).strip()]
+    grants = [str(item) for item in granted_paths or () if str(item).strip()]
+    available = [sanitize_untrusted_text(item.name, max_chars=80)
+                 for item in sorted(root.glob("*")) if item.is_file()][:8]
+    picked: Optional[Path] = None
+    if allow and raw_ref:
+        # 配置了显式白名单时，引用可以是绝对路径或相对 Bot 根；是否放行由随后的
+        # 策略判定回答，读取动作绝不会发生在策略判定之前。
+        candidate = Path(raw_ref)
+        if not candidate.is_absolute():
+            candidate = paths.root / candidate
+        if candidate.is_file():
+            picked = candidate
+    if picked is None and name:
+        candidate = root / name
+        if candidate.is_file():
+            picked = candidate
+    elif picked is None and not raw_ref:
         newest = sorted((item for item in root.glob("*") if item.is_file()), key=lambda p: p.stat().st_mtime, reverse=True)
         picked = newest[0] if newest else None
-    available = [item.name for item in sorted(root.glob("*")) if item.is_file()][:8]
     if picked is None:
         return {"ok": False, "reason": "not_found", "available": available}
     resolved = picked.resolve()
-    if root.resolve() not in resolved.parents:
+    if allow:
+        if not (path_allowed(allow, resolved, base_dir=root) or path_allowed(grants, resolved, base_dir=root)):
+            return {
+                "ok": False,
+                "reason": "policy",
+                "path": str(resolved),
+                "file_name": sanitize_untrusted_text(resolved.name, max_chars=120),
+                "allowlist": allow[:8],
+                "available": available,
+            }
+    elif root.resolve() not in resolved.parents:
         return {"ok": False, "reason": "escaped", "available": available}
     if resolved.suffix.lower() not in SUMMARY_SUFFIXES:
         return {"ok": False, "reason": "binary", "file_name": resolved.name, "available": available}
@@ -2249,14 +2790,14 @@ def summarize_workspace_file(settings: Settings, bot_id: str, ref: str, *, max_i
             continue
         item = re.sub(r"^[#>*\-\s\d.)\[\]]+", "", line).strip()
         if item and item not in actions:
-            actions.append(item[:160])
+            actions.append(sanitize_untrusted_text(item, max_chars=160))
         if len(actions) >= max_items:
             break
     return {
         "ok": True,
-        "file_name": resolved.name,
-        "kind": resolved.suffix.lstrip(".").lower() or "text",
-        "headline": headline[:280],
+        "file_name": sanitize_untrusted_text(resolved.name, max_chars=120),
+        "kind": sanitize_untrusted_text(resolved.suffix.lstrip(".").lower(), max_chars=16) or "text",
+        "headline": sanitize_untrusted_text(headline, max_chars=280),
         "actions": actions,
         "items": len(actions),
         "size_bytes": size,

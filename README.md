@@ -15,7 +15,7 @@
   `/usr/local/bin/popopx-cli`，或用 `--no-node-download` 完全跳过。
 - 模型零下载：`needle3.cact`（33.7 MiB，<50 MB）随仓库内置，加载前做 SHA-256 完整性校验，
   部署启动后即刻可用；没有 C 运行时或 SDK 时自动退回本仓自带的确定性抽取器（第 5 节）。
-- 自检门禁：`python3 -m app.main --self-test` → **27 组 / 11181 条真实断言 / 0 失败 / 约 19–20 秒 / 退出码 0**，
+- 自检门禁：`python3 -m app.main --self-test` → **28 组 / 11361 条真实断言 / 0 失败 / 约 21–22 秒 / 退出码 0**，
   只依赖 `studio/tests/fake_popopx_cli.py`（同样讲真协议、且把 profile 存在 `bot_chat.db` 里的有状态替身），不联网、不连 SMP。
 
 English document: [`README.en.md`](README.en.md)
@@ -450,7 +450,7 @@ cd studio
 | `i18n` | 444 | 21 语种完整性、RTL 元数据、协商、欢迎语、页面注入 |
 | `web_live` | 60 | 真实 ASGI 生命周期、WebSocket、冷备往返、隐私二维码 |
 | `invite_codec` | 121 | HKDF/ChaCha20 标准向量、service-suite 密钥与两条标准向量逐字节对齐、`URI_SCHEMES` 白名单（旧 `smp://` 向量拒绝解码/编码）、`/i/v1/` 路径主机校验、随机 nonce、明文不泄漏、篡改拒绝 |
-| `orchestration` | 398 | 进程内跨 Agent 派发的策略闸（默认拒绝、跳数、成环、并发）、11 态生命周期与派生 `outcome`、审批闸（批准续跑/拒绝/挂起取消）、执行画像（夹取、零留存/`ephemeral`、画像源故障降级）、工作区清理回调（映射/抛错/非映射、拒绝侧同样触发）、超时熔断、异常脱敏、结果聚合与部分成功、取消、回放与任务树、`task_stats`、四个 `/api/v1/tasks` 端点，以及五个投影（profile/reply.compose/router/calendar mask/workspace.summarize）在真实装配栈上的非桩验证 |
+| `orchestration` | 406 | 进程内跨 Agent 派发的策略闸（默认拒绝、跳数、成环、并发）、11 态生命周期与派生 `outcome`、审批闸（批准续跑/拒绝/挂起取消）、执行画像（夹取、零留存/`ephemeral`、三级资源白名单与旧键兼容、画像源故障降级）、工作区清理回调（映射/抛错/非映射、拒绝侧同样触发）、超时熔断、异常脱敏、子 Agent 结果落库前清洗、结果聚合与部分成功、取消、回放与任务树、`task_stats`、四个 `/api/v1/tasks` 端点，以及五个投影（profile/reply.compose/router/calendar mask/workspace.summarize）在真实装配栈上的非桩验证 |
 | `qrcode_diag` | 129 | `/qrcode` 与 `/qr.png` 的 404/409/401 封套分家、2048 字节封装上限与 1663 字节二维码容量上限的边界、nonce 每次不同、`contact_address` 回落、`box` 参数夹住、落盘权限 0700/0600，以及控制台降级抽屉的装配顺序（先清残留→请求→409 仍开抽屉） |
 | `bundle` | 281 | 冷备导出/校验/篡改/跨账本迁移/幂等、CLI `invite` 与 `--raw-links` |
 | `eco_cards` | 89 | `::POPOPX_ECO::` 卡片与 `::CB::` 回执编解码、越界字段拒绝 |
@@ -461,7 +461,8 @@ cd studio
 | `guest_portal` | 598 | 令牌签发/验签/过期/撤销/次数预算、并发领取、脱敏空档、.ics 门槛、页面转义与 RTL |
 | `agent_engine` | 6108 | Needle 3 抽取与确定性回退、权重 SHA-256 门禁、偏好规则、22 类 × 21 语种话术、任务卡四型载荷与去重/回调、推理桥降级、密钥卫生 |
 | `agent_console` | 394 | `/api/agent/*` 与 `/book/*` 路由、鉴权、面板数据结构（含执行画像与任务段）、21 语种词条 |
-| 合计 | **11181** | 27/27 组 0 失败，退出码 0 |
+| `security` | 172 | 工具输出零宽/ANSI/双向覆盖剥离、`::POPOPX_SYS::` / `::POPOPX_AGENT::` / `::CB::` 等伪帧中和、不可信边界与截断预算、结构化递归清洗；文件/命令/域名三级白名单（穿越、符号链接、shell 元字符、URL userinfo 与通配语义）、越界转审批卡、Ed25519/HMAC 验签与单次消费、过期与待审上限、审计只留 SHA-256；成果扫描/暂存/清单复核、结果卡文件元数据与清单哈希、`zero_retention` 投递后清场、哈希不符拒发 |
+| 合计 | **11361** | 28/28 组 0 失败，退出码 0 |
 
 ## 10. 运维与安全注意
 

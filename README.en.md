@@ -20,8 +20,8 @@ account and no e-mail address.
 - Zero model downloads: `needle3.cact` (33.7 MiB, under 50 MB) ships inside the repository, is
   SHA-256 verified before loading, and is usable the moment the service starts. Without a C
   runtime or SDK the runtime falls back to the deterministic extractor in this repo (section 5).
-- Self-test gate: `python3 -m app.main --self-test` → **27 groups / 11181 real assertions /
-  0 failures / ~19–20 s / exit code 0**. It only needs `studio/tests/fake_popopx_cli.py`
+- Self-test gate: `python3 -m app.main --self-test` → **28 groups / 11361 real assertions /
+  0 failures / ~21–22 s / exit code 0**. It only needs `studio/tests/fake_popopx_cli.py`
   (a local stand-in that speaks the same wire protocol and keeps profiles in `bot_chat.db`,
   so it survives a restart like the real CLI) — no network, no SMP server.
 
@@ -523,7 +523,7 @@ cd studio
 | `i18n` | 444 | 21-locale completeness, RTL metadata, negotiation, welcome text, page injection |
 | `web_live` | 60 | real ASGI lifecycle, WebSocket, cold-backup round trip, privacy QR |
 | `invite_codec` | 121 | HKDF/ChaCha20 standard vectors, service-suite key and two standard vectors matched byte-for-byte, the `URI_SCHEMES` allowlist (the legacy `smp://` vector is rejected on both decode and encode), `/i/v1/` path-host checks, random nonce, no plaintext leak, tamper rejection |
-| `orchestration` | 398 | in-process cross-agent dispatch gates (default-deny, hop budget, cycle guard, concurrency), the 11-state lifecycle and derived `outcome`, the approval gate (approve-resume/decline/parked cancel), execution profiles (clamping, zero-retention/`ephemeral`, profile-source degradation), workspace-cleanup callbacks (mapping/raising/non-mapping, refusal side included), timeout circuit-breaker, exception scrubbing, result aggregation and partial success, cancellation, replay and task tree, `task_stats`, the four `/api/v1/tasks` endpoints, plus the five projections (profile/reply.compose/router/calendar mask/workspace.summarize) exercised on a real assembled stack rather than stubs |
+| `orchestration` | 406 | in-process cross-agent dispatch gates (default-deny, hop budget, cycle guard, concurrency), the 11-state lifecycle and derived `outcome`, the approval gate (approve-resume/decline/parked cancel), execution profiles (clamping, zero-retention/`ephemeral`, the three-level resource allowlists with legacy-key compatibility, profile-source degradation), workspace-cleanup callbacks (mapping/raising/non-mapping, refusal side included), timeout circuit-breaker, exception scrubbing, sub-agent result sanitization before persistence, result aggregation and partial success, cancellation, replay and task tree, `task_stats`, the four `/api/v1/tasks` endpoints, plus the five projections (profile/reply.compose/router/calendar mask/workspace.summarize) exercised on a real assembled stack rather than stubs |
 | `qrcode_diag` | 129 | `/qrcode` and `/qr.png` envelope separation for 404/409/401, the 2048-byte codec cap against the 1663-byte QR capacity boundary, per-call nonce, `contact_address` fallback, `box` clamping, 0700/0600 on-disk modes, and the console drawer's assembly order (clear stale state -> request -> 409 still opens the drawer) |
 | `bundle` | 281 | export/verify/tamper/cross-ledger migration/idempotency, CLI `invite` and `--raw-links` |
 | `eco_cards` | 89 | `::POPOPX_ECO::` card and `::CB::` receipt codec, rejection of out-of-contract fields |
@@ -534,7 +534,8 @@ cd studio
 | `guest_portal` | 598 | token issue/verify/expiry/revocation/visit budget, concurrent claims, masked availability, the .ics gate, page escaping and RTL |
 | `agent_engine` | 6108 | Needle 3 extraction and the deterministic fallback, the weight SHA-256 gate, preference rules, 22 kinds × 21 locales of copy, the four task-card payloads with dedupe/callbacks, reasoner degradation, secret hygiene |
 | `agent_console` | 394 | `/api/agent/*` and `/book/*` routes, auth, panel data shapes (execution profile and task sections included), 21-locale strings |
-| total | **11181** | 27/27 groups, 0 failures, exit code 0 |
+| `security` | 172 | tool-output stripping of zero-width/ANSI/bidi layers, neutralization of forged `::POPOPX_SYS::` / `::POPOPX_AGENT::` / `::CB::` frames, untrusted boundaries and truncation budgets, recursive structured cleaning; file/command/domain allowlists (traversal, symlinks, shell metacharacters, URL userinfo and wildcard semantics), out-of-scope requests turned into approval cards, Ed25519/HMAC verification with single-use consumption, expiry and pending caps, SHA-256-only audit; deliverable scan/staging/manifest re-hash, result-card file metadata and manifest hash, post-delivery cleanup under `zero_retention`, and refusal to send hash-mismatched files |
+| total | **11361** | 28/28 groups, 0 failures, exit code 0 |
 
 ## 10. Operations and security notes
 
