@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import inspect
 import json
 import logging
 import re
@@ -65,6 +66,7 @@ from .eco_cards import (
 )
 from .guest_portal import GuestPortal
 from .ics import build_calendar, event_uid, ics_filename
+from .im_bridge import ImBridge, ImBridgeError
 from .i18n import normalize_locale, t as translate
 from .mac_node_bridge import CACHE_SOURCE, MacNodeBridge, iso_utc
 from .needle3_runtime import DEFAULT_DURATION_MINUTES, Extraction, NeedleRuntime, ToolCall
@@ -452,12 +454,16 @@ class AgentRuntime:
         sender: Optional[Sender] = None,
         clock: Callable[[], float] = time.time,
         node_transport: Optional[Callable[..., Any]] = None,
+        im_transport: Optional[Callable[..., Any]] = None,
     ) -> None:
         self.db = db
         self.settings = settings if settings is not None else load_settings()
         self.sender = sender
         self.clock = clock
         self.node_transport = node_transport
+        self.im_transport = im_transport
+        self._im_bridge: Optional[ImBridge] = None
+        self._external_workflow: Optional[Callable[..., Any]] = None
         self._needle: Optional[NeedleRuntime] = None
         self._preferences: Optional[PreferenceStore] = None
         self._reasoner: Optional[ReasonerBridge] = None
@@ -488,6 +494,8 @@ class AgentRuntime:
             "task_approvals": 0,
             "task_declines": 0,
             "task_choices": 0,
+            "im_inbound": 0,
+            "im_outbound_queued": 0,
         }
         self.errors: List[Dict[str, Any]] = []
 
@@ -543,6 +551,24 @@ class AgentRuntime:
             )
         return self._negotiator
 
+    @property
+    def im_bridge(self) -> ImBridge:
+        if self._im_bridge is None:
+            self._im_bridge = ImBridge(
+                db=self.db,
+                settings=self.settings,
+                sender=self._send,
+                audit=self._audit,
+                gate=self.resources,
+                secret_of=self.resource_hmac_secret,
+                owner_of=self.owner_chat,
+                locale_of=self.locale_for,
+                inbound=self._handle_im_inbound,
+                clock=self.clock,
+                transport=self.im_transport,
+            )
+        return self._im_bridge
+
     def bind_loop(self) -> asyncio.AbstractEventLoop:
         """记下事件循环，让同步回调（访客门户推卡片）能把消息投回同一条链路。"""
         try:
@@ -559,8 +585,24 @@ class AgentRuntime:
         """
         self._task_orchestrator = orchestrator
 
+    def attach_external_workflow(self, workflow: Optional[Callable[..., Any]]) -> None:
+        """外部 IM 的接话函数：``(bot_id, prepared) -> decision``，回填缺省工作流。
+
+        ``prepared`` 里只有消毒后的正文与 ``<untrusted_external_im>`` 边界；接话函数
+        必须只返回拟发送文本，真正的出站还要再过一次人工签名审批。
+        """
+        self._external_workflow = workflow
+
+    async def start_im_bridge(self) -> Dict[str, Any]:
+        return await self.im_bridge.start_pollers()
+
     def close(self) -> None:
         """卸载权重；由 ``StudioStack.stop()`` 调用。"""
+        if self._im_bridge is not None:
+            try:
+                self._im_bridge.close()
+            except Exception as exc:  # noqa: BLE001 - 关停路径上的异常只记录
+                self._fail("im_bridge_close", exc)
         if self._needle is not None:
             try:
                 self._needle.unload()
@@ -830,8 +872,132 @@ class AgentRuntime:
                     detail=f"{request_id} {resolved.get('kind')}",
                     data={"request_id": request_id, "method": resolved.get("method"),
                           "signer": str(resolved.get("signer") or "")[:12]})
+        bridge = self._im_bridge
+        if bridge is not None and bridge.owns(request_id):
+            try:
+                await bridge.after_resolution(bot_id, resolved)
+            except Exception as exc:  # noqa: BLE001 - 外发失败不能吞掉审批事实
+                self._fail("im_delivery", exc, bot_id=bot_id)
         await self._update_resource_card(bot_id, resolved, approved)
         return ""
+
+    async def handle_external_message(
+        self,
+        bot_id: str,
+        platform: str,
+        session: str,
+        text: str,
+        *,
+        sender: str = "",
+        message_id: str = "",
+    ) -> Dict[str, Any]:
+        """外部 IM 入站：消毒 + 边界 → 工作流 → 拟回复登记审批；从不直接发送。"""
+        bridge = self.im_bridge
+        try:
+            prepared = bridge.prepare_inbound(
+                platform, session, text, sender=sender, message_id=message_id
+            )
+        except ImBridgeError as exc:
+            self._audit("orchestrator", "im_inbound_rejected", bot_id=bot_id, level="warn",
+                        detail=exc.code)
+            return {"status": "rejected", "reason": exc.code}
+        bridge_cfg = bridge.config(bot_id, prepared["platform"])
+        if not bridge_cfg.enabled:
+            return {"status": "bridge_disabled"}
+        agent_cfg = self.config_for(bot_id)
+        if not agent_cfg["enabled"]:
+            return {"status": "agent_disabled"}
+        responder = self._external_workflow or self._default_external_workflow
+        self._counts["im_inbound"] += 1
+        self._audit(
+            "orchestrator",
+            "im_inbound",
+            bot_id=bot_id,
+            detail=f"{prepared['platform']} chars={len(prepared['text'])}",
+            data={
+                "platform": prepared["platform"],
+                "session_sha256": hashlib.sha256(prepared["session"].encode("utf-8")).hexdigest()[:16],
+                "message_id": prepared["message_id"],
+            },
+        )
+        try:
+            decision = responder(bot_id, prepared)
+            if inspect.isawaitable(decision):
+                decision = await decision
+        except Exception as exc:  # noqa: BLE001 - 外部接话失败只记账
+            self._fail("im_workflow", exc, bot_id=bot_id)
+            return {"status": "workflow_failed"}
+        if isinstance(decision, Mapping):
+            reply = str(decision.get("reply") or decision.get("text") or "")
+        elif decision is None:
+            reply = ""
+        else:
+            reply = str(decision)
+        if not reply.strip():
+            return {"status": "ignored"}
+        result = await bridge.request_send(
+            bot_id,
+            prepared["platform"],
+            prepared["session"],
+            reply,
+            reply_to=prepared["message_id"],
+            source=f"inbound:{prepared['source']}",
+        )
+        if result.get("queued"):
+            self._counts["im_outbound_queued"] += 1
+        return result
+
+    async def _handle_im_inbound(self, bot_id: str, message: Mapping[str, Any]) -> Dict[str, Any]:
+        return await self.handle_external_message(
+            bot_id,
+            str(message.get("platform") or ""),
+            str(message.get("session") or ""),
+            str(message.get("text") or ""),
+            sender=str(message.get("sender") or ""),
+            message_id=str(message.get("message_id") or ""),
+        )
+
+    async def _default_external_workflow(
+        self, bot_id: str, prepared: Mapping[str, Any]
+    ) -> Dict[str, Any]:
+        """缺省接话：Needle 只读可用时段；创建/改期/取消只建提案，不碰日历。"""
+        cfg = self.config_for(bot_id)
+        prefs = self.preferences.load(bot_id)
+        locale = self.locale_for(bot_id, prefs)
+        zone = self.zone_for(bot_id, prefs)
+        extraction = self.needle.extract(
+            str(prepared.get("prompt") or ""),
+            locale=locale,
+            hints={"timezone": zone, "now": float(self.clock())},
+        )
+        self._audit_needle(bot_id, str(prepared.get("source") or ""), extraction)
+        call = self._pick(extraction, cfg["min_confidence"])
+        if call is None:
+            return {"status": "ignored", "reply": ""}
+        owner = self.owner_chat(bot_id)
+        actor = {
+            "bot_id": bot_id,
+            "chat_ref": owner or str(prepared.get("session") or ""),
+            "chat_type": "direct",
+            "peer": str(prepared.get("sender") or prepared.get("session") or ""),
+            "locale": locale,
+            "zone": zone,
+            "prefs": prefs,
+            "config": cfg,
+        }
+        if call.name == GET_AVAILABILITY:
+            return await self._answer_availability(call, actor)
+        if call.name == SUMMARIZE_FILE:
+            return {"status": "ignored", "reply": ""}
+        if not owner:
+            return {"status": "no_owner", "reply": ""}
+        if call.name == PROPOSE_CREATE:
+            return await self._propose_create(call, actor)
+        if call.name == PROPOSE_RESCHEDULE:
+            return await self._propose_change(call, actor, "reschedule")
+        if call.name == PROPOSE_CANCEL:
+            return await self._propose_change(call, actor, "cancel")
+        return {"status": "ignored", "reply": ""}
 
     async def handle_resource_receipt(self, bot_id: str, text: str, *, chat_ref: str = "") -> str:
         from .resource_policy import parse_resource_receipt
@@ -2946,6 +3112,7 @@ class AgentRuntime:
                 bot_id: [peer.as_dict() for peer in sorted(table.values(), key=lambda row: row.identity)]
                 for bot_id, table in sorted(self._peers.items())
             },
+            "im_bridge": self._im_bridge.stats() if self._im_bridge is not None else {},
             "errors": list(self.errors[-10:]),
         }
 

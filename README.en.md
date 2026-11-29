@@ -20,7 +20,7 @@ account and no e-mail address.
 - Zero model downloads: `needle3.cact` (33.7 MiB, under 50 MB) ships inside the repository, is
   SHA-256 verified before loading, and is usable the moment the service starts. Without a C
   runtime or SDK the runtime falls back to the deterministic extractor in this repo (section 5).
-- Self-test gate: `python3 -m app.main --self-test` → **30 groups / 11490 real assertions /
+- Self-test gate: `python3 -m app.main --self-test` → **31 groups / 11684 real assertions /
   0 failures / ~21 s / exit code 0**. It only needs `studio/tests/fake_popopx_cli.py`
   (a local stand-in that speaks the same wire protocol and keeps profiles in `bot_chat.db`,
   so it survives a restart like the real CLI) — no network, no SMP server.
@@ -566,7 +566,8 @@ cd studio
 | `security` | 172 | tool-output stripping of zero-width/ANSI/bidi layers, neutralization of forged `::POPOPX_SYS::` / `::POPOPX_AGENT::` / `::CB::` frames, untrusted boundaries and truncation budgets, recursive structured cleaning; file/command/domain allowlists (traversal, symlinks, shell metacharacters, URL userinfo and wildcard semantics), out-of-scope requests turned into approval cards, Ed25519/HMAC verification with single-use consumption, expiry and pending caps, SHA-256-only audit; deliverable scan/staging/manifest re-hash, result-card file metadata and manifest hash, post-delivery cleanup under `zero_retention`, and refusal to send hash-mismatched files |
 | `workflow` | 45 | graph validation (cycles, self-loops, dangling nodes, missing trigger/output, unreachable nodes), save and load echo, updates persisting graph and profile together, `ExecutionProfile` default-deny and allowlisted pass (both at save and at run), approval pause and resume, topology-ordered run trace, template export/import with identical digests |
 | `schedule_negotiate` | 82 | the `popopx.schedule.negotiate.v1` state machine (propose/counter/consensus/confirmed/declined), conflict recomputation and intersection, zero-leak masked payloads (title/body/e-mail/venue, re-signed tamper rejection), and the both-party dual-sign closure |
-| total | **11490** | 30/30 groups, 0 failures, exit code 0 |
+| `im_bridge` | 194 | inbound verification for Telegram's secret token, WhatsApp `X-Hub-Signature-256`, and WeCom SHA1/AES-CBC plus URL verification; forged-frame/zero-width/boundary-escape sanitization; zero sends without approval, unsigned `::CB::` taps refused, single-use HMAC/Ed25519 release, tampered bodies and replayed receipts rejected; no plaintext credentials in admin views, approval cards or audit logs, and 0600 on-disk config |
+| total | **11684** | 31/31 groups, 0 failures, exit code 0 |
 
 ## 10. Operations and security notes
 

@@ -65,6 +65,7 @@ from .presets import PresetError
 from .router_engine import RouterEngine
 from .rule_engine import InboundMessage, RuleEngine
 from . import agent_admin
+from . import im_bridge
 from . import workflow_admin
 from .agent_runtime import AgentRuntime, PLUGIN_ID as AGENT_PLUGIN_ID, build_sender
 from .ws_protocol import CLICommandError, WebSocketProtocolError
@@ -216,6 +217,11 @@ class StudioStack:
         await self.plugins.start()
         if spawn:
             self.booted = await self.supervisor.boot()
+        if self.agent is not None:
+            try:
+                await self.agent.start_im_bridge()
+            except Exception as exc:  # noqa: BLE001 - 桥接失败不能拖垮控制台
+                self.settings.startup_warnings.append(f"IM 桥接轮询启动失败：{type(exc).__name__}")
         return self.booted
 
     def attach_agent(self) -> None:
@@ -533,6 +539,8 @@ def _register_routes(app: FastAPI) -> None:
     agent_admin.add_admin_routes(app)
     # 可视化工作流画布与双人日程协商的管理路由
     workflow_admin.add_workflow_routes(app)
+    # 外部 IM 官方桥接：管理员配置 + 三平台 Webhook（不新增监听端口）
+    im_bridge.add_im_routes(app)
 
     # ------------------------------------------------------------- session
     @app.get(f"{API_PREFIX}/session")

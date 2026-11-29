@@ -1,11 +1,11 @@
 """``python3 -m app.main --self-test`` 的全量自检运行器。
 
-分组设计（30 组，按运行顺序；权威清单见文件末尾的 ``SELF_TEST_GROUPS``）：
+分组设计（31 组，按运行顺序；权威清单见文件末尾的 ``SELF_TEST_GROUPS``）：
 配置与权限、SQLite 账本、WebSocket 协议帧、进程监督、开通初始化、规则引擎、
 路由引擎、网关管线、插件总线、预设模板与破冰引导、开发者 Open API、Web 后台、
 i18n 完整性、Web 实时链路、隐私邀请链接、跨 Agent 编排、二维码诊断降级、冷备往返、
 生态卡片、.ics、安装脚本与交付物纪律、Mac 节点、A2A、访客门户、替身引擎与替身面板、
-安全边界、工作流画布、双人日程协商。
+安全边界、工作流画布、双人日程协商、外部 IM 官方桥接。
 
 自检只依赖 ``studio/tests/fake_popopx_cli.py``（一个同样讲真协议的本地替身），
 因此不需要真实的 ``popopx-cli``，也不会连接任何 SMP 服务器。
@@ -4824,11 +4824,11 @@ def group_agent_console(test: SelfTest, h: Harness) -> None:
     t.eq("日程协商阶段在册", AUDIT_STAGES[-1], "schedule")
     t.eq("漏斗两段", sorted(s["funnel"]), ["errors", "stages"])
     t.eq("运行时点明插件 id", s["runtime"]["plugin_id"], "personal_agent")
-    t.eq("运行时七段", sorted(s["runtime"]),
-         ["counts", "errors", "mac_node", "needle", "peers", "plugin_id", "reasoner"])
-    t.eq("运行时给出十个计数", sorted(s["runtime"]["counts"]),
-         ["a2a", "approvals", "cards", "errors", "handled", "ics",
-          "task_approvals", "task_cards", "task_choices", "task_declines"])
+    t.eq("运行时八段", sorted(s["runtime"]),
+         ["counts", "errors", "im_bridge", "mac_node", "needle", "peers", "plugin_id", "reasoner"])
+    t.eq("运行时给出十二个计数", sorted(s["runtime"]["counts"]),
+         ["a2a", "approvals", "cards", "errors", "handled", "ics", "im_inbound",
+          "im_outbound_queued", "task_approvals", "task_cards", "task_choices", "task_declines"])
     t.eq("任务卡四类计数从零起算",
          [s["runtime"]["counts"][k] for k in
           ("task_cards", "task_approvals", "task_choices", "task_declines")], [0, 0, 0, 0])
@@ -6985,6 +6985,7 @@ SELF_TEST_GROUPS: Dict[str, Callable[[SelfTest, Harness], None]] = {
     "security": _external_group("selftest_security", "security"),
     "workflow": _external_group("selftest_workflow", "workflow"),
     "schedule_negotiate": _external_group("selftest_workflow", "schedule_negotiate"),
+    "im_bridge": _external_group("selftest_bridge", "im_bridge"),
 }
 
 
