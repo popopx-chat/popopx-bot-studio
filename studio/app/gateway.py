@@ -19,7 +19,7 @@ from typing import Any, Deque, Dict, List, Optional, Tuple
 
 from .bot_supervisor import BotSupervisor, BotSupervisorError
 from .database import Database
-from .plugin_manager import PASS, PluginManager
+from .plugin_manager import PASS, PluginManager, retention_log_text
 from .router_engine import RouterEngine
 from .rule_engine import InboundMessage, RuleEngine
 from .ws_protocol import CLICommandError, NormalizedEvent, WebSocketProtocolError
@@ -141,7 +141,7 @@ class BotGateway:
             chat_type=message.chat_type,
             chat_ref=message.chat_ref,
             sender=message.sender,
-            text=message.text[:2000],
+            text=retention_log_text(message.text, self._retention(bot_id)),
             status="ok",
         )
         self.updates.add(
@@ -218,7 +218,9 @@ class BotGateway:
             chat_type=message.chat_type,
             chat_ref=message.chat_ref,
             sender=message.sender,
-            text=(result.reply_text or f"forwarded={result.forwarded}")[:2000],
+            text=retention_log_text(
+                result.reply_text or f"forwarded={result.forwarded}", self._retention(bot_id)
+            ),
             status="ok" if (result.replied or result.forwarded) else result.status,
         )
         return result
@@ -236,11 +238,20 @@ class BotGateway:
             note = f"发送失败 {chat_ref}: {type(exc).__name__}: {exc}"[:300]
             self.errors.append(note)
             self.errors[:] = self.errors[-50:]
-            self.db.log_message(bot_id, "out", chat_ref=chat_ref, text=text[:2000], status="error", error=note)
+            self.db.log_message(
+                bot_id, "out", chat_ref=chat_ref,
+                text=retention_log_text(text, self._retention(bot_id)),
+                status="error", error=note,
+            )
             return False
         self.delivered += 1
         self._sends[bot_id] = self._sends.get(bot_id, 0) + 1
         return True
+
+    def _retention(self, bot_id: str) -> str:
+        if self.plugins is None:
+            return "full"
+        return self.plugins.log_retention(bot_id)
 
     # -------------------------------------------------------- operator reply
     async def operator_reply(self, bot_id: str, group_ref: str, text: str, *, operator: str = "") -> Dict[str, Any]:

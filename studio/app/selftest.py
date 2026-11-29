@@ -1,10 +1,10 @@
 """``python3 -m app.main --self-test`` 的全量自检运行器。
 
-分组设计（26 组，按运行顺序；权威清单见文件末尾的 ``SELF_TEST_GROUPS``）：
+分组设计（27 组，按运行顺序；权威清单见文件末尾的 ``SELF_TEST_GROUPS``）：
 配置与权限、SQLite 账本、WebSocket 协议帧、进程监督、开通初始化、规则引擎、
-路由引擎、网关管线、插件总线、开发者 Open API、Web 后台、i18n 完整性、
-Web 实时链路、隐私邀请链接、跨 Agent 编排、二维码诊断降级、冷备往返、生态卡片、
-.ics、安装脚本与交付物纪律、Mac 节点、A2A、访客门户、替身引擎与替身面板。
+路由引擎、网关管线、插件总线、预设模板与破冰引导、开发者 Open API、Web 后台、
+i18n 完整性、Web 实时链路、隐私邀请链接、跨 Agent 编排、二维码诊断降级、冷备往返、
+生态卡片、.ics、安装脚本与交付物纪律、Mac 节点、A2A、访客门户、替身引擎与替身面板。
 
 自检只依赖 ``studio/tests/fake_popopx_cli.py``（一个同样讲真协议的本地替身），
 因此不需要真实的 ``popopx-cli``，也不会连接任何 SMP 服务器。
@@ -1460,12 +1460,14 @@ class RecordingSupervisor:
         self.sends: List[Dict[str, Any]] = []
         self.fail = fail
     async def send_text(
-        self, bot_id: str, chat_ref: str, text: str, *, quoted_item_id: Optional[int] = None
+        self, bot_id: str, chat_ref: str, text: str, *,
+        quoted_item_id: Optional[int] = None, ttl: Optional[int] = None,
     ) -> Dict[str, Any]:
         if self.fail:
             raise BotSupervisorError(self.fail)
         self.sends.append(
-            {"bot_id": bot_id, "chat_ref": chat_ref, "text": text, "quoted_item_id": quoted_item_id}
+            {"bot_id": bot_id, "chat_ref": chat_ref, "text": text,
+             "quoted_item_id": quoted_item_id, "ttl": ttl}
         )
         return {"bot_id": bot_id, "chat_ref": chat_ref, "delivered": 1}
 
@@ -1988,8 +1990,8 @@ async def _plugin_roundtrip(plugins: PluginManager, gateway: BotGateway, bot_id:
 
 
 # --------------------------------------------------------------------------- 9
-BUNDLED_PLUGINS = ("webhook_relay.py", "msg_router.py", "auto_reply.py", "llm_bridge.py", "personal_agent.py")
-BUNDLED_IDS = ("auto_reply", "llm_bridge", "msg_router", "personal_agent", "webhook_relay")
+BUNDLED_PLUGINS = ("webhook_relay.py", "msg_router.py", "auto_reply.py", "llm_bridge.py", "personal_agent.py", "welcome_guide.py")
+BUNDLED_IDS = ("auto_reply", "llm_bridge", "msg_router", "personal_agent", "webhook_relay", "welcome_guide")
 ROUTER_PLUGIN_CONFIG = {
     "routes": [{
         "name": "售后", "keywords": ["退款"], "mode": "contains", "source": "direct",
@@ -2010,10 +2012,11 @@ class RecordingServices:
 
     async def send_text(
         self, bot_id: str, chat_type: str, chat_id: str, text: str, *,
-        quoted_item_id: Optional[int] = None, plugin_id: str = "",
+        quoted_item_id: Optional[int] = None, plugin_id: str = "", ttl: Optional[int] = None,
     ) -> Dict[str, Any]:
         self.sends.append({"bot_id": bot_id, "chat_type": chat_type, "chat_id": chat_id,
-                           "text": text, "quoted": quoted_item_id, "plugin_id": plugin_id})
+                           "text": text, "quoted": quoted_item_id, "plugin_id": plugin_id,
+                           "ttl": ttl})
         return {"delivered": 1}
 
     async def send_content(
@@ -2093,7 +2096,10 @@ def group_plugins(test: SelfTest, h: Harness) -> None:
         t.check(f"{name} 每个字段都有中文名",
                 all(str(field.get("label") or "").strip() for field in plugin.config_fields), str(keys))
         t.eq(f"{name} 默认配置与字段一一对应", set(keys), set(plugin.default_config))
-        t.eq(f"{name} 默认开关为真、实例仍未启用", (plugin.default_config.get("enabled"), plugin.enabled), (True, False))
+        # welcome_guide 是首个「仅预设 Bot」插件：默认关闭，否则全局启用会波及所有 Bot。
+        expected_switch = name != "welcome_guide.py"
+        t.eq(f"{name} 默认开关符合预期、实例仍未启用",
+             (plugin.default_config.get("enabled"), plugin.enabled), (expected_switch, False))
     t.eq("内置插件 id 齐备", tuple(sorted(set(ids))), BUNDLED_IDS)
 
     db = h.database("plugins_real")
@@ -6938,6 +6944,7 @@ SELF_TEST_GROUPS: Dict[str, Callable[[SelfTest, Harness], None]] = {
     "router": group_router,
     "gateway": group_gateway,
     "plugins": group_plugins,
+    "presets": _external_group("selftest_welcome", "presets"),
     "open_api": group_open_api,
     "web_admin": group_web_admin,
     "i18n": group_i18n,

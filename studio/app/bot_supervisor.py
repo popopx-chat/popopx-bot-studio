@@ -778,10 +778,13 @@ class BotSupervisor:
         text: str,
         *,
         quoted_item_id: Optional[int] = None,
+        ttl: Optional[int] = None,
     ) -> Dict[str, Any]:
         chat_type, chat_id = parse_chat_ref(chat_ref)
         client = self.client_for(bot_id)
-        events = await client.send_text(chat_type, chat_id, text, quoted_item_id=quoted_item_id)
+        events = await client.send_text(
+            chat_type, chat_id, text, quoted_item_id=quoted_item_id, ttl=ttl
+        )
         runtime = self._runtimes.get(bot_id)
         if runtime is not None:
             runtime.commands = client.commands_sent

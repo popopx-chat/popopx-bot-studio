@@ -59,7 +59,9 @@ from .i18n import (
 from .open_api import router as open_api_router
 from .orchestrator import Orchestrator
 from .orchestrator_local import attach_local_capabilities
-from .plugin_manager import PluginError, PluginManager
+from .plugin_manager import PluginError, PluginManager, retention_log_text
+from . import presets
+from .presets import PresetError
 from .router_engine import RouterEngine
 from .rule_engine import InboundMessage, RuleEngine
 from . import agent_admin
@@ -129,18 +131,21 @@ class CoreServices:
         *,
         quoted_item_id: Optional[int] = None,
         plugin_id: str = "",
+        ttl: Optional[int] = None,
     ) -> Dict[str, Any]:
         ref = ref_for(chat_type, chat_id)
         try:
-            result = await self.supervisor.send_text(bot_id, ref, text, quoted_item_id=quoted_item_id)
+            result = await self.supervisor.send_text(
+                bot_id, ref, text, quoted_item_id=quoted_item_id, ttl=ttl
+            )
         except SEND_ERRORS as exc:
             self.db.log_message(
-                bot_id, "out", chat_type=chat_type, chat_ref=ref, text=text,
+                bot_id, "out", chat_type=chat_type, chat_ref=ref, text=self._log_text(bot_id, text),
                 plugin_id=plugin_id, status="error", error=f"{type(exc).__name__}: {exc}",
             )
             raise
         self.db.log_message(
-            bot_id, "out", chat_type=chat_type, chat_ref=ref, text=text,
+            bot_id, "out", chat_type=chat_type, chat_ref=ref, text=self._log_text(bot_id, text),
             plugin_id=plugin_id, status="ok",
         )
         return result
@@ -156,7 +161,10 @@ class CoreServices:
         file_path: str = "",
     ) -> Dict[str, Any]:
         ref = ref_for(chat_type, chat_id)
-        note = str(content.get("text", "")) or (f"file={Path(str(file_path)).name}" if file_path else "")
+        note = self._log_text(
+            bot_id,
+            str(content.get("text", "")) or (f"file={Path(str(file_path)).name}" if file_path else ""),
+        )
         try:
             result = await self.supervisor.send_content(bot_id, ref, content, file_path=file_path)
         except SEND_ERRORS as exc:
@@ -171,6 +179,12 @@ class CoreServices:
             text=note, plugin_id=plugin_id, status="ok",
         )
         return result
+
+    def _log_text(self, bot_id: str, text: str) -> str:
+        retention = "full"
+        if self.gateway is not None and self.gateway.plugins is not None:
+            retention = self.gateway.plugins.log_retention(bot_id)
+        return retention_log_text(text, retention)
 
     def log_message(self, bot_id: str, direction: str, **kwargs: Any) -> int:
         return self.db.log_message(bot_id, direction, **kwargs)
@@ -548,16 +562,57 @@ def _register_routes(app: FastAPI) -> None:
                 row["invite_link"] = ""
         return ok({"bots": bots, "runtime": stack.supervisor.status()})
 
+    @app.get(f"{API_PREFIX}/presets")
+    async def presets_list(request: Request, _=Depends(require_admin)) -> Dict[str, Any]:
+        return ok({"presets": presets.list_presets()})
+
     @app.post(f"{API_PREFIX}/bots")
     async def bots_create(request: Request, _=Depends(require_admin)) -> Any:
         stack = stack_of(request)
         payload = await body_of(request)
+        preset_id = str(payload.get("preset") or "").strip()
         name = str(payload.get("name") or "").strip()
-        if not name:
+        if not name and not preset_id:
             return fail(400, "name 不能为空")
         wanted = normalize_locale(str(payload.get("default_locale") or ""))
         if payload.get("default_locale") and not wanted:
             return fail(400, f"不支持的语种 {payload['default_locale']!r}")
+        if preset_id:
+            try:
+                port = await stack.supervisor.pick_free_port()
+                applied = presets.apply_preset(
+                    stack.db,
+                    preset_id,
+                    name=name,
+                    display_name=str(payload.get("display_name") or ""),
+                    locale=wanted,
+                    port=port,
+                    welcome_text=str(payload.get("welcome_text") or ""),
+                )
+            except PresetError as exc:
+                return fail(400, str(exc))
+            bot_id = str(applied["bot"]["id"])
+            for entry in applied["plugins"]:
+                try:
+                    await stack.plugins.update_config(
+                        entry["id"], entry["config"], bot_id=bot_id, enabled=True
+                    )
+                except PluginError as exc:
+                    return fail(500, f"预设已创建，但插件 {entry['id']} 启用失败：{exc}")
+            if bool(payload.get("start", True)):
+                try:
+                    await stack.supervisor.start_bot(bot_id)
+                except SEND_ERRORS as exc:
+                    return fail(502, f"预设已创建，但启动失败：{type(exc).__name__}: {exc}")
+            return ok(
+                {
+                    "bot": stack.supervisor.detail(bot_id),
+                    "preset": applied["preset"],
+                    "version": applied["version"],
+                    "plugins": applied["plugins"],
+                    "i18n": applied["i18n"],
+                }
+            )
         try:
             bot = await stack.supervisor.create_bot(
                 name,

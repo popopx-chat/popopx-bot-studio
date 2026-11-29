@@ -15,7 +15,7 @@
   `/usr/local/bin/popopx-cli`，或用 `--no-node-download` 完全跳过。
 - 模型零下载：`needle3.cact`（33.7 MiB，<50 MB）随仓库内置，加载前做 SHA-256 完整性校验，
   部署启动后即刻可用；没有 C 运行时或 SDK 时自动退回本仓自带的确定性抽取器（第 5 节）。
-- 自检门禁：`python3 -m app.main --self-test` → **26 组 / 10572 条真实断言 / 0 失败 / 约 18.9 秒 / 退出码 0**，
+- 自检门禁：`python3 -m app.main --self-test` → **27 组 / 11181 条真实断言 / 0 失败 / 约 19–20 秒 / 退出码 0**，
   只依赖 `studio/tests/fake_popopx_cli.py`（同样讲真协议、且把 profile 存在 `bot_chat.db` 里的有状态替身），不联网、不连 SMP。
 
 English document: [`README.en.md`](README.en.md)
@@ -96,7 +96,8 @@ official_tools/
 studio/
   app/                     引擎源码（见上图模块分工）
   assets/models/           内置模型资产：needle3.cact + 清单 + config + 许可原文 + 说明
-  plugins/                 五个内置插件
+  plugins/                 六个内置插件
+  presets/                 内置 Bot 预设（welcome_guide_bot：21 语种破冰引导）
   static/index.html        Web 控制台（零构建单页，21 语种）
   site → 顶层 site/        产品站与教程
   tests/fake_popopx_cli.py 自检用的协议替身
@@ -177,7 +178,7 @@ Bot 控制端口不对外发布，源码卷只读挂载，状态存命名卷 `st
 
 管理 API 前缀 `/api/admin`：`session` `overview` `bots` `bots/{id}`（含 `qrcode` `qr.png`
 `send` `contacts` `groups` `rules` `routing` `start` `stop` `restart`）`rules/{id}`
-`rules/preview` `routing/{id}` `routing/preview` `plugins` `plugins/{id}` `logs` `updates`
+`rules/preview` `routing/{id}` `routing/preview` `plugins` `plugins/{id}` `presets` `logs` `updates`
 `backup/export` `backup/import` `backups` `config` `i18n/parity`。
 `qrcode` 与 `qr.png` 默认返回 `https://popopx.chat/i/v1/<Base64URL密文>` 隐私封装邀请链接
 （HKDF-SHA256 + ChaCha20-Poly1305，隐藏 `smpN.popopx.im` 节点域名；密钥参数
@@ -363,6 +364,7 @@ HTML 转义，21 语种文案齐全且占位符完全一致，阿拉伯语页面
 
 | plugin_id | 优先级 | 作用域 | 功能 |
 | --- | --- | --- | --- |
+| `welcome_guide` | 20 | message | 官方破冰引导（`welcome_guide_bot` 预设）：首触推 `popopx.agent.task.v1` 三选一卡片，离线给出专属邀请码、10 秒阅后即焚演示与无手机号隐私图解；零 LLM Key、零正文落库，仅预设 Bot 启用 |
 | `personal_agent` | 30 | message | 24 小时替身：把入站消息交给 Needle 3 抽取意图，按每 Bot 偏好规则筛时段，产提案与 `::POPOPX_ECO::` 确认卡片（详见第 5 节） |
 | `webhook_relay` | 40 | message | 外部监控 `POST /api/v1/hooks/<bot>/<secret>` 告警推送到群/联系人；入站消息回调 Bot 的 `webhook_url` |
 | `auto_reply` | 60 | message | 关键词与指令自动回复、多级指令菜单、定时公告群发（规则存插件 config，UI 可编辑） |
@@ -434,14 +436,15 @@ cd studio
 | --- | --- | --- |
 | `config` | 62 | 环境解析、回环约束、权限告警、Mac Node/话术端点非法值拒绝 |
 | `database` | 110 | 账本 CRUD、v1..v7 迁移、软删除、插件配置、提案/协商/访客表 |
-| `agent_ledger` | 152 | 提案与协商状态机持久化、审计写入、忙闲缓存、幂等，以及 v7 的 11 态任务行与 v6 旧行逐条映射（含 11 态词表、派生 `outcome`、`timeout` 错误码补齐） |
+| `agent_ledger` | 153 | 提案与协商状态机持久化、审计写入、忙闲缓存、幂等，以及 v7 的 11 态任务行与 v6 旧行逐条映射（含 11 态词表、派生 `outcome`、`timeout` 错误码补齐） |
 | `ws_protocol` | 103 | 行协议帧、指令语法、探活命令与错误帧唤醒、异常与超时 |
 | `supervisor` | 86 | 端口分配、隔离目录、包装脚本与首启名片、重连退避 |
-| `provisioning` | 74 | 建 Bot、`/_address`、名称与头像保留、复启与冷备复活幂等 |
+| `provisioning` | 76 | 建 Bot、`/_address`、名称与头像保留、复启与冷备复活幂等 |
 | `rules` | 60 | exact/prefix/regex/default 匹配与优先级 |
 | `router` | 78 | 关键词路由、工单号、模板与冷却 |
 | `gateway` | 94 | 入站管线、插件派发、更新缓冲 |
-| `plugins` | 104 | 发现、生命周期、掩码、隔离与计数（含 `personal_agent`） |
+| `plugins` | 114 | 发现、生命周期、掩码、隔离与计数（含 `personal_agent`、`welcome_guide`） |
+| `presets` | 594 | `welcome_guide_bot` 预设白名单（策略逐字、21 语种占位符/外语检查、篡改拒绝）、落地 Bot 与每 Bot 插件配置、三选一原生卡片、`::CB::ppxalt` 与 Ed25519 签名回执（篡改/换钥/跨会话拒绝）、`demo_burn` 的 ttl 贯通，以及零留存按 Bot 脱敏（同网关普通 Bot 原文入库作对照） |
 | `open_api` | 119 | 五个方法、鉴权、幂等、长轮询、webhook |
 | `web_admin` | 146 | 控制台路由、CSRF/Cookie、越权与审计 |
 | `i18n` | 444 | 21 语种完整性、RTL 元数据、协商、欢迎语、页面注入 |
@@ -452,13 +455,13 @@ cd studio
 | `bundle` | 281 | 冷备导出/校验/篡改/跨账本迁移/幂等、CLI `invite` 与 `--raw-links` |
 | `eco_cards` | 89 | `::POPOPX_ECO::` 卡片与 `::CB::` 回执编解码、越界字段拒绝 |
 | `ics` | 65 | RFC 5545 转义、UTC 时刻、UID/DUMPSTAMP、时长与跨天 |
-| `install` | 276 | 脚本语法与旗标、干跑、服务用户主组与 `--group` 一致性（含真跑 `create_service_user` 的无桩探针）、回环与零二进制捆绑、内置权重清单校验、无桩残留 |
+| `install` | 278 | 脚本语法与旗标、干跑、服务用户主组与 `--group` 一致性（含真跑 `create_service_user` 的无桩探针）、回环与零二进制捆绑、内置权重清单校验、无桩残留 |
 | `mac_node` | 201 | 严格回环与 SSRF 阻断、`X-PPX-Token`、状态/忙闲/approve、超时与降级 |
 | `a2a` | 220 | 掩码投影、`FORBIDDEN_KEYS` 闸、HMAC 签名与重放、时区求交、状态机 |
 | `guest_portal` | 598 | 令牌签发/验签/过期/撤销/次数预算、并发领取、脱敏空档、.ics 门槛、页面转义与 RTL |
 | `agent_engine` | 6108 | Needle 3 抽取与确定性回退、权重 SHA-256 门禁、偏好规则、22 类 × 21 语种话术、任务卡四型载荷与去重/回调、推理桥降级、密钥卫生 |
 | `agent_console` | 394 | `/api/agent/*` 与 `/book/*` 路由、鉴权、面板数据结构（含执行画像与任务段）、21 语种词条 |
-| 合计 | **10572** | 26/26 组 0 失败，退出码 0 |
+| 合计 | **11181** | 27/27 组 0 失败，退出码 0 |
 
 ## 10. 运维与安全注意
 

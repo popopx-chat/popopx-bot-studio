@@ -20,8 +20,8 @@ account and no e-mail address.
 - Zero model downloads: `needle3.cact` (33.7 MiB, under 50 MB) ships inside the repository, is
   SHA-256 verified before loading, and is usable the moment the service starts. Without a C
   runtime or SDK the runtime falls back to the deterministic extractor in this repo (section 5).
-- Self-test gate: `python3 -m app.main --self-test` → **26 groups / 10572 real assertions /
-  0 failures / ~18.9 s / exit code 0**. It only needs `studio/tests/fake_popopx_cli.py`
+- Self-test gate: `python3 -m app.main --self-test` → **27 groups / 11181 real assertions /
+  0 failures / ~19–20 s / exit code 0**. It only needs `studio/tests/fake_popopx_cli.py`
   (a local stand-in that speaks the same wire protocol and keeps profiles in `bot_chat.db`,
   so it survives a restart like the real CLI) — no network, no SMP server.
 
@@ -109,7 +109,8 @@ official_tools/
 studio/
   app/                     engine sources (see the diagram above)
   assets/models/           bundled model assets: needle3.cact, manifest, config, licence text, notes
-  plugins/                 the five built-in plugins
+  plugins/                 the six built-in plugins
+  presets/                 bundled Bot presets (welcome_guide_bot: 21-locale onboarding)
   static/index.html        web console (zero-build single page, 21 locales)
   site/index.html          product site and tutorial
   tests/fake_popopx_cli.py protocol stand-in used by the self-test
@@ -201,7 +202,7 @@ visit/claim counters). The admin token comes from `STUDIO_ADMIN_TOKEN`; browsers
 Admin API, prefix `/api/admin`: `session` `overview` `bots` `bots/{id}` (plus
 `qrcode` `qr.png` `send` `contacts` `groups` `rules` `routing` `start` `stop` `restart`)
 `rules/{id}` `rules/preview` `routing/{id}` `routing/preview` `plugins` `plugins/{id}`
-`logs` `updates` `backup/export` `backup/import` `backups` `config` `i18n/parity`.
+`presets` `logs` `updates` `backup/export` `backup/import` `backups` `config` `i18n/parity`.
 `qrcode` and `qr.png` return an opaque `https://popopx.chat/i/v1/<Base64URL ciphertext>` invite
 link by default (HKDF-SHA256 + ChaCha20-Poly1305, hiding `smpN.popopx.im` node hostnames;
 the IKM/salt/info/AAD parameters match `popopx-service-suite`'s
@@ -421,6 +422,7 @@ Studio process and only through the five read-only projections in `orchestrator_
 
 | plugin_id | Priority | Scope | Function |
 | --- | --- | --- | --- |
+| `welcome_guide` | 20 | message | official onboarding guide (the `welcome_guide_bot` preset): pushes a `popopx.agent.task.v1` three-way choice card on first contact and answers offline with a personal invite code, a 10-second burn-after-reading demo, and a no-phone-number privacy card; zero LLM key, no message body stored, enabled only on the preset Bot |
 | `personal_agent` | 30 | message | the 24/7 stand-in: hands inbound messages to Needle 3 for intent extraction, filters slots through the per-Bot preference rules, and produces proposals plus the `::POPOPX_ECO::` card (see section 5) |
 | `webhook_relay` | 40 | message | pushes external monitoring alerts from `POST /api/v1/hooks/<bot>/<secret>` to groups/contacts, and relays inbound messages to the Bot's `webhook_url` |
 | `auto_reply` | 60 | message | keyword and command auto-reply, nested command menus, scheduled announcements (rules live in the plugin config, editable in the UI) |
@@ -507,14 +509,15 @@ cd studio
 | --- | --- | --- |
 | `config` | 62 | environment parsing, loopback constraint, permission warnings, illegal Mac Node/reasoner endpoints |
 | `database` | 110 | ledger CRUD, migrations v1..v7, soft delete, plugin config, proposal/negotiation/guest tables |
-| `agent_ledger` | 152 | proposal and negotiation state persistence, audit writes, availability cache, idempotency, plus the v7 11-state task rows and the row-by-row v6 mapping (11-state vocabulary, derived `outcome`, `timeout` error-code backfill) |
+| `agent_ledger` | 153 | proposal and negotiation state persistence, audit writes, availability cache, idempotency, plus the v7 11-state task rows and the row-by-row v6 mapping (11-state vocabulary, derived `outcome`, `timeout` error-code backfill) |
 | `ws_protocol` | 103 | line-protocol frames, command grammar, probe commands and error-frame wake-ups, errors and timeouts |
 | `supervisor` | 86 | port allocation, isolated dirs, wrapper and first-launch profile name, reconnect backoff |
-| `provisioning` | 74 | Bot creation, `/_address`, name and avatar retention, restart and cold-restore idempotency |
+| `provisioning` | 76 | Bot creation, `/_address`, name and avatar retention, restart and cold-restore idempotency |
 | `rules` | 60 | exact/prefix/regex/default matching and priority |
 | `router` | 78 | keyword routing, ticket ids, templates and cooldown |
 | `gateway` | 94 | inbound pipeline, plugin dispatch, update buffer |
-| `plugins` | 104 | discovery, lifecycle, masking, isolation and counters (including `personal_agent`) |
+| `plugins` | 114 | discovery, lifecycle, masking, isolation and counters (including `personal_agent` and the preset-only `welcome_guide`) |
+| `presets` | 594 | `welcome_guide_bot` preset strict validation (policy red lines, 21 locales × 23 copy keys, placeholder parity), offline choice cards for all 21 locales, the three `::CB::` callbacks and Ed25519 signed receipts, `zero_retention` gateway redaction with a full-retention control Bot, `/_send ttl` pass-through, and the `GET /api/admin/presets` + preset-branch `POST /api/admin/bots` flow |
 | `open_api` | 119 | five methods, auth, idempotency, long polling, webhook |
 | `web_admin` | 146 | console routes, CSRF/cookie, authorisation and audit |
 | `i18n` | 444 | 21-locale completeness, RTL metadata, negotiation, welcome text, page injection |
@@ -525,13 +528,13 @@ cd studio
 | `bundle` | 281 | export/verify/tamper/cross-ledger migration/idempotency, CLI `invite` and `--raw-links` |
 | `eco_cards` | 89 | `::POPOPX_ECO::` card and `::CB::` receipt codec, rejection of out-of-contract fields |
 | `ics` | 65 | RFC 5545 escaping, UTC instants, UID/DUMPSTAMP, durations and day-spanning events |
-| `install` | 276 | script syntax and flags, dry runs, service-user primary group vs `--group` (including a stubbed real run of `create_service_user`), loopback and zero-bundling, bundled-weight manifest check, no stubs |
+| `install` | 278 | script syntax and flags, dry runs, service-user primary group vs `--group` (including a stubbed real run of `create_service_user`), loopback and zero-bundling, bundled-weight manifest check, no stubs |
 | `mac_node` | 201 | strict loopback and SSRF blocking, `X-PPX-Token`, status/availability/approve, timeouts and degradation |
 | `a2a` | 220 | masked projection, the `FORBIDDEN_KEYS` gate, HMAC signing and replay, timezone intersection, state machine |
 | `guest_portal` | 598 | token issue/verify/expiry/revocation/visit budget, concurrent claims, masked availability, the .ics gate, page escaping and RTL |
 | `agent_engine` | 6108 | Needle 3 extraction and the deterministic fallback, the weight SHA-256 gate, preference rules, 22 kinds × 21 locales of copy, the four task-card payloads with dedupe/callbacks, reasoner degradation, secret hygiene |
 | `agent_console` | 394 | `/api/agent/*` and `/book/*` routes, auth, panel data shapes (execution profile and task sections included), 21-locale strings |
-| total | **10572** | 26/26 groups, 0 failures, exit code 0 |
+| total | **11181** | 27/27 groups, 0 failures, exit code 0 |
 
 ## 10. Operations and security notes
 

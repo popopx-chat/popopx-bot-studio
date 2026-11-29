@@ -869,9 +869,12 @@ class CLIWebSocketClient:
         text: str,
         *,
         quoted_item_id: Optional[int] = None,
+        ttl: Optional[int] = None,
     ) -> List[NormalizedEvent]:
         payload = await self.request(
-            cmd_send_message(chat_type, chat_id, text=text, quoted_item_id=quoted_item_id)
+            cmd_send_message(
+                chat_type, chat_id, text=text, quoted_item_id=quoted_item_id, ttl=ttl
+            )
         )
         return normalize_new_chat_items(payload) if payload.get("type") == "newChatItems" else []
 

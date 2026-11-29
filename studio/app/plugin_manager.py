@@ -17,6 +17,15 @@ from typing import Any, Callable, Dict, List, Optional, Protocol, Tuple
 PLUGIN_METHODS = ("on_load", "on_enable", "on_disable", "on_unload", "on_message", "on_event", "on_hook", "on_tick")
 CONFIG_FIELD_TYPES = ("text", "password", "textarea", "number", "bool", "select", "json")
 MASKED_VALUE = "********"
+LOG_REDACTION_PREFIX = "[zero-retention]"
+
+
+def retention_log_text(text: str, retention: str) -> str:
+    """``message_logs.text`` 的唯一写法：零留存只留长度标记，正文一字不落。"""
+    body = str(text or "")
+    if retention == "zero_retention":
+        return f"{LOG_REDACTION_PREFIX} body withheld ({len(body)} chars)"
+    return body[:2000]
 
 
 class PluginError(RuntimeError):
@@ -63,6 +72,7 @@ class StudioServices(Protocol):
         *,
         quoted_item_id: Optional[int] = None,
         plugin_id: str = "",
+        ttl: Optional[int] = None,
     ) -> Dict[str, Any]:
         ...
 
@@ -106,6 +116,7 @@ class PluginContext:
     db: Any
     config: Dict[str, Any] = field(default_factory=dict)
     clock: Callable[[], float] = time.time
+    bot_id: str = ""
 
     def config_value(self, key: str, default: Any = None) -> Any:
         value = self.config.get(key, default)
@@ -129,6 +140,8 @@ class StudioPlugin:
     scope = "message"  # message | transport
     config_fields: List[Dict[str, Any]] = []
     default_config: Dict[str, Any] = {}
+    #: ``zero_retention`` 让网关把该 Bot 的消息正文只记长度标记。
+    log_retention = "full"
 
     def __init__(self) -> None:
         if not self.plugin_id:
@@ -170,6 +183,10 @@ class StudioPlugin:
         """Periodic work, driven by the bus at ``tick_interval`` seconds."""
 
     # ------------------------------------------------------------------ util
+    def log_retention_for(self, config: Any) -> str:
+        """The effective log retention for one Bot's merged config."""
+        return self.log_retention
+
     def merged_config(self, override: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
         config = dict(self.default_config)
         config.update(override or {})
@@ -292,7 +309,24 @@ class PluginManager:
     # -------------------------------------------------------------- config
     def _context(self, plugin: StudioPlugin, bot_id: str) -> PluginContext:
         _, merged = self.db.effective_plugin_config(plugin.plugin_id, bot_id)
-        return PluginContext(services=self.services, db=self.db, config=plugin.merged_config(merged))
+        return PluginContext(
+            services=self.services,
+            db=self.db,
+            config=plugin.merged_config(merged),
+            bot_id=bot_id,
+        )
+
+    def log_retention(self, bot_id: str = "") -> str:
+        """``zero_retention`` if any enabled plugin opts the Bot out of body logs."""
+        for plugin in self.ordered(bot_id):
+            if plugin.log_retention != "zero_retention":
+                continue
+            try:
+                if plugin.log_retention_for(self._context(plugin, bot_id).config) == "zero_retention":
+                    return "zero_retention"
+            except Exception:  # noqa: BLE001 - 配置读失败时绝不能反过来泄露正文
+                continue
+        return "full"
 
     async def set_enabled(self, plugin_id: str, enabled: bool, *, bot_id: str = "") -> Dict[str, Any]:
         plugin = self.plugins.get(plugin_id)
