@@ -1184,7 +1184,11 @@ async def live_provisioning(stack: StudioStack) -> List[Tuple[str, Any, str]]:
     out.append(("匿名接受必须保持关闭", int(row["accept_incognito"]) == 0, str(row["accept_incognito"])))
     out.append(("语种落库为 th", row["default_locale"] == "th", row["default_locale"]))
     pushed = sup.address_settings(row)
-    out.append(("下发 businessAddress=true", pushed["businessAddress"] is True, str(pushed)))
+    out.append(("默认直连：businessAddress=false", pushed["businessAddress"] is False, str(pushed)))
+    flipped = await sup.update_greeting(bot_id, business_address=True)
+    out.append(("切到商业地址后下发 true", flipped["settings"]["businessAddress"] is True, str(flipped)))
+    back = await sup.update_greeting(bot_id, business_address=False)
+    out.append(("切回直连后下发 false", back["settings"]["businessAddress"] is False, str(back)))
     out.append(("下发 acceptIncognito=false", pushed["autoAccept"] == {"acceptIncognito": False}, str(pushed)))
     out.append(("下发 autoReply 文本", pushed["autoReply"] == {"type": "text", "text": row["welcome_text"]}, str(pushed)))
     try:
@@ -4411,7 +4415,7 @@ def group_agent_ledger(test: SelfTest, h: Harness) -> None:
     t = test
     db = h.database("agent_ledger")
 
-    t.eq("账本 schema 版本推进到 7", SCHEMA_VERSION, 7)
+    t.eq("账本 schema 版本推进到 8", SCHEMA_VERSION, 8)
     tables = {row["name"] for row in db.conn.execute(
         "SELECT name FROM sqlite_master WHERE type = 'table'")}
     t.eq("v5 的六张表全部建成", [x for x in AGENT_TABLES if x not in tables], [])
@@ -4421,9 +4425,9 @@ def group_agent_ledger(test: SelfTest, h: Harness) -> None:
         "OR name LIKE 'idx_negot%' OR name LIKE 'idx_cal%')")}
     t.check("v5 建了配套索引", len(indexes) >= 6, str(sorted(indexes)))
     t.eq("重跑迁移不再应用任何版本", db.migrate(target_version=SCHEMA_VERSION), [])
-    t.eq("迁移台账记到 7",
+    t.eq("迁移台账记到 8",
          [r["version"] for r in db.conn.execute(
-             "SELECT version FROM schema_migrations ORDER BY version")], [1, 2, 3, 4, 5, 6, 7])
+             "SELECT version FROM schema_migrations ORDER BY version")], [1, 2, 3, 4, 5, 6, 7, 8])
     again = {row["name"] for row in db.conn.execute(
         "SELECT name FROM sqlite_master WHERE type = 'table'")}
     t.eq("重跑迁移不会把表建两遍", sorted(again & set(AGENT_TABLES)), sorted(AGENT_TABLES))
@@ -4433,6 +4437,11 @@ def group_agent_ledger(test: SelfTest, h: Harness) -> None:
     # 每一条旧行都必须落进新状态词表，且"为什么结束"（error_code）原样保留。
     legacy = Database(h.root / "legacy_v6.db")
     t.eq("手写账本停在 v6", legacy.migrate(target_version=6), [1, 2, 3, 4, 5, 6])
+    # v8 前不存在 business_address 列：先落一行 v6 存量 Bot，迁移后必须仍是商业地址。
+    legacy.conn.execute(
+        "INSERT INTO bots (id, name, display_name, port, status, bot_token, "
+        "created_at, updated_at) VALUES ('bot_legacy0001', 'legacy', '存量', 5999, "
+        "'running', 'tok_legacy', 0, 0)")
     legacy.conn.execute(
         "INSERT INTO agent_task_grants (origin_bot_id, target_bot_id, capability, "
         "created_at, updated_at) VALUES ('bot_aa11bb22', 'bot_cc33dd44', 'ledger.profile', 1, 1)")
@@ -4454,7 +4463,11 @@ def group_agent_ledger(test: SelfTest, h: Harness) -> None:
             (task_id, "th_legacy000001", status, result_json, error_code),
         )
     applied = legacy.migrate()
-    t.eq("迁移只补 v7 一个版本", applied, [7])
+    t.eq("迁移只补 v7/v8 两个版本", applied, [7, 8])
+    t.eq("v8 存量 Bot 迁移后保持商业地址",
+         legacy.conn.execute(
+             "SELECT business_address FROM bots WHERE id = 'bot_legacy0001'"
+         ).fetchone()["business_address"], 1)
     mapped = {r["id"]: r for r in legacy.list_tasks(limit=50)}
     t.eq("七个旧状态逐一映射到 11 态词表",
          {key: row["status"] for key, row in mapped.items()},

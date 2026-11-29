@@ -565,6 +565,7 @@ def _register_routes(app: FastAPI) -> None:
                 welcome_text=str(payload.get("welcome_text") or ""),
                 auto_accept=bool(payload.get("auto_accept", True)),
                 accept_incognito=bool(payload.get("accept_incognito", False)),
+                business_address=bool(payload.get("business_address", False)),
                 smp_servers=str(payload.get("smp_servers") or ""),
                 default_locale=wanted,
                 start=bool(payload.get("start", True)),
@@ -590,7 +591,7 @@ def _register_routes(app: FastAPI) -> None:
         payload = await body_of(request)
         allowed = {
             "display_name", "welcome_text", "auto_accept", "accept_incognito",
-            "default_locale", "smp_servers", "webhook_url",
+            "business_address", "default_locale", "smp_servers", "webhook_url",
         }
         fields = {key: value for key, value in payload.items() if key in allowed}
         if not fields:
@@ -606,9 +607,9 @@ def _register_routes(app: FastAPI) -> None:
             except ValueError as exc:
                 return fail(400, str(exc))
         receipt: Optional[Dict[str, Any]] = None
-        if {"welcome_text", "auto_accept", "accept_incognito"} & set(fields):
+        if {"welcome_text", "auto_accept", "accept_incognito", "business_address"} & set(fields):
             greeting = {key: fields.pop(key) for key in
-                        ("welcome_text", "auto_accept", "accept_incognito") if key in fields}
+                        ("welcome_text", "auto_accept", "accept_incognito", "business_address") if key in fields}
             try:
                 receipt = await stack.supervisor.update_greeting(bot_id, **greeting)
             except SEND_ERRORS as exc:

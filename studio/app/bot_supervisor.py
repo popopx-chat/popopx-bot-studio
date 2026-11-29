@@ -396,11 +396,18 @@ class BotSupervisor:
         welcome_text: str = "",
         auto_accept: bool = True,
         accept_incognito: bool = False,
+        business_address: bool = False,
         smp_servers: str = "",
         default_locale: str = "",
         start: bool = True,
     ) -> Dict[str, Any]:
-        """Create the ledger row, then (optionally) launch the CLI and provision it."""
+        """Create the ledger row, then (optionally) launch the CLI and provision it.
+
+        ``business_address`` defaults to off: a business address turns every customer
+        connection into a group chat, and the mobile clients' card runtime (both iOS and
+        Android) only sends card actions from direct chats — a group card renders read-only.
+        Direct mode keeps approval/result cards actionable end to end.
+        """
         if accept_incognito and not auto_accept:
             raise BotSupervisorError("accept_incognito 需要同时开启 auto_accept")
         if self.db.get_bot_by_name(name) is not None:
@@ -419,6 +426,7 @@ class BotSupervisor:
             welcome_text=greeting,
             auto_accept=1 if auto_accept else 0,
             accept_incognito=1 if accept_incognito else 0,
+            business_address=1 if business_address else 0,
         )
         runtime = self._ensure_runtime(bot)
         if not start:
@@ -694,7 +702,7 @@ class BotSupervisor:
 
     def address_settings(self, bot: Dict[str, Any]) -> Dict[str, Any]:
         return build_address_settings(
-            business_address=True,
+            business_address=bool(int(bot.get("business_address", 1) or 0)),
             auto_accept=bool(int(bot.get("auto_accept") or 0)),
             accept_incognito=bool(int(bot.get("accept_incognito") or 0)),
             welcome_text=str(bot.get("welcome_text") or ""),
@@ -707,6 +715,7 @@ class BotSupervisor:
         welcome_text: Optional[str] = None,
         auto_accept: Optional[bool] = None,
         accept_incognito: Optional[bool] = None,
+        business_address: Optional[bool] = None,
     ) -> Dict[str, Any]:
         """Persist and, when the CLI is reachable, push the welcome/accept settings."""
         bot = self.db.get_bot(bot_id)
@@ -727,6 +736,10 @@ class BotSupervisor:
             fields["auto_accept"] = 1 if auto_accept else 0
         if accept_incognito is not None:
             fields["accept_incognito"] = 1 if accept_incognito else 0
+        if business_address is not None:
+            if business_address and bool(int(bot.get("accept_incognito") or 0)):
+                raise BotSupervisorError("businessAddress 为 true 时 acceptIncognito 必须为 false")
+            fields["business_address"] = 1 if business_address else 0
         if fields:
             bot = self.db.update_bot(bot_id, **fields)
         settings = self.address_settings(bot)

@@ -43,10 +43,13 @@ from .a2a import (
 from .agent_copy import render as render_copy
 from .agent_preferences import PreferenceStore
 from .agent_task_cards import (
+    is_agent_receipt_text,
+    parse_agent_receipt,
     task_approval_card,
     task_choice_card,
     task_progress_card,
     task_result_card,
+    verify_agent_receipt,
 )
 from .bot_supervisor import BotPaths, parse_chat_ref
 from .config import SECURE_FILE_MODE, Settings, load_settings
@@ -409,6 +412,8 @@ class AgentRuntime:
         self._task_orchestrator: Any = None
         #: 推过审批卡的任务 → 卡片 id。任务落定后就地改写同一张卡片，而不是再冒一个新气泡。
         self._task_cards: Dict[str, str] = {}
+        #: 任务 id → 首次签名回执绑定的 Ed25519 公钥；同一任务换钥视为冒充。
+        self._agent_receipt_keys: Dict[str, str] = {}
         self._task_card_tasks: set[asyncio.Task] = set()
         self._counts = {
             "handled": 0,
@@ -885,6 +890,13 @@ class AgentRuntime:
         if not cfg["enabled"] or not text.strip() or not chat_ref:
             return None
         self.bind_loop()
+
+        # 新客户端对 agent 卡片点头/选项时发的是 ::POPOPX_AGENT_RCPT::v1:: 签名回执，
+        # 不是 ::CB::。它必须先于普通消息处理，否则机器人会把回执当成人话再答一遍。
+        if is_agent_receipt_text(text):
+            reply = await self.handle_agent_receipt(bot_id, text, chat_ref=chat_ref)
+            self._counts["handled"] += 1
+            return _decision("agent_receipt", reply)
 
         # 机器回执（::CB:: / ::REF:: / ::SSO_SCAN::）只有编排层认得。放任它流到别的插件，
         # 机器人的话就会被当成主人说的话再回答一遍。
@@ -1742,6 +1754,70 @@ class AgentRuntime:
                     detail=f"{task.get('id')} {len(wanted)} options",
                     data={"task_id": str(task.get("id")), "options": labels, "multi": bool(multi)})
         return True
+
+    async def handle_agent_receipt(self, bot_id: str, text: str, *, chat_ref: str = "") -> str:
+        """新客户端的 ``::POPOPX_AGENT_RCPT::v1::`` 签名回执：验签后才批准/拒绝。
+
+        与旧客户端的 ``::CB::ppxok`` 是同一道闸：同样要求任务属于本 Bot、仍在
+        ``awaiting_user``；额外要求 Ed25519 验签通过，并且同一任务第一次绑定的公钥
+        之后不能换。选择回执只记账，不续跑 —— 与 ``ppxalt`` 的现行为一致。
+        """
+        receipt = parse_agent_receipt(text)
+        if receipt is None:
+            self._audit("card", "agent_receipt_invalid", bot_id=bot_id, level="warn",
+                        chat_ref=chat_ref, detail="回执形状不合法")
+            return ""
+        task_id = receipt["task"]
+        if self.db is None:
+            return ""
+        task = self.db.get_task(task_id)
+        if task is None or str(task.get("origin_bot_id")) != str(bot_id):
+            self._audit("card", "agent_receipt_unknown", bot_id=bot_id, level="warn",
+                        chat_ref=chat_ref, detail=f"回执指向未知任务 {task_id}")
+            return ""
+        owner = self.owner_chat(bot_id)
+        if owner and chat_ref and chat_ref != owner:
+            self._audit("card", "agent_receipt_wrong_chat", bot_id=bot_id, level="warn",
+                        chat_ref=chat_ref, detail=f"{task_id} != {owner}")
+            return ""
+        if str(task.get("status")) != "awaiting_user":
+            self._audit("card", "agent_receipt_stale", bot_id=bot_id, level="warn",
+                        chat_ref=chat_ref, detail=f"{task_id} {task.get('status')}")
+            return ""
+        if not verify_agent_receipt(receipt):
+            self._audit("card", "agent_receipt_bad_signature", bot_id=bot_id, level="warn",
+                        chat_ref=chat_ref, detail=f"{task_id} signer={receipt['key'][:12]}")
+            return ""
+        pinned = self._agent_receipt_keys.get(task_id)
+        if pinned and pinned != receipt["key"]:
+            self._audit("card", "agent_receipt_key_mismatch", bot_id=bot_id, level="warn",
+                        chat_ref=chat_ref, detail=f"{task_id} signer={receipt['key'][:12]}")
+            return ""
+        self._agent_receipt_keys[task_id] = receipt["key"]
+        decision = receipt["decision"]
+        if decision == "choose":
+            self._counts["task_choices"] += 1
+            self._audit("lifecycle", "task_choice", bot_id=bot_id, chat_ref=chat_ref,
+                        detail=f"{task_id}.{receipt['choice']}",
+                        data={"task_id": task_id, "option": receipt["choice"], "receipt": True})
+            return ""
+        orchestrator = self._task_orchestrator
+        if orchestrator is None:
+            self._fail("agent_receipt", OrchestratorError("not_found", "编排器未接上"), bot_id=bot_id)
+            return ""
+        approved = decision == "approve"
+        try:
+            settled = await orchestrator.resolve_approval(task_id, approved)
+        except OrchestratorError as exc:
+            self._audit("lifecycle", "task_approval_failed", bot_id=bot_id, level="warn",
+                        chat_ref=chat_ref, detail=f"{task_id} {exc.code}")
+            return ""
+        self._counts["task_approvals" if approved else "task_declines"] += 1
+        self._audit("lifecycle", "task_approved" if approved else "task_declined", bot_id=bot_id,
+                    chat_ref=chat_ref, detail=f"{task_id} {settled.get('status')}",
+                    data={"task_id": task_id, "status": settled.get("status"), "receipt": True,
+                          "signer": receipt["key"][:12]})
+        return ""
 
     async def handle_task_callback(self, bot_id: str, kind: str, ref: str, *, chat_ref: str = "") -> str:
         """任务卡片的回执：``ppxok/ppxno_tk_…`` 续跑或拒绝，``ppxalt_tk_….opt`` 只记录选择。

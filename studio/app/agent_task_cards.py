@@ -1,21 +1,23 @@
-"""``popopx.agent.task.v1`` 结构化任务卡片：在标准 ECO ``sc`` 帧里嵌一个 ``task`` 扩展。
+"""``popopx.agent.task.v1`` 结构化任务卡片：ECO 卡片 + 客户端原生 agent 帧两层同时给。
 
-兼容策略是"两层同时给"：
+兼容策略是"一条消息两行"：
 
-* **新客户端**读帧顶层（与 ``card`` 平级）的 ``task`` 对象，按 ``kind`` 渲染原生进度条、
-  审批面板、多选卡与结果摘要 —— 字段是机器可读的，不依赖文案；
-* **旧客户端**照旧渲染 ``card`` 里的 ``fields`` / ``actions``，所有文案由调用方用
-  :mod:`app.agent_copy` 按 21 种语言渲染后传进来，因此老版本看到的是完整本地化卡片，
-  而不是一条看不懂的 JSON。
+* **新客户端**读第二条 ``::POPOPX_AGENT::v1::`` 行，按 ``kind`` 渲染原生进度条、审批面板、
+  多选卡与结果摘要，审批按钮发出 ``::POPOPX_AGENT_RCPT::v1::`` Ed25519 签名回执；
+* **旧客户端**找不到 agent 行，照旧渲染第一行的 ECO ``card.fields`` / ``card.actions``，
+  审批按钮仍走 ``::CB::ppxok|ppxno_<task_id>``。
 
-帧形状、8192 字符预算、卡片 id/标题/正文/字段/按钮上限全部复用 :mod:`app.eco_cards`
-的实测常量：这里不发明新的上限，也绝不为了塞进扩展字段而放宽协议。审批按钮复用
-``::CB::ppxok|ppxno_<task_id>``，多选按钮复用 ``ppxalt_<task_id>.<option>`` ——
-和提案卡片同一套回执通道，客户端不需要为新卡片学第二种回执格式。
+新客户端必须优先解析 agent 行、旧客户端只认 ECO 行，两边因此共用一条气泡而不是复制两
+张卡片。ECO 帧的 8192 字符预算、卡片 id/标题/正文/字段/按钮上限全部复用
+:mod:`app.eco_cards` 的实测常量；agent 行有客户端自己的 8192 字符上限，这里不发明新
+字段，也不为了塞进扩展对象而放宽协议。
 """
 
 from __future__ import annotations
 
+import base64
+import json
+import re
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 
 from .eco_cards import (
@@ -35,6 +37,23 @@ from .eco_cards import (
 #: 扩展对象里的协议版本号。客户端只认这个值，改形状必须换版本。
 TASK_SCHEMA = "popopx.agent.task.v1"
 
+#: 客户端原生 agent 帧：``::POPOPX_AGENT::v1::<canonical json>``。
+AGENT_MARKER = "::POPOPX_AGENT::"
+AGENT_SCHEMA_VERSION = "v1"
+AGENT_MAX_LINE_CHARS = 8192
+AGENT_MAX_TITLE_CHARS = 200
+AGENT_MAX_DETAIL_CHARS = 500
+AGENT_MAX_PERMISSION_CHARS = 120
+AGENT_MAX_PERMISSIONS = 12
+AGENT_MAX_CHOICE_LABEL_CHARS = 120
+AGENT_MAX_RESULT_CHARS = 500
+
+#: 客户端签名的回执帧：``::POPOPX_AGENT_RCPT::v1::<envelope json>``。
+AGENT_RECEIPT_MARKER = "::POPOPX_AGENT_RCPT::"
+AGENT_RECEIPT_SCHEMA = "popopx.agent.receipt.v1"
+AGENT_RECEIPT_MAX_CHARS = 4096
+AGENT_RECEIPT_DECISIONS = ("approve", "deny", "choose")
+
 #: 四型卡片。``progress`` 进度、``approval`` 审批、``choice`` 多选、``result`` 结果。
 TASK_KINDS = ("progress", "approval", "choice", "result")
 
@@ -43,6 +62,8 @@ SUMMARY_MAX_CHARS = 240
 SCOPE_MAX_CHARS = 240
 QUESTION_MAX_CHARS = 240
 LABEL_MAX_CHARS = 80
+
+_AGENT_ID_RE = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
 
 
 def _clip(value: Any, limit: int) -> str:
@@ -109,6 +130,99 @@ def result_payload(
     return payload
 
 
+def _agent_status(status: str, kind: str) -> str:
+    """把 Studio 的 11 态任务映射到客户端认的 5 态。
+
+    审批/选择卡停在 ``awaiting_user``，客户端才显示可点的批准/选项；结果卡在
+    ``workspace_cleanup`` 仍算完成，因为对用户来说任务已经产出结果。
+    """
+    value = _clip(status, 32)
+    if value == "awaiting_user":
+        return "awaiting_approval"
+    if value in ("completed", "workspace_cleanup"):
+        return "completed"
+    if value in ("failed", "refused"):
+        return "failed"
+    if value == "cancelled":
+        return "cancelled"
+    if kind == "result":
+        return "completed"
+    return "running"
+
+
+def _agent_permissions(scope: str) -> List[str]:
+    """审批范围是 ``isolation=… retention=… files=…`` 的 spec 串，拆成客户端列表。
+
+    客户端每个权限项上限 120 字符、最多 12 项；一个 240 字符的整串会被整张卡拒绝。
+    """
+    items = [token[:AGENT_MAX_PERMISSION_CHARS] for token in _clip(scope, SCOPE_MAX_CHARS).split() if token]
+    return items[:AGENT_MAX_PERMISSIONS]
+
+
+def agent_task_text(card: Mapping[str, Any], extension: Mapping[str, Any]) -> str:
+    """把 ECO 卡片映射成客户端 ``popopx.agent.task.v1`` 的一行。
+
+    只映射客户端有语义的字段；缺省字段省略而不是填默认值，跟 Swift 的 canonical body
+    一致。返回单行（JSON 内部的换行已被转义），上层把它接在 ECO 帧后面。
+    """
+    task_id = _clip(extension.get("task_id"), 64)
+    if not _AGENT_ID_RE.match(task_id):
+        raise EcoCardError(f"agent task id 非法：{task_id!r}")
+    kind = _clip(extension.get("kind"), 16)
+    if kind not in TASK_KINDS:
+        raise EcoCardError(f"未知 agent 卡片类型 {kind!r}")
+    title = _clip(card.get("title"), AGENT_MAX_TITLE_CHARS)
+    if not title:
+        raise EcoCardError("agent 卡片缺少标题")
+    payload: Dict[str, Any] = {
+        "schema": TASK_SCHEMA,
+        "task": task_id,
+        "kind": kind,
+        "status": _agent_status(str(extension.get("status") or ""), kind),
+        "title": title,
+    }
+    detail = _clip(card.get("body"), AGENT_MAX_DETAIL_CHARS)
+    if detail:
+        payload["detail"] = detail
+    if _clip(extension.get("retention_mode"), 32) == "zero_retention":
+        payload["retention"] = "zero"
+    if kind == "progress":
+        progress = extension.get("progress") if isinstance(extension.get("progress"), Mapping) else {}
+        payload["percent"] = str(_int(progress.get("percent"), minimum=0, maximum=100))
+    elif kind == "approval":
+        approval = extension.get("approval") if isinstance(extension.get("approval"), Mapping) else {}
+        permissions = _agent_permissions(str(approval.get("scope") or ""))
+        if permissions:
+            payload["permissions"] = permissions
+    elif kind == "choice":
+        choice = extension.get("choice") if isinstance(extension.get("choice"), Mapping) else {}
+        options = choice.get("options") if isinstance(choice.get("options"), list) else []
+        built = []
+        seen = set()
+        for raw in options[:CHOICE_MAX_OPTIONS]:
+            if not isinstance(raw, Mapping):
+                continue
+            choice_id = _clip(raw.get("id"), 64)
+            label = _clip(raw.get("label"), AGENT_MAX_CHOICE_LABEL_CHARS)
+            if not _AGENT_ID_RE.match(choice_id) or not label or choice_id in seen:
+                continue
+            seen.add(choice_id)
+            built.append({"id": choice_id, "label": label})
+        if built:
+            payload["choices"] = built
+    elif kind == "result":
+        result = extension.get("result") if isinstance(extension.get("result"), Mapping) else {}
+        summary = _clip(result.get("summary"), AGENT_MAX_RESULT_CHARS)
+        if summary:
+            payload["result"] = summary
+    line = AGENT_MARKER + AGENT_SCHEMA_VERSION + "::" + json.dumps(
+        payload, ensure_ascii=False, separators=(",", ":"), sort_keys=True
+    )
+    if len(line) > AGENT_MAX_LINE_CHARS:
+        raise EcoCardError(f"agent 行 {len(line)} 字符，超过客户端 {AGENT_MAX_LINE_CHARS} 上限")
+    return line
+
+
 def _frame(
     card: Mapping[str, Any],
     extension: Mapping[str, Any],
@@ -119,7 +233,9 @@ def _frame(
     payload: Dict[str, Any] = {"t": "sc", "m": "u" if update else "c", "card": dict(card)}
     payload["task"] = dict(extension)
     # 客户端规定更新帧必须独占整条消息：在旧卡片上改字会留下两条对不上的气泡。
-    return encode_frame(payload, visible_text=None if update else (visible_text or None))
+    eco_frame = encode_frame(payload, visible_text=None if update else (visible_text or None))
+    # 第二行给新客户端；旧客户端从末尾按空白回找时跳过它，仍解析第一行的 ECO 卡片。
+    return eco_frame + "\n" + agent_task_text(card, extension)
 
 
 def _fields(fields: Optional[Sequence[Mapping[str, Any]]]) -> Optional[List[Dict[str, Any]]]:
@@ -280,10 +396,115 @@ def task_result_card(
     return card, _frame(card, extension, update=update, visible_text=visible_text or body)
 
 
+def is_agent_receipt_text(text: Any) -> bool:
+    """渲染抑制/路由用的整行判定：只有以回执 marker 开头的消息才进签名校验。"""
+    return isinstance(text, str) and text.strip().startswith(AGENT_RECEIPT_MARKER)
+
+
+def parse_agent_receipt(text: Any) -> Optional[Dict[str, str]]:
+    """解析 ``::POPOPX_AGENT_RCPT::v1::<envelope>``，只做形状校验，不验签。
+
+    与 Swift ``PopopxAgentReceiptWire.parseReceipt`` 逐字段对齐：未知 extra key 忽略，
+    ``choose`` 必须带合法 choice，``approve``/``deny`` 必须为空 choice。
+    """
+    if not isinstance(text, str):
+        return None
+    trimmed = text.strip()
+    if not trimmed.startswith(AGENT_RECEIPT_MARKER) or len(trimmed) > AGENT_RECEIPT_MAX_CHARS:
+        return None
+    after = trimmed[len(AGENT_RECEIPT_MARKER):]
+    prefix = AGENT_SCHEMA_VERSION + "::"
+    if not after.startswith(prefix):
+        return None
+    body = after[len(prefix):]
+    if not body:
+        return None
+    try:
+        root = json.loads(body)
+    except (TypeError, ValueError):
+        return None
+    if not isinstance(root, Mapping) or root.get("schema") != AGENT_RECEIPT_SCHEMA:
+        return None
+    task_id = root.get("task")
+    decision = root.get("decision")
+    choice = root.get("choice")
+    at = root.get("at")
+    public_key = root.get("key")
+    signature = root.get("sig")
+    if not isinstance(task_id, str) or not _AGENT_ID_RE.match(task_id):
+        return None
+    if decision not in AGENT_RECEIPT_DECISIONS:
+        return None
+    if not isinstance(choice, str) or not isinstance(at, str) or not (1 <= len(at) <= 40):
+        return None
+    if decision == "choose":
+        if not _AGENT_ID_RE.match(choice):
+            return None
+    elif choice:
+        return None
+    if not isinstance(public_key, str) or not public_key or not isinstance(signature, str) or not signature:
+        return None
+    return {
+        "task": task_id,
+        "decision": decision,
+        "choice": choice,
+        "at": at,
+        "key": public_key,
+        "sig": signature,
+    }
+
+
+def _b64url_decode(value: str) -> Optional[bytes]:
+    try:
+        return base64.urlsafe_b64decode(value + "=" * (-len(value) % 4))
+    except (TypeError, ValueError):
+        return None
+
+
+def canonical_receipt_body(receipt: Mapping[str, str]) -> bytes:
+    """Swift ``PopopxAgentReceiptWire.canonicalBody`` 的同一份字节。
+
+    六个键按固定顺序、无空白；``sig`` 不在签名体内。
+    """
+    body = {
+        "at": receipt["at"],
+        "choice": receipt["choice"],
+        "decision": receipt["decision"],
+        "key": receipt["key"],
+        "schema": AGENT_RECEIPT_SCHEMA,
+        "task": receipt["task"],
+    }
+    return json.dumps(body, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+
+
+def verify_agent_receipt(receipt: Mapping[str, str]) -> bool:
+    """Ed25519 验签；任何形状/依赖错误一律返回 False（fail closed）。"""
+    public_key = _b64url_decode(str(receipt.get("key") or ""))
+    signature = _b64url_decode(str(receipt.get("sig") or ""))
+    if public_key is None or len(public_key) != 32 or signature is None or len(signature) != 64:
+        return False
+    try:
+        from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
+
+        Ed25519PublicKey.from_public_bytes(public_key).verify(
+            signature, canonical_receipt_body(receipt)
+        )
+        return True
+    except Exception:  # noqa: BLE001 - 验签失败/依赖缺失都是 False，绝不半信半疑
+        return False
+
+
 __all__ = (
+    "AGENT_MARKER",
+    "AGENT_RECEIPT_MARKER",
+    "AGENT_SCHEMA_VERSION",
     "CHOICE_MAX_OPTIONS",
     "TASK_KINDS",
     "TASK_SCHEMA",
+    "agent_task_text",
+    "canonical_receipt_body",
+    "is_agent_receipt_text",
+    "parse_agent_receipt",
     "progress_payload",
     "result_payload",
     "task_approval_card",
@@ -291,4 +512,5 @@ __all__ = (
     "task_payload",
     "task_progress_card",
     "task_result_card",
+    "verify_agent_receipt",
 )

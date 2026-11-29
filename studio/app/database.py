@@ -21,7 +21,7 @@ from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 
 from .config import SECURE_FILE_MODE
 
-SCHEMA_VERSION = 7
+SCHEMA_VERSION = 8
 
 _ID_RE = re.compile(r"^[a-z0-9_-]{3,64}$")
 TRIGGER_TYPES = ("exact", "prefix", "regex", "default")
@@ -96,6 +96,7 @@ BOT_FIELDS = (
     "bot_token",
     "auto_accept",
     "accept_incognito",
+    "business_address",
     "welcome_text",
     "smp_servers",
     "webhook_url",
@@ -502,6 +503,13 @@ _MIGRATIONS: Tuple[Tuple[int, str, Tuple[str, ...]], ...] = (
             "CREATE INDEX IF NOT EXISTS idx_agent_tasks_correlation "
             "ON agent_tasks (correlation_id, created_at)",
             "CREATE INDEX IF NOT EXISTS idx_agent_tasks_target ON agent_tasks (target_bot_id, status)",
+        ),
+    ),
+    (
+        8,
+        "Bot 地址模式：business_address 从硬编码改为按 Bot 配置（迁移存量 Bot 保持商业地址）",
+        (
+            "ALTER TABLE bots ADD COLUMN business_address INTEGER NOT NULL DEFAULT 1",
         ),
     ),
 )

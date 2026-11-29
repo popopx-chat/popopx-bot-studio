@@ -321,11 +321,13 @@ HTML 转义，21 语种文案齐全且占位符完全一致，阿拉伯语页面
   任务在 `running` 之后停在 `awaiting_user` 并继续占用并发额度；主人批准则原地续跑，
   拒绝落 `cancelled/declined`，挂起中也可直接取消。审批只是**额外的**人工闸，绝不绕过授权：
   没有授权行的任务连挂起的机会都没有，直接 `refused/no_grant`。
-* **任务卡片**：`agent_task_cards.py` 在标准 `::POPOPX_ECO::` `sc` 卡片的 JSON 顶层附带一个
-  `task` 扩展对象（协议 `popopx.agent.task.v1`）：进度条、带权限范围的审批（批准/拒绝）、
-  多选选择卡与结果摘要（含 `retention_mode` 标签），同时保留完整本地化的 `fields/actions`
-  兜底，老客户端照旧渲染；回执回调为 `::CB::ppxok_<task_id>` / `::CB::ppxno_<task_id>` 与
-  `::CB::ppxalt_<task_id>.<option>`，状态更新帧只带 `m:"u"` 不带可见正文。
+* **任务卡片**：`agent_task_cards.py` 一条消息同时给两层 —— 第一行是标准 `::POPOPX_ECO::`
+  `sc` 卡片（JSON 顶层带 `task` 扩展，完整本地化的 `fields/actions` 兜底），第二行是客户端
+  原生 `::POPOPX_AGENT::v1::` 帧（`popopx.agent.task.v1`），进度/审批/选择/结果四种 `kind`
+  由新客户端直接渲染；老客户端找不到第二行，照旧渲染第一行。新客户端点批准/拒绝/选项时
+  发 `::POPOPX_AGENT_RCPT::v1::` Ed25519 签名回执（`popopx.agent.receipt.v1`），Studio
+  验签后走同一道审批闸；老客户端的 `::CB::ppxok_<task_id>` / `::CB::ppxno_<task_id>` /
+  `::CB::ppxalt_<task_id>.<option>` 仍然兼容。状态更新帧只带 `m:"u"`，不重复可见正文。
 * **任务 API**：控制台与客户端共用四个稳定端点 —— `POST /api/v1/tasks`、
   `GET /api/v1/tasks/{task_id}`（行 + 子任务）、`POST /api/v1/tasks/{task_id}/approve`、
   `POST /api/v1/tasks/{task_id}/cancel`，全部走同一圈鉴权与同一本账，被策略拒绝是
