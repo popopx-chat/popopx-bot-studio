@@ -15,7 +15,7 @@
   `/usr/local/bin/popopx-cli`，或用 `--no-node-download` 完全跳过。
 - 模型零下载：`needle3.cact`（33.7 MiB，<50 MB）随仓库内置，加载前做 SHA-256 完整性校验，
   部署启动后即刻可用；没有 C 运行时或 SDK 时自动退回本仓自带的确定性抽取器（第 5 节）。
-- 自检门禁：`python3 -m app.main --self-test` → **28 组 / 11361 条真实断言 / 0 失败 / 约 21–22 秒 / 退出码 0**，
+- 自检门禁：`python3 -m app.main --self-test` → **30 组 / 11490 条真实断言 / 0 失败 / 约 21 秒 / 退出码 0**，
   只依赖 `studio/tests/fake_popopx_cli.py`（同样讲真协议、且把 profile 存在 `bot_chat.db` 里的有状态替身），不联网、不连 SMP。
 
 English document: [`README.en.md`](README.en.md)
@@ -31,7 +31,7 @@ English document: [`README.en.md`](README.en.md)
 │ POPOPX Bot Studio (Python 3.11 + FastAPI, 单进程)                  │
 │  main.py        路由、鉴权、生命周期                                            │
 │  config.py      .env / 环境变量 / 权限校验（0700·0600）                          │
-│  database.py    SQLite(WAL) 账本 + schema_migrations（当前 v7）                 │
+│  database.py    SQLite(WAL) 账本 + schema_migrations（当前 v9）                 │
 │  bot_supervisor.py  每 Bot 独立数据目录 + 回环端口 + 包装脚本 + 重连退避          │
 │  ws_protocol.py 与 popopx-cli 的行协议帧、/_address /_create /_send 等指令       │
 │  gateway.py     入站事件 → 规则/路由/插件 → 出站发送，更新缓冲（≤500 条）         │
@@ -42,6 +42,9 @@ English document: [`README.en.md`](README.en.md)
 │  plugin_manager.py 插件总线：发现、生命周期、隔离派发、脱敏配置                   │
 │  open_api.py    Telegram 风格开发者 API（/getMe /sendMessage …）                │
 │  i18n.py        21 语种词条、协商、欢迎语模板与完整性断言                        │
+│  workflows.py   零代码 DAG 工作流：图谱校验、保存加载、导入导出、离线执行        │
+│  schedule_negotiator.py  双人日程协商 popopx.schedule.negotiate.v1 状态机        │
+│  workflow_admin.py  /api/admin/workflows 与 schedule 管理路由                   │
 │ ── 替身机器人 ──────────────────────────────────────────────────────────────  │
 │  agent_runtime.py   编排：意图→偏好过滤→提案→卡片→确认→回执，全程写审计         │
 │  needle3_runtime.py 端侧小引擎（只抽取 5 个工具调用）+ 确定性回退抽取器          │
@@ -170,9 +173,10 @@ Bot 控制端口不对外发布，源码卷只读挂载，状态存命名卷 `st
 ## 4. Web 控制台与 API
 
 控制台 `http://127.0.0.1:8090/`：Bot 工厂（创建/启停/冷备）、自动回复规则、消息路由、
-插件配置、消息日志、Open API 文档页，外加两块新面板——**替身机器人**（抽取引擎与端侧权重状态、
+插件配置、消息日志、Open API 文档页，外加三块新面板——**替身机器人**（抽取引擎与端侧权重状态、
 「试一句」抽取器、五个工具槽位、每 Bot 偏好规则编辑器、对端配对、待确认提案、协商启动、
-全流程审计日志）与**访客链接**（一次性链接生成与列表、撤销、按需取回完整链接、访问/领取计数）。
+全流程审计日志）、**访客链接**（一次性链接生成与列表、撤销、按需取回完整链接、访问/领取计数）
+与**工作流画布**（六类节点拖拽连线、节点设置、资源白名单、校验/运行/审批/导入导出，无需写代码）。
 管理令牌来自 `STUDIO_ADMIN_TOKEN`，
 浏览器侧走 Cookie（`studio_token`）或 `X-Studio-Token` 头。
 
@@ -203,6 +207,15 @@ Bot 不存在是 404，存在但还没有永久联系地址是 409，封装被�
 `orch`（策略与任务快照）、`orch/grants`（GET/POST）、`orch/grants/{id}/toggle`、
 `orch/grants/{id}/delete`、`orch/dispatch`、`orch/fanout`、`orch/tasks`、
 `orch/tasks/{id}`、`orch/tasks/{id}/cancel`、`orch/replay?correlation_id=`。
+
+工作流画布管理 API 前缀 `/api/admin`：`workflows`（GET 列表 / POST 新建）、`workflows/template`
+（示例模板）、`workflows/import`、`workflows/{id}`（GET/POST/DELETE）、`workflows/{id}/validate`、
+`workflows/{id}/export`、`workflows/{id}/run`、`workflows/{id}/runs`、
+`workflows/{id}/runs/{run_id}/decision`。图谱是标准 JSON（`popopx.workflow.v1`：六类节点、
+有向边、画布坐标），保存前做环路/自环/悬空/可达性校验，工具节点在保存与执行两处都要过
+`ExecutionProfile` 三级白名单（默认拒绝），执行结果经 `output_guard` 清洗后才进交付物。
+日程协商管理 API：`schedule`（列表）、`schedule/start`、`schedule/{id}`、`schedule/{id}/approve`、
+`schedule/{id}/decline`、`schedule/{id}/handle`、`schedule/tick`。
 
 访客通道（无需管理令牌，令牌自身即凭据）：`GET /book`、`GET /book/<token>`、
 `POST /book/<token>`（提交时间偏好）、`GET /book/<token>/invite.ics`（主人确认后才发得出 .ics）。
@@ -280,6 +293,14 @@ Bot 不存在是 404，存在但还没有永久联系地址是 409，封装被�
 `open → converged/rejected/expired/aborted` 落在 `a2a_negotiations`，每次迁移写一条审计，
 detail 只允许出现 id、计数和原因码；`converged` 之后**只产出一条 `pending` 提案，日历一个字节都不写**，
 改期是显式 `counter` 重开（旧提案置 `superseded`），`expired/rejected/aborted` 一律拒绝复活。
+
+同一套隐私纪律还有一份独立的 Bot 侧双人日程协商引擎（`schedule_negotiator.py`，开放协议
+`popopx.schedule.negotiate.v1`，与手机端及 Mac Node 完全互通）：状态机
+`propose_slots → counter_slots → consensus_reached → confirmed / declined` 全部落
+`schedule_negotiations` 与 `schedule_events`，nonce 单次消费防重放；代表主人接待预约时
+按配置的空闲规则自动比对候选时段、冲突就回 `counter_slots` 重算交集。对外载荷只有脱敏后的
+UTC 起始/结束时间戳与时区标签（帧体键白名单 + 禁键闸 + 自检里的正文/标题/邮箱/地点零泄漏断言），
+达成共识后推一张 Approval Card，**双方各签一次回执才算 `confirmed`**，单边确认不落日历。
 
 ### 5.5 通道 B：零安装访客预约门户
 
@@ -435,7 +456,7 @@ cd studio
 | 分组 | 断言 | 覆盖 |
 | --- | --- | --- |
 | `config` | 62 | 环境解析、回环约束、权限告警、Mac Node/话术端点非法值拒绝 |
-| `database` | 110 | 账本 CRUD、v1..v7 迁移、软删除、插件配置、提案/协商/访客表 |
+| `database` | 110 | 账本 CRUD、v1..v9 迁移、软删除、插件配置、提案/协商/访客表、工作流与日程协商表 |
 | `agent_ledger` | 153 | 提案与协商状态机持久化、审计写入、忙闲缓存、幂等，以及 v7 的 11 态任务行与 v6 旧行逐条映射（含 11 态词表、派生 `outcome`、`timeout` 错误码补齐） |
 | `ws_protocol` | 103 | 行协议帧、指令语法、探活命令与错误帧唤醒、异常与超时 |
 | `supervisor` | 86 | 端口分配、隔离目录、包装脚本与首启名片、重连退避 |
@@ -460,9 +481,11 @@ cd studio
 | `a2a` | 220 | 掩码投影、`FORBIDDEN_KEYS` 闸、HMAC 签名与重放、时区求交、状态机 |
 | `guest_portal` | 598 | 令牌签发/验签/过期/撤销/次数预算、并发领取、脱敏空档、.ics 门槛、页面转义与 RTL |
 | `agent_engine` | 6108 | Needle 3 抽取与确定性回退、权重 SHA-256 门禁、偏好规则、22 类 × 21 语种话术、任务卡四型载荷与去重/回调、推理桥降级、密钥卫生 |
-| `agent_console` | 394 | `/api/agent/*` 与 `/book/*` 路由、鉴权、面板数据结构（含执行画像与任务段）、21 语种词条 |
+| `agent_console` | 396 | `/api/agent/*` 与 `/book/*` 路由、鉴权、面板数据结构（含执行画像与任务段）、21 语种词条 |
 | `security` | 172 | 工具输出零宽/ANSI/双向覆盖剥离、`::POPOPX_SYS::` / `::POPOPX_AGENT::` / `::CB::` 等伪帧中和、不可信边界与截断预算、结构化递归清洗；文件/命令/域名三级白名单（穿越、符号链接、shell 元字符、URL userinfo 与通配语义）、越界转审批卡、Ed25519/HMAC 验签与单次消费、过期与待审上限、审计只留 SHA-256；成果扫描/暂存/清单复核、结果卡文件元数据与清单哈希、`zero_retention` 投递后清场、哈希不符拒发 |
-| 合计 | **11361** | 28/28 组 0 失败，退出码 0 |
+| `workflow` | 45 | 图谱校验（环路/自环/悬空/无触发/无输出/不可达）、保存与加载回显、更新连图谱带画像一起落库、`ExecutionProfile` 默认拒绝与白名单放行（保存与执行两处）、审批挂起与恢复、运行轨迹按拓扑序、导出/导入模板摘要一致 |
+| `schedule_negotiate` | 82 | `popopx.schedule.negotiate.v1` 状态机（propose/counter/consensus/confirmed/declined）、冲突重算与交集、脱敏载荷零泄漏（正文/标题/邮箱/地点/篡改重签拒绝）、双方双签回执闭环 |
+| 合计 | **11490** | 30/30 组 0 失败，退出码 0 |
 
 ## 10. 运维与安全注意
 

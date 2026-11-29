@@ -65,6 +65,7 @@ from .presets import PresetError
 from .router_engine import RouterEngine
 from .rule_engine import InboundMessage, RuleEngine
 from . import agent_admin
+from . import workflow_admin
 from .agent_runtime import AgentRuntime, PLUGIN_ID as AGENT_PLUGIN_ID, build_sender
 from .ws_protocol import CLICommandError, WebSocketProtocolError
 
@@ -530,6 +531,8 @@ def _register_routes(app: FastAPI) -> None:
     # 通道 B 的访客页与控制台的替身机器人面板（见 agent_admin 的模块文档）
     agent_admin.add_book_routes(app)
     agent_admin.add_admin_routes(app)
+    # 可视化工作流画布与双人日程协商的管理路由
+    workflow_admin.add_workflow_routes(app)
 
     # ------------------------------------------------------------- session
     @app.get(f"{API_PREFIX}/session")

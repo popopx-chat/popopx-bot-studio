@@ -1,11 +1,11 @@
 """``python3 -m app.main --self-test`` 的全量自检运行器。
 
-分组设计（28 组，按运行顺序；权威清单见文件末尾的 ``SELF_TEST_GROUPS``）：
+分组设计（30 组，按运行顺序；权威清单见文件末尾的 ``SELF_TEST_GROUPS``）：
 配置与权限、SQLite 账本、WebSocket 协议帧、进程监督、开通初始化、规则引擎、
 路由引擎、网关管线、插件总线、预设模板与破冰引导、开发者 Open API、Web 后台、
 i18n 完整性、Web 实时链路、隐私邀请链接、跨 Agent 编排、二维码诊断降级、冷备往返、
 生态卡片、.ics、安装脚本与交付物纪律、Mac 节点、A2A、访客门户、替身引擎与替身面板、
-安全边界。
+安全边界、工作流画布、双人日程协商。
 
 自检只依赖 ``studio/tests/fake_popopx_cli.py``（一个同样讲真协议的本地替身），
 因此不需要真实的 ``popopx-cli``，也不会连接任何 SMP 服务器。
@@ -2796,7 +2796,7 @@ def group_i18n(test: SelfTest, h: Harness) -> None:
     t.eq("目录只有后台与官网两套", sorted(CATALOGS), ["admin", "site"])
     t.eq("后台目录覆盖 21 语种", sorted(CATALOGS["admin"]), sorted(LOCALES))
     t.eq("官网目录覆盖 21 语种", sorted(CATALOGS["site"]), sorted(LOCALES))
-    t.eq("后台英文基准词条数", len(en_admin), 131)
+    t.eq("后台英文基准词条数", len(en_admin), 154)
     t.eq("官网英文基准词条数", len(en_site), 21)
     for locale in LOCALES:
         t.eq(f"{locale} 后台无缺失词条", missing_keys(locale, "admin"), [])
@@ -4417,12 +4417,12 @@ LEGACY_TASK_COLUMNS = (
 
 
 def group_agent_ledger(test: SelfTest, h: Harness) -> None:
-    """账本 v5/v7：替身提案、A2A 协商、访客链接、审计与忙闲缓存的迁移与约束，
-    外加 v7 的 11 态任务行与 v6 旧行逐条映射（历史语义一条都不许丢）。"""
+    """账本 v5/v7/v9：替身提案、A2A 协商、访客链接、审计与忙闲缓存的迁移与约束，
+    外加 v7 的 11 态任务行与 v9 的工作流/日程协商表（历史语义一条都不许丢）。"""
     t = test
     db = h.database("agent_ledger")
 
-    t.eq("账本 schema 版本推进到 8", SCHEMA_VERSION, 8)
+    t.eq("账本 schema 版本推进到 9", SCHEMA_VERSION, 9)
     tables = {row["name"] for row in db.conn.execute(
         "SELECT name FROM sqlite_master WHERE type = 'table'")}
     t.eq("v5 的六张表全部建成", [x for x in AGENT_TABLES if x not in tables], [])
@@ -4432,9 +4432,9 @@ def group_agent_ledger(test: SelfTest, h: Harness) -> None:
         "OR name LIKE 'idx_negot%' OR name LIKE 'idx_cal%')")}
     t.check("v5 建了配套索引", len(indexes) >= 6, str(sorted(indexes)))
     t.eq("重跑迁移不再应用任何版本", db.migrate(target_version=SCHEMA_VERSION), [])
-    t.eq("迁移台账记到 8",
+    t.eq("迁移台账记到 9",
          [r["version"] for r in db.conn.execute(
-             "SELECT version FROM schema_migrations ORDER BY version")], [1, 2, 3, 4, 5, 6, 7, 8])
+             "SELECT version FROM schema_migrations ORDER BY version")], [1, 2, 3, 4, 5, 6, 7, 8, 9])
     again = {row["name"] for row in db.conn.execute(
         "SELECT name FROM sqlite_master WHERE type = 'table'")}
     t.eq("重跑迁移不会把表建两遍", sorted(again & set(AGENT_TABLES)), sorted(AGENT_TABLES))
@@ -4470,7 +4470,7 @@ def group_agent_ledger(test: SelfTest, h: Harness) -> None:
             (task_id, "th_legacy000001", status, result_json, error_code),
         )
     applied = legacy.migrate()
-    t.eq("迁移只补 v7/v8 两个版本", applied, [7, 8])
+    t.eq("迁移只补 v7/v8/v9 三个版本", applied, [7, 8, 9])
     t.eq("v8 存量 Bot 迁移后保持商业地址",
          legacy.conn.execute(
              "SELECT business_address FROM bots WHERE id = 'bot_legacy0001'"
@@ -4820,7 +4820,8 @@ def group_agent_console(test: SelfTest, h: Harness) -> None:
     s = c.get(f"{api}/summary", headers=a).json()
     t.eq("摘要六段齐全", sorted(s), ["funnel", "guest", "node", "ok", "runtime", "stages"])
     t.eq("面板的阶段下拉与账本同源", s["stages"], list(AUDIT_STAGES))
-    t.eq("审计阶段共十段", len(AUDIT_STAGES), 10)
+    t.eq("审计阶段共十一段", len(AUDIT_STAGES), 11)
+    t.eq("日程协商阶段在册", AUDIT_STAGES[-1], "schedule")
     t.eq("漏斗两段", sorted(s["funnel"]), ["errors", "stages"])
     t.eq("运行时点明插件 id", s["runtime"]["plugin_id"], "personal_agent")
     t.eq("运行时七段", sorted(s["runtime"]),
@@ -6065,7 +6066,7 @@ def group_orchestration(test: SelfTest, h: Harness) -> None:
     t.eq("按目标筛任务不越界",
          all(r["target_bot_id"] == beta or r["origin_bot_id"] == beta
              for r in db.list_tasks(bot_id=beta)), True)
-    t.eq("审计阶段名第十段是编排器", AUDIT_STAGES[-1], "orchestrator")
+    t.eq("审计阶段名第十段是编排器", AUDIT_STAGES[9], "orchestrator")
     t.eq("编排器用的阶段名在册", AUDIT_STAGES.index("orchestrator"), 9)
 
     # ------------------------------------------------------------------ 执行画像
@@ -6982,6 +6983,8 @@ SELF_TEST_GROUPS: Dict[str, Callable[[SelfTest, Harness], None]] = {
     "agent_engine": _external_group("selftest_agent_engine", "agent_engine"),
     "agent_console": group_agent_console,
     "security": _external_group("selftest_security", "security"),
+    "workflow": _external_group("selftest_workflow", "workflow"),
+    "schedule_negotiate": _external_group("selftest_workflow", "schedule_negotiate"),
 }
 
 

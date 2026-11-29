@@ -79,6 +79,12 @@ from .resource_policy import (
     path_allowed,
     resource_scope,
 )
+from .schedule_negotiator import (
+    ACTIVE_STATUSES as SCHEDULE_ACTIVE_STATUSES,
+    ScheduleError,
+    ScheduleNegotiator,
+    is_schedule_frame,
+)
 
 log = logging.getLogger("popopx.studio.agent")
 
@@ -113,12 +119,15 @@ DEFAULT_CONFIG: Dict[str, Any] = {
     "max_slots": DEFAULT_MAX_SLOTS,
     "send_invite": True,
     "handle_a2a": True,
+    "handle_schedule": True,
 }
 
 Sender = Callable[..., Awaitable[Any]]
 
 #: 任务号前缀（``tk_<12 hex>``）：回执里靠它把任务卡片与日历提案（``pr_``）分开路由。
 TASK_REF_PREFIX = "tk_"
+#: 日程协商号前缀（``sn_<8 hex>``）：``::CB::ppxok_sn_…`` 走双签确认，不碰日历提案。
+SCHEDULE_REF_PREFIX = "sn_"
 #: 目标 Bot 目录下、每次任务专属的临时工作区；终态清理只碰这一个子目录。
 TASK_SCRATCH_DIR = "task-scratch"
 
@@ -575,6 +584,7 @@ class AgentRuntime:
         merged["enabled"] = bool(merged["enabled"])
         merged["send_invite"] = bool(merged["send_invite"])
         merged["handle_a2a"] = bool(merged["handle_a2a"])
+        merged["handle_schedule"] = bool(merged["handle_schedule"])
         merged["min_confidence"] = min(1.0, max(0.0, _number(merged["min_confidence"], DEFAULT_MIN_CONFIDENCE)))
         merged["max_slots"] = int(min(8, max(1, _number(merged["max_slots"], DEFAULT_MAX_SLOTS))))
         merged["owner_chat"] = self._owner_ref(merged["owner_chat"])
@@ -1196,6 +1206,21 @@ class AgentRuntime:
             self._counts["handled"] += 1
             return _decision("callback", reply)
 
+        # 日程协商帧同样是机器对机器：未配对、签名不过、重放都在编排层拦下，
+        # 绝不流到 Needle 被当成主人说的话。
+        if is_schedule_frame(text):
+            if not cfg["handle_schedule"]:
+                return None
+            out = await self.handle_schedule(bot_id, text, chat_ref=chat_ref, config=cfg)
+            self._counts["handled"] += 1
+            return _decision(
+                "schedule",
+                out.get("reply", ""),
+                negotiation_id=out.get("negotiation_id", ""),
+                reason=out.get("reason", ""),
+                status=out.get("status", ""),
+            )
+
         if text.strip().startswith(A2A_PREFIX):
             if not cfg["handle_a2a"]:
                 return None
@@ -1669,9 +1694,12 @@ class AgentRuntime:
         if self.db is None:
             return ""
         # 任务卡片的回执与日历提案的回执共用同一个通道，靠 ref 前缀分流：
-        # ``tk_…`` 归编排器任务，``rq_…`` 是资源审批（无签名，必须拒绝），``pr_…`` 才是提案。
+        # ``tk_…`` 归编排器任务，``sn_…`` 是日程协商双签，``rq_…`` 是资源审批（无签名，必须拒绝），
+        # ``pr_…`` 才是提案。
         if ref.startswith(TASK_REF_PREFIX):
             return await self.handle_task_callback(bot_id, kind, ref, chat_ref=chat_ref)
+        if ref.startswith(SCHEDULE_REF_PREFIX):
+            return await self.handle_schedule_callback(bot_id, kind, ref, chat_ref=chat_ref)
         if ref.startswith("rq_"):
             return await self.handle_resource_callback(bot_id, kind, ref, chat_ref=chat_ref)
         record = self.db.get_proposal(ref)
@@ -2527,6 +2555,250 @@ class AgentRuntime:
             )
         return out
 
+    # --------------------------------------------------------------- 通道 C
+    def schedule_endpoint(
+        self,
+        bot_id: str,
+        *,
+        free_slots: Any = None,
+        config: Optional[Mapping[str, Any]] = None,
+    ) -> ScheduleNegotiator:
+        """本 Bot 的日程协商端点：身份/时区与通道 A 同源，签名钥由 A2A 主密钥派生。
+
+        每次调用就地新建：协议状态全部在账本里（协商行 + nonce 表），端点无内存态，
+        因此运行时、后台路由与自检看到的是同一个状态机。
+        """
+        if self.db is None:
+            raise ScheduleError("no_ledger", "日程协商需要账本")
+        row = self.preferences.load(bot_id)
+        negotiation = dict(row.get("negotiation") or {})
+        rounds = int(min(12, max(1, _number(negotiation.get("rounds"), 6))))
+        return ScheduleNegotiator(
+            self.db,
+            bot_id,
+            self.settings.ensure_a2a_secret(),
+            identity=self.identity_for(bot_id),
+            base_timezone=self.zone_for(bot_id, row),
+            free_slots=free_slots,
+            clock=self.clock,
+            max_rounds=rounds,
+        )
+
+    async def _push_schedule_card(self, bot_id: str, card_text: str) -> bool:
+        """共识确认卡片只发主人会话：没有 ``owner_chat`` 就留审计，绝不发给对端。"""
+        chat = self.owner_chat(bot_id)
+        if not chat:
+            self._audit(
+                "schedule",
+                "card_not_pushed",
+                bot_id=bot_id,
+                level="warn",
+                detail="未配置主人会话（owner_chat），日程确认卡片无处可发",
+            )
+            return False
+        if not await self._send(bot_id, chat, card_text):
+            return False
+        self._counts["cards"] += 1
+        self._audit("schedule", "card_pushed", bot_id=bot_id, chat_ref=chat, detail="日程确认卡片已发")
+        return True
+
+    async def handle_schedule(
+        self,
+        bot_id: str,
+        text: str,
+        *,
+        chat_ref: str = "",
+        config: Optional[Mapping[str, Any]] = None,
+    ) -> Dict[str, Any]:
+        """处理一条 ``::POPOPX_SCHEDULE::`` 帧。
+
+        空闲表总是**现读**（主人侧偏好 + Mac Node 掩码忙表），所以还价与首次提议
+        用的是同一刻的真实空档；回发帧送给配对会话，确认卡片只送主人。
+        """
+        empty = {"handled": False, "reason": "", "negotiation_id": "", "status": "", "reply": ""}
+        if self.db is None:
+            return {**empty, "reason": "no_ledger"}
+        identity = self.identity_for_peer(bot_id, chat_ref)
+        if not identity:
+            self._audit(
+                "schedule",
+                "unpaired_frame",
+                bot_id=bot_id,
+                level="warn",
+                chat_ref=chat_ref,
+                detail="对端未配对，日程帧已忽略",
+            )
+            return {**empty, "reason": "unpaired"}
+        row = self.preferences.load(bot_id)
+        zone = self.zone_for(bot_id, row)
+        prefetched: List[Dict[str, Any]] = []
+        try:
+            slots = await self.free_slots(bot_id, {"timezone": zone, "window_days": 14}, prefs=row)
+            prefetched = [dict(item) for item in slots.slots]
+        except Exception as exc:  # noqa: BLE001 - 空档读不到就按「暂无空档」继续协商
+            self._fail("schedule_free_slots", exc, bot_id=bot_id)
+        try:
+            endpoint = self.schedule_endpoint(bot_id, free_slots=prefetched, config=config)
+            result = endpoint.handle_frame(text)
+        except ScheduleError as exc:
+            self._audit(
+                "schedule",
+                "frame_rejected",
+                bot_id=bot_id,
+                level="warn",
+                chat_ref=chat_ref,
+                detail=f"{exc.code}: {_clean(exc.message, 200)}",
+            )
+            return {**empty, "handled": True, "reason": exc.code}
+        record = dict(result.get("negotiation") or {})
+        negotiation_id = _clean(record.get("negotiation_id"), 64)
+        out = {
+            "handled": True,
+            "reason": "",
+            "negotiation_id": negotiation_id,
+            "status": _clean(result.get("status"), 32),
+            "reply": "",
+        }
+        reply_frame = str(result.get("reply_frame") or "")
+        if reply_frame:
+            chat = self.peer_chat_for_identity(bot_id, identity)
+            if chat and await self._send(bot_id, chat, reply_frame):
+                self._counts["a2a"] += 1
+                self._audit(
+                    "schedule",
+                    "frame_sent",
+                    bot_id=bot_id,
+                    chat_ref=chat,
+                    negotiation_id=negotiation_id,
+                    data={"status": out["status"]},
+                )
+            else:
+                out["reason"] = "undeliverable"
+                self._audit(
+                    "schedule",
+                    "frame_undeliverable",
+                    bot_id=bot_id,
+                    level="warn",
+                    chat_ref=chat,
+                    negotiation_id=negotiation_id,
+                    detail="回发帧没有可用的会话引用",
+                )
+        card_text = str(result.get("card_text") or "")
+        if card_text:
+            await self._push_schedule_card(bot_id, card_text)
+        return out
+
+    async def _close_schedule_card(
+        self, bot_id: str, record: Mapping[str, Any], *, approved: bool
+    ) -> bool:
+        """把主人那张确认卡片就地改成终态：双方签名是否到齐如实写进标题。"""
+        chat = self.owner_chat(bot_id)
+        card_id = _clean(record.get("card_id"), 64)
+        if not chat or not card_id:
+            return False
+        status = str(record.get("status") or "")
+        if not approved:
+            title = "日程协商已拒绝"
+        elif status == "confirmed":
+            title = "日程已确认（双方签名齐备）"
+        else:
+            title = "已签名，等待对方确认"
+        slot = record.get("agreed_slot") if isinstance(record.get("agreed_slot"), Mapping) else {}
+        zone = _clean(record.get("owner_timezone"), 64) or "UTC"
+        fields: List[Dict[str, Any]] = [
+            {"k": "对方", "v": _clean(record.get("peer_label") or record.get("peer_identity"), 80)},
+        ]
+        if slot.get("start") and slot.get("end"):
+            start, end = float(slot["start"]), float(slot["end"])
+            fields.extend(
+                [
+                    {"k": "时间", "v": slot_line(start, end, zone)},
+                    {"k": "UTC", "v": f"{iso_utc(start)} – {iso_utc(end)}"},
+                ]
+            )
+        fields.append({"k": "状态", "v": status or "-"})
+        try:
+            frame = status_card({"id": card_id, "fields": fields}, title=title)
+        except Exception as exc:  # noqa: BLE001 - 改不了卡片不影响协议状态
+            self._fail("schedule_status_card", exc, bot_id=bot_id)
+            return False
+        return await self._send(bot_id, chat, frame)
+
+    async def handle_schedule_callback(
+        self, bot_id: str, kind: str, ref: str, *, chat_ref: str = ""
+    ) -> str:
+        """主人点确认/拒绝：本侧落 Ed25519 签名并把 ``confirmed`` 帧回给对端。
+
+        成功路径返回空串——卡片会就地改成终态，不再冒一条重复气泡。
+        """
+        if self.db is None:
+            return ""
+        record = self.db.get_schedule_negotiation(bot_id, ref)
+        if record is None:
+            self._audit(
+                "schedule",
+                "callback_unknown",
+                bot_id=bot_id,
+                level="warn",
+                chat_ref=chat_ref,
+                negotiation_id=_clean(ref, 64),
+                detail="回执指向不存在或不属于本 Bot 的日程协商",
+            )
+            return ""
+        if kind == CALLBACK_ALT or str(record.get("status")) != "consensus_reached":
+            self._audit(
+                "schedule",
+                "callback_stale",
+                bot_id=bot_id,
+                level="warn",
+                chat_ref=chat_ref,
+                negotiation_id=_clean(ref, 64),
+                detail=f"{kind} {record.get('status')}",
+            )
+            return ""
+        approved = kind == CALLBACK_APPROVE
+        try:
+            outcome = self.schedule_endpoint(bot_id).approve(ref, approve=approved)
+        except ScheduleError as exc:
+            self._audit(
+                "schedule",
+                "approval_failed",
+                bot_id=bot_id,
+                level="warn",
+                chat_ref=chat_ref,
+                negotiation_id=_clean(ref, 64),
+                detail=exc.code,
+            )
+            return ""
+        self._counts["approvals"] += 1
+        settled = dict(outcome.get("negotiation") or record)
+        self._audit(
+            "schedule",
+            "owner_confirmed" if approved else "owner_declined",
+            bot_id=bot_id,
+            chat_ref=chat_ref,
+            negotiation_id=_clean(ref, 64),
+            data={"status": settled.get("status", ""), "approved": approved},
+        )
+        frame = str(outcome.get("frame") or "")
+        if frame:
+            peer_chat = self.peer_chat_for_identity(
+                bot_id, str(record.get("peer_identity") or "")
+            )
+            if peer_chat and await self._send(bot_id, peer_chat, frame):
+                self._counts["a2a"] += 1
+            else:
+                self._audit(
+                    "schedule",
+                    "frame_undeliverable",
+                    bot_id=bot_id,
+                    level="warn",
+                    negotiation_id=_clean(ref, 64),
+                    detail="签名帧没有可用的对端会话",
+                )
+        await self._close_schedule_card(bot_id, settled, approved=approved)
+        return ""
+
     async def start_negotiation(
         self,
         bot_id: str,
@@ -2580,14 +2852,42 @@ class AgentRuntime:
             owner_identity=identity,
         )
 
+    def expire_schedules(self) -> int:
+        """日程协商的 TTL 收尾：过期行改 ``expired`` 并留事件；nonce 表顺带清理。"""
+        if self.db is None:
+            return 0
+        now = float(self.clock())
+        bots = {
+            str(record.get("bot_id") or "")
+            for record in self.db.list_schedule_negotiations(None, limit=500)
+            if record.get("status") in SCHEDULE_ACTIVE_STATUSES
+            and float(record.get("expires_at") or 0.0) > 0
+            and float(record.get("expires_at") or 0.0) <= now
+        }
+        expired = 0
+        for bot_id in sorted(bots):
+            try:
+                expired += int(self.schedule_endpoint(bot_id).tick().get("expired") or 0)
+            except Exception as exc:  # noqa: BLE001 - 单个 Bot 收尾失败不挡其它 Bot
+                self._fail("expire_schedules", exc, bot_id=bot_id)
+        try:
+            self.db.prune_schedule_nonces(now - 30 * 24 * 3600)
+        except Exception as exc:  # noqa: BLE001
+            self._fail("prune_schedule_nonces", exc)
+        return expired
+
     async def expire(self) -> Dict[str, int]:
         """卡片与会话的 TTL 收尾：提案与协商分开计数。"""
-        out = {"proposals": 0, "negotiations": 0}
+        out = {"proposals": 0, "negotiations": 0, "schedules": 0}
         if self.db is not None:
             try:
                 out["proposals"] = int(self.db.expire_proposals())
             except Exception as exc:  # noqa: BLE001
                 self._fail("expire_proposals", exc)
+            try:
+                out["schedules"] = int(self.expire_schedules())
+            except Exception as exc:  # noqa: BLE001
+                self._fail("expire_schedules", exc)
         try:
             out["negotiations"] = int(await self.negotiator.expire_all())
         except Exception as exc:  # noqa: BLE001

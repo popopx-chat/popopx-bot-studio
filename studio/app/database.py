@@ -21,7 +21,7 @@ from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 
 from .config import SECURE_FILE_MODE
 
-SCHEMA_VERSION = 8
+SCHEMA_VERSION = 9
 
 _ID_RE = re.compile(r"^[a-z0-9_-]{3,64}$")
 TRIGGER_TYPES = ("exact", "prefix", "regex", "default")
@@ -34,6 +34,19 @@ PROPOSAL_ACTIONS = ("create", "reschedule", "cancel")
 PROPOSAL_STATUSES = ("pending", "approved", "declined", "expired", "failed", "superseded")
 PROPOSAL_SOURCES = ("a2a", "guest", "direct", "operator")
 NEGOTIATION_STATUSES = ("open", "converged", "rejected", "expired", "aborted")
+#: 可视化工作流的运行状态。``awaiting_user`` 是人工审批节点挂起：恢复入口在
+#: ``POST /api/admin/workflows/{id}/runs/{run_id}/decision``。
+WORKFLOW_RUN_STATUSES = ("running", "awaiting_user", "succeeded", "failed", "cancelled")
+#: 双人日程协商状态机（``popopx.schedule.negotiate.v1``）：
+#: ``propose_slots → counter_slots → consensus_reached → confirmed / declined``。
+SCHEDULE_STATUSES = (
+    "propose_slots",
+    "counter_slots",
+    "consensus_reached",
+    "confirmed",
+    "declined",
+    "expired",
+)
 GUEST_LINK_STATUSES = ("active", "exhausted", "revoked", "expired")
 GUEST_ROLES = ("visitor", "bot", "owner")
 #: 跨 Agent 编排的任务生命周期（schema v7）：``created → authorized → scheduled →
@@ -77,6 +90,7 @@ AUDIT_STAGES = (
     "ics",
     "lifecycle",
     "orchestrator",
+    "schedule",
 )
 AUDIT_LEVELS = ("info", "warn", "error")
 
@@ -512,6 +526,139 @@ _MIGRATIONS: Tuple[Tuple[int, str, Tuple[str, ...]], ...] = (
             "ALTER TABLE bots ADD COLUMN business_address INTEGER NOT NULL DEFAULT 1",
         ),
     ),
+    (
+        9,
+        "工作流画布与日程协商：workflows / workflow_runs / schedule_negotiations / "
+        "schedule_events / schedule_nonces，审计阶段补 schedule",
+        (
+            """
+            CREATE TABLE IF NOT EXISTS workflows (
+                workflow_id TEXT PRIMARY KEY,
+                bot_id TEXT NOT NULL DEFAULT '',
+                name TEXT NOT NULL,
+                description TEXT NOT NULL DEFAULT '',
+                schema_version TEXT NOT NULL DEFAULT 'popopx.workflow.v1',
+                graph_json TEXT NOT NULL DEFAULT '{}',
+                profile_json TEXT NOT NULL DEFAULT '{}',
+                enabled INTEGER NOT NULL DEFAULT 1,
+                revision INTEGER NOT NULL DEFAULT 1,
+                created_at REAL NOT NULL,
+                updated_at REAL NOT NULL
+            )
+            """,
+            "CREATE INDEX IF NOT EXISTS idx_workflows_bot_updated ON workflows (bot_id, updated_at)",
+            """
+            CREATE TABLE IF NOT EXISTS workflow_runs (
+                run_id TEXT PRIMARY KEY,
+                workflow_id TEXT NOT NULL,
+                bot_id TEXT NOT NULL DEFAULT '',
+                status TEXT NOT NULL CHECK (status IN
+                    ('running','awaiting_user','succeeded','failed','cancelled')),
+                awaiting_node TEXT NOT NULL DEFAULT '',
+                trace_json TEXT NOT NULL DEFAULT '[]',
+                output_json TEXT NOT NULL DEFAULT '{}',
+                error TEXT NOT NULL DEFAULT '',
+                created_at REAL NOT NULL,
+                updated_at REAL NOT NULL,
+                finished_at REAL NOT NULL DEFAULT 0
+            )
+            """,
+            "CREATE INDEX IF NOT EXISTS idx_workflow_runs_workflow "
+            "ON workflow_runs (workflow_id, created_at)",
+            "CREATE INDEX IF NOT EXISTS idx_workflow_runs_bot ON workflow_runs (bot_id, status)",
+            """
+            CREATE TABLE IF NOT EXISTS schedule_negotiations (
+                bot_id TEXT NOT NULL,
+                negotiation_id TEXT NOT NULL,
+                peer_identity TEXT NOT NULL,
+                peer_label TEXT NOT NULL DEFAULT '',
+                status TEXT NOT NULL CHECK (status IN
+                    ('propose_slots','counter_slots','consensus_reached','confirmed',
+                     'declined','expired')),
+                round INTEGER NOT NULL DEFAULT 1,
+                initiator TEXT NOT NULL DEFAULT 'owner' CHECK (initiator IN ('owner','peer')),
+                owner_timezone TEXT NOT NULL DEFAULT 'UTC',
+                peer_timezone TEXT NOT NULL DEFAULT 'UTC',
+                window_start INTEGER NOT NULL DEFAULT 0,
+                window_end INTEGER NOT NULL DEFAULT 0,
+                duration_minutes INTEGER NOT NULL DEFAULT 30,
+                owner_slots TEXT NOT NULL DEFAULT '[]',
+                peer_slots TEXT NOT NULL DEFAULT '[]',
+                agreed_slot TEXT NOT NULL DEFAULT '{}',
+                consensus_digest TEXT NOT NULL DEFAULT '',
+                owner_key TEXT NOT NULL DEFAULT '',
+                peer_key TEXT NOT NULL DEFAULT '',
+                owner_sig TEXT NOT NULL DEFAULT '',
+                peer_sig TEXT NOT NULL DEFAULT '',
+                owner_signed_at REAL NOT NULL DEFAULT 0,
+                peer_signed_at REAL NOT NULL DEFAULT 0,
+                card_id TEXT NOT NULL DEFAULT '',
+                chat_ref TEXT NOT NULL DEFAULT '',
+                last_error TEXT NOT NULL DEFAULT '',
+                created_at REAL NOT NULL,
+                updated_at REAL NOT NULL,
+                expires_at REAL NOT NULL DEFAULT 0,
+                PRIMARY KEY (bot_id, negotiation_id)
+            )
+            """,
+            "CREATE INDEX IF NOT EXISTS idx_schedule_negotiations_peer "
+            "ON schedule_negotiations (bot_id, peer_identity, updated_at)",
+            """
+            CREATE TABLE IF NOT EXISTS schedule_events (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                negotiation_id TEXT NOT NULL,
+                bot_id TEXT NOT NULL DEFAULT '',
+                event TEXT NOT NULL,
+                level TEXT NOT NULL DEFAULT 'info' CHECK (level IN ('info','warn','error')),
+                detail TEXT NOT NULL DEFAULT '',
+                data TEXT NOT NULL DEFAULT '{}',
+                ts REAL NOT NULL
+            )
+            """,
+            "CREATE INDEX IF NOT EXISTS idx_schedule_events_negotiation "
+            "ON schedule_events (bot_id, negotiation_id, ts)",
+            "CREATE INDEX IF NOT EXISTS idx_schedule_events_bot ON schedule_events (bot_id, ts)",
+            """
+            CREATE TABLE IF NOT EXISTS schedule_nonces (
+                nonce TEXT PRIMARY KEY,
+                negotiation_id TEXT NOT NULL,
+                bot_id TEXT NOT NULL DEFAULT '',
+                ts REAL NOT NULL
+            )
+            """,
+            "CREATE INDEX IF NOT EXISTS idx_schedule_nonces_ts ON schedule_nonces (ts)",
+            """
+            CREATE TABLE negotiation_audit_v9 (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                bot_id TEXT NOT NULL DEFAULT '',
+                stage TEXT NOT NULL CHECK (stage IN
+                    ('needle','preference','reasoner','mac_node','a2a','card','guest','ics','lifecycle',
+                     'orchestrator','schedule')),
+                event TEXT NOT NULL,
+                level TEXT NOT NULL DEFAULT 'info' CHECK (level IN ('info','warn','error')),
+                proposal_id TEXT NOT NULL DEFAULT '',
+                negotiation_id TEXT NOT NULL DEFAULT '',
+                link_id TEXT NOT NULL DEFAULT '',
+                chat_ref TEXT NOT NULL DEFAULT '',
+                correlation_id TEXT NOT NULL DEFAULT '',
+                detail TEXT NOT NULL DEFAULT '',
+                data TEXT NOT NULL DEFAULT '{}',
+                latency_ms REAL NOT NULL DEFAULT 0,
+                ts REAL NOT NULL
+            )
+            """,
+            "INSERT INTO negotiation_audit_v9 (id, bot_id, stage, event, level, proposal_id, "
+            "negotiation_id, link_id, chat_ref, correlation_id, detail, data, latency_ms, ts) "
+            "SELECT id, bot_id, stage, event, level, proposal_id, negotiation_id, link_id, "
+            "chat_ref, correlation_id, detail, data, latency_ms, ts FROM negotiation_audit",
+            "DROP TABLE negotiation_audit",
+            "ALTER TABLE negotiation_audit_v9 RENAME TO negotiation_audit",
+            "CREATE INDEX IF NOT EXISTS idx_negotiation_audit_bot_ts ON negotiation_audit (bot_id, ts)",
+            "CREATE INDEX IF NOT EXISTS idx_negotiation_audit_proposal ON negotiation_audit (proposal_id, ts)",
+            "CREATE INDEX IF NOT EXISTS idx_negotiation_audit_correlation "
+            "ON negotiation_audit (correlation_id, ts)",
+        ),
+    ),
 )
 
 
@@ -549,6 +696,18 @@ def new_thread_id() -> str:
 
 def new_guest_link_id() -> str:
     return f"gl_{secrets.token_hex(5)}"
+
+
+def new_workflow_id() -> str:
+    return f"wf_{secrets.token_hex(4)}"
+
+
+def new_workflow_run_id() -> str:
+    return f"wr_{secrets.token_hex(4)}"
+
+
+def new_schedule_id() -> str:
+    return f"sn_{secrets.token_hex(4)}"
 
 
 def _json_dump(value: Any, *, label: str) -> str:
@@ -1619,6 +1778,487 @@ class Database:
             stats["avg_rounds"] = round(rounds / rounds_seen, 2)
         return stats
 
+    # --------------------------------------------------------------- workflows
+    WORKFLOW_FIELDS = (
+        "bot_id",
+        "name",
+        "description",
+        "schema_version",
+        "graph",
+        "profile",
+        "enabled",
+    )
+    WORKFLOW_JSON = ("graph", "profile")
+
+    def create_workflow(
+        self,
+        bot_id: str,
+        name: str,
+        *,
+        workflow_id: Optional[str] = None,
+        description: str = "",
+        schema_version: str = "popopx.workflow.v1",
+        graph: Optional[Dict[str, Any]] = None,
+        profile: Optional[Dict[str, Any]] = None,
+        enabled: bool = True,
+    ) -> Dict[str, Any]:
+        identifier = workflow_id or new_workflow_id()
+        if not _ID_RE.match(identifier):
+            raise LedgerError(f"工作流 id 非法：{identifier!r}")
+        if not str(name or "").strip():
+            raise LedgerError("工作流必须有名称")
+        now = time.time()
+        with self._lock:
+            try:
+                self.conn.execute(
+                    """
+                    INSERT INTO workflows (workflow_id, bot_id, name, description, schema_version,
+                        graph_json, profile_json, enabled, revision, created_at, updated_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)
+                    """,
+                    (
+                        identifier,
+                        bot_id,
+                        str(name).strip()[:120],
+                        str(description or "")[:2000],
+                        str(schema_version or "popopx.workflow.v1"),
+                        _json_dump(graph or {}, label="工作流图谱"),
+                        _json_dump(profile or {}, label="执行画像"),
+                        1 if enabled else 0,
+                        now,
+                        now,
+                    ),
+                )
+            except sqlite3.IntegrityError as exc:
+                raise LedgerError(f"创建工作流失败：{exc}") from exc
+        record = self.get_workflow(identifier)
+        assert record is not None
+        return record
+
+    def get_workflow(self, workflow_id: str) -> Optional[Dict[str, Any]]:
+        with self._lock:
+            row = self.conn.execute(
+                "SELECT * FROM workflows WHERE workflow_id = ?", (workflow_id,)
+            ).fetchone()
+        return _workflow_record(row) if row else None
+
+    def list_workflows(self, bot_id: Optional[str] = None, *, limit: int = 100) -> List[Dict[str, Any]]:
+        limit = max(1, min(int(limit), 500))
+        params: List[Any] = []
+        where = ""
+        if bot_id is not None:
+            where = "WHERE bot_id = ? "
+            params.append(bot_id)
+        params.append(limit)
+        with self._lock:
+            rows = _rows(
+                self.conn.execute(
+                    f"SELECT * FROM workflows {where}ORDER BY updated_at DESC LIMIT ?", params
+                )
+            )
+        return [_workflow_record(row) for row in rows]
+
+    def update_workflow(self, workflow_id: str, **fields: Any) -> Dict[str, Any]:
+        unknown = set(fields) - set(self.WORKFLOW_FIELDS)
+        if unknown:
+            raise LedgerError(f"workflows 不接受字段 {sorted(unknown)}")
+        if not fields:
+            record = self.get_workflow(workflow_id)
+            if record is None:
+                raise LedgerError(f"工作流 {workflow_id} 不存在")
+            return record
+        if "enabled" in fields:
+            fields["enabled"] = 1 if fields["enabled"] else 0
+        params: List[Any] = []
+        assignments: List[str] = []
+        for key, value in fields.items():
+            column = {"graph": "graph_json", "profile": "profile_json"}.get(key, key)
+            if key in self.WORKFLOW_JSON and not isinstance(value, str):
+                value = _json_dump(value, label=f"工作流 {key}")
+            params.append(value)
+            assignments.append(f"{column} = ?")
+        params += [time.time(), workflow_id]
+        with self._lock:
+            cursor = self.conn.execute(
+                f"UPDATE workflows SET {', '.join(assignments)}, revision = revision + 1, "
+                f"updated_at = ? WHERE workflow_id = ?",
+                params,
+            )
+            if cursor.rowcount == 0:
+                raise LedgerError(f"工作流 {workflow_id} 不存在")
+        record = self.get_workflow(workflow_id)
+        assert record is not None
+        return record
+
+    def delete_workflow(self, workflow_id: str) -> bool:
+        with self._lock:
+            cursor = self.conn.execute(
+                "DELETE FROM workflows WHERE workflow_id = ?", (workflow_id,)
+            )
+        return cursor.rowcount > 0
+
+    # ---------------------------------------------------------- workflow runs
+    RUN_FIELDS = ("status", "awaiting_node", "trace", "output", "error", "finished_at")
+    RUN_JSON = ("trace", "output")
+    RUN_COLUMNS = {"trace": "trace_json", "output": "output_json"}
+
+    def create_workflow_run(
+        self,
+        workflow_id: str,
+        bot_id: str,
+        *,
+        run_id: Optional[str] = None,
+        status: str = "running",
+        awaiting_node: str = "",
+        trace: Optional[Sequence[Dict[str, Any]]] = None,
+        output: Optional[Dict[str, Any]] = None,
+        error: str = "",
+    ) -> Dict[str, Any]:
+        if status not in WORKFLOW_RUN_STATUSES:
+            raise LedgerError(f"非法工作流运行状态 {status!r}")
+        identifier = run_id or new_workflow_run_id()
+        if not _ID_RE.match(identifier):
+            raise LedgerError(f"工作流运行 id 非法：{identifier!r}")
+        now = time.time()
+        with self._lock:
+            try:
+                self.conn.execute(
+                    """
+                    INSERT INTO workflow_runs (run_id, workflow_id, bot_id, status, awaiting_node,
+                        trace_json, output_json, error, created_at, updated_at, finished_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)
+                    """,
+                    (
+                        identifier,
+                        workflow_id,
+                        bot_id,
+                        status,
+                        awaiting_node,
+                        _json_dump(list(trace or []), label="运行轨迹"),
+                        _json_dump(output or {}, label="运行输出"),
+                        str(error or "")[:2000],
+                        now,
+                        now,
+                    ),
+                )
+            except sqlite3.IntegrityError as exc:
+                raise LedgerError(f"创建工作流运行失败：{exc}") from exc
+        record = self.get_workflow_run(identifier)
+        assert record is not None
+        return record
+
+    def get_workflow_run(self, run_id: str) -> Optional[Dict[str, Any]]:
+        with self._lock:
+            row = self.conn.execute(
+                "SELECT * FROM workflow_runs WHERE run_id = ?", (run_id,)
+            ).fetchone()
+        return _workflow_run_record(row) if row else None
+
+    def list_workflow_runs(
+        self,
+        workflow_id: Optional[str] = None,
+        *,
+        bot_id: Optional[str] = None,
+        limit: int = 50,
+    ) -> List[Dict[str, Any]]:
+        limit = max(1, min(int(limit), 500))
+        clauses: List[str] = []
+        params: List[Any] = []
+        if workflow_id is not None:
+            clauses.append("workflow_id = ?")
+            params.append(workflow_id)
+        if bot_id is not None:
+            clauses.append("bot_id = ?")
+            params.append(bot_id)
+        where = f"WHERE {' AND '.join(clauses)} " if clauses else ""
+        params.append(limit)
+        with self._lock:
+            rows = _rows(
+                self.conn.execute(
+                    f"SELECT * FROM workflow_runs {where}ORDER BY created_at DESC LIMIT ?", params
+                )
+            )
+        return [_workflow_run_record(row) for row in rows]
+
+    def update_workflow_run(self, run_id: str, **fields: Any) -> Dict[str, Any]:
+        unknown = set(fields) - set(self.RUN_FIELDS)
+        if unknown:
+            raise LedgerError(f"workflow_runs 不接受字段 {sorted(unknown)}")
+        if "status" in fields and fields["status"] not in WORKFLOW_RUN_STATUSES:
+            raise LedgerError(f"非法工作流运行状态 {fields['status']!r}")
+        if not fields:
+            record = self.get_workflow_run(run_id)
+            if record is None:
+                raise LedgerError(f"工作流运行 {run_id} 不存在")
+            return record
+        params: List[Any] = []
+        for key, value in fields.items():
+            if key in self.RUN_JSON and not isinstance(value, str):
+                params.append(_json_dump(value, label=f"工作流运行 {key}"))
+            else:
+                params.append(value)
+        assignments = ", ".join(
+            f"{self.RUN_COLUMNS.get(key, key)} = ?" for key in fields
+        )
+        params += [time.time(), run_id]
+        with self._lock:
+            cursor = self.conn.execute(
+                f"UPDATE workflow_runs SET {assignments}, updated_at = ? WHERE run_id = ?",
+                params,
+            )
+            if cursor.rowcount == 0:
+                raise LedgerError(f"工作流运行 {run_id} 不存在")
+        record = self.get_workflow_run(run_id)
+        assert record is not None
+        return record
+
+    # ------------------------------------------------------- schedule negotiation
+    SCHEDULE_FIELDS = (
+        "peer_label",
+        "status",
+        "round",
+        "initiator",
+        "owner_timezone",
+        "peer_timezone",
+        "window_start",
+        "window_end",
+        "duration_minutes",
+        "owner_slots",
+        "peer_slots",
+        "agreed_slot",
+        "consensus_digest",
+        "owner_key",
+        "peer_key",
+        "owner_sig",
+        "peer_sig",
+        "owner_signed_at",
+        "peer_signed_at",
+        "card_id",
+        "chat_ref",
+        "last_error",
+        "expires_at",
+    )
+    SCHEDULE_JSON = ("owner_slots", "peer_slots", "agreed_slot")
+
+    def create_schedule_negotiation(
+        self,
+        bot_id: str,
+        peer_identity: str,
+        *,
+        negotiation_id: Optional[str] = None,
+        peer_label: str = "",
+        status: str = "propose_slots",
+        initiator: str = "owner",
+        owner_timezone: str = "UTC",
+        peer_timezone: str = "UTC",
+        window_start: int = 0,
+        window_end: int = 0,
+        duration_minutes: int = 30,
+        owner_slots: Optional[Sequence[Dict[str, Any]]] = None,
+        peer_slots: Optional[Sequence[Dict[str, Any]]] = None,
+        expires_at: float = 0.0,
+    ) -> Dict[str, Any]:
+        if status not in SCHEDULE_STATUSES:
+            raise LedgerError(f"非法日程协商状态 {status!r}")
+        if initiator not in ("owner", "peer"):
+            raise LedgerError(f"非法协商发起方 {initiator!r}")
+        identifier = negotiation_id or new_schedule_id()
+        if not _ID_RE.match(identifier):
+            raise LedgerError(f"日程协商 id 非法：{identifier!r}")
+        now = time.time()
+        with self._lock:
+            try:
+                self.conn.execute(
+                    """
+                    INSERT INTO schedule_negotiations (negotiation_id, bot_id, peer_identity,
+                        peer_label, status, round, initiator, owner_timezone, peer_timezone,
+                        window_start, window_end, duration_minutes, owner_slots, peer_slots,
+                        agreed_slot, created_at, updated_at, expires_at)
+                    VALUES (?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, '{}', ?, ?, ?)
+                    """,
+                    (
+                        identifier,
+                        bot_id,
+                        peer_identity,
+                        peer_label,
+                        status,
+                        initiator,
+                        owner_timezone or "UTC",
+                        peer_timezone or "UTC",
+                        int(window_start),
+                        int(window_end),
+                        int(duration_minutes),
+                        _json_dump(list(owner_slots or []), label="主人候选时段"),
+                        _json_dump(list(peer_slots or []), label="对端候选时段"),
+                        now,
+                        now,
+                        float(expires_at),
+                    ),
+                )
+            except sqlite3.IntegrityError as exc:
+                raise LedgerError(f"创建日程协商失败：{exc}") from exc
+        record = self.get_schedule_negotiation(bot_id, identifier)
+        assert record is not None
+        return record
+
+    def get_schedule_negotiation(
+        self, bot_id: str, negotiation_id: str
+    ) -> Optional[Dict[str, Any]]:
+        """两级键：两个 Bot 共用一本账时，同一个协商号各自只属于自己。"""
+        with self._lock:
+            row = self.conn.execute(
+                "SELECT * FROM schedule_negotiations WHERE bot_id = ? AND negotiation_id = ?",
+                (bot_id, negotiation_id),
+            ).fetchone()
+        return _schedule_record(row) if row else None
+
+    def find_open_schedule(self, bot_id: str, peer_identity: str) -> Optional[Dict[str, Any]]:
+        if not peer_identity:
+            return None
+        with self._lock:
+            row = self.conn.execute(
+                """
+                SELECT * FROM schedule_negotiations
+                WHERE bot_id = ? AND peer_identity = ?
+                  AND status IN ('propose_slots','counter_slots','consensus_reached')
+                  AND (expires_at = 0 OR expires_at > ?)
+                ORDER BY updated_at DESC LIMIT 1
+                """,
+                (bot_id, peer_identity, time.time()),
+            ).fetchone()
+        return _schedule_record(row) if row else None
+
+    def list_schedule_negotiations(
+        self,
+        bot_id: Optional[str] = None,
+        *,
+        status: Optional[str] = None,
+        limit: int = 50,
+    ) -> List[Dict[str, Any]]:
+        limit = max(1, min(int(limit), 500))
+        clauses: List[str] = []
+        params: List[Any] = []
+        if bot_id is not None:
+            clauses.append("bot_id = ?")
+            params.append(bot_id)
+        if status is not None:
+            clauses.append("status = ?")
+            params.append(status)
+        where = f"WHERE {' AND '.join(clauses)} " if clauses else ""
+        params.append(limit)
+        with self._lock:
+            rows = _rows(
+                self.conn.execute(
+                    f"SELECT * FROM schedule_negotiations {where}ORDER BY updated_at DESC LIMIT ?",
+                    params,
+                )
+            )
+        return [_schedule_record(row) for row in rows]
+
+    def update_schedule_negotiation(
+        self, bot_id: str, negotiation_id: str, **fields: Any
+    ) -> Dict[str, Any]:
+        unknown = set(fields) - set(self.SCHEDULE_FIELDS)
+        if unknown:
+            raise LedgerError(f"schedule_negotiations 不接受字段 {sorted(unknown)}")
+        if "status" in fields and fields["status"] not in SCHEDULE_STATUSES:
+            raise LedgerError(f"非法日程协商状态 {fields['status']!r}")
+        if not fields:
+            record = self.get_schedule_negotiation(bot_id, negotiation_id)
+            if record is None:
+                raise LedgerError(f"日程协商 {negotiation_id} 不存在")
+            return record
+        params: List[Any] = []
+        for key, value in fields.items():
+            if key in self.SCHEDULE_JSON and not isinstance(value, str):
+                params.append(_json_dump(value, label=f"日程协商 {key}"))
+            else:
+                params.append(value)
+        assignments = ", ".join(f"{key} = ?" for key in fields)
+        params += [time.time(), bot_id, negotiation_id]
+        with self._lock:
+            cursor = self.conn.execute(
+                f"UPDATE schedule_negotiations SET {assignments}, updated_at = ? "
+                f"WHERE bot_id = ? AND negotiation_id = ?",
+                params,
+            )
+            if cursor.rowcount == 0:
+                raise LedgerError(f"日程协商 {negotiation_id} 不存在")
+        record = self.get_schedule_negotiation(bot_id, negotiation_id)
+        assert record is not None
+        return record
+
+    def add_schedule_event(
+        self,
+        negotiation_id: str,
+        event: str,
+        *,
+        bot_id: str = "",
+        level: str = "info",
+        detail: str = "",
+        data: Optional[Dict[str, Any]] = None,
+    ) -> Dict[str, Any]:
+        if level not in AUDIT_LEVELS:
+            raise LedgerError(f"非法日程事件级别 {level!r}")
+        ts = time.time()
+        with self._lock:
+            cursor = self.conn.execute(
+                """
+                INSERT INTO schedule_events (negotiation_id, bot_id, event, level, detail, data, ts)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    negotiation_id,
+                    bot_id,
+                    str(event)[:120],
+                    level,
+                    str(detail or "")[:2000],
+                    _json_dump(data or {}, label="日程事件数据"),
+                    ts,
+                ),
+            )
+            row = self.conn.execute(
+                "SELECT * FROM schedule_events WHERE id = ?", (cursor.lastrowid,)
+            ).fetchone()
+        return _schedule_event_record(row)
+
+    def list_schedule_events(
+        self, negotiation_id: str, *, bot_id: Optional[str] = None, limit: int = 200
+    ) -> List[Dict[str, Any]]:
+        limit = max(1, min(int(limit), 1000))
+        params: List[Any] = [negotiation_id]
+        where = "negotiation_id = ?"
+        if bot_id is not None:
+            where += " AND bot_id = ?"
+            params.append(bot_id)
+        params.append(limit)
+        with self._lock:
+            rows = _rows(
+                self.conn.execute(
+                    f"SELECT * FROM schedule_events WHERE {where} ORDER BY ts ASC LIMIT ?",
+                    params,
+                )
+            )
+        return [_schedule_event_record(row) for row in rows]
+
+    def remember_schedule_nonce(self, nonce: str, negotiation_id: str, *, bot_id: str = "") -> bool:
+        """记录帧 nonce；已存在返回 ``False``（重放）。持久化保证跨进程也挡得住。"""
+        with self._lock:
+            try:
+                self.conn.execute(
+                    "INSERT INTO schedule_nonces (nonce, negotiation_id, bot_id, ts) "
+                    "VALUES (?, ?, ?, ?)",
+                    (nonce, negotiation_id, bot_id, time.time()),
+                )
+            except sqlite3.IntegrityError:
+                return False
+        return True
+
+    def prune_schedule_nonces(self, before: float) -> int:
+        with self._lock:
+            cursor = self.conn.execute("DELETE FROM schedule_nonces WHERE ts < ?", (float(before),))
+        return cursor.rowcount
+
     # ------------------------------------------------------------ guest links
     def create_guest_link(
         self,
@@ -2409,6 +3049,35 @@ def _negotiation_record(row: Any) -> Dict[str, Any]:
     record["peer_slots"] = _json_load(record.get("peer_slots"), [])
     record["intersection"] = _json_load(record.get("intersection"), [])
     record["agreed_slot"] = _json_load(record.get("agreed_slot"), {})
+    return record
+
+
+def _workflow_record(row: Any) -> Dict[str, Any]:
+    record = dict(row)
+    record["graph"] = _json_load(record.pop("graph_json", ""), {})
+    record["profile"] = _json_load(record.pop("profile_json", ""), {})
+    record["enabled"] = bool(record.get("enabled"))
+    return record
+
+
+def _workflow_run_record(row: Any) -> Dict[str, Any]:
+    record = dict(row)
+    record["trace"] = _json_load(record.pop("trace_json", ""), [])
+    record["output"] = _json_load(record.pop("output_json", ""), {})
+    return record
+
+
+def _schedule_record(row: Any) -> Dict[str, Any]:
+    record = dict(row)
+    record["owner_slots"] = _json_load(record.get("owner_slots"), [])
+    record["peer_slots"] = _json_load(record.get("peer_slots"), [])
+    record["agreed_slot"] = _json_load(record.get("agreed_slot"), {})
+    return record
+
+
+def _schedule_event_record(row: Any) -> Dict[str, Any]:
+    record = dict(row)
+    record["data"] = _json_load(record.get("data"), {})
     return record
 
 

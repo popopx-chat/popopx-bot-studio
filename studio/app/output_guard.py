@@ -40,6 +40,7 @@ PROTOCOL_MARKERS: tuple[str, ...] = (
     "::POPOPX_ECO::",
     "::POPOPX_SYS::",
     "::POPOPX_A2A::",
+    "::POPOPX_SCHEDULE::",
     "::SSO_SCAN::",
     "::CB::",
     "::REF::",

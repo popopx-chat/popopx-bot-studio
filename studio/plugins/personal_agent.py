@@ -49,6 +49,7 @@ class PersonalAgentPlugin(StudioPlugin):
         {"key": "max_slots", "type": "number", "label": "一次最多给出的候选时段（1–8）"},
         {"key": "send_invite", "type": "bool", "label": "确认后自动发送 .ics 邀请"},
         {"key": "handle_a2a", "type": "bool", "label": "处理对端的 A2A 协商帧"},
+        {"key": "handle_schedule", "type": "bool", "label": "处理对端的日程协商帧（popopx.schedule.negotiate.v1）"},
     ]
 
     default_config = dict(ar.DEFAULT_CONFIG)
@@ -92,10 +93,11 @@ class PersonalAgentPlugin(StudioPlugin):
         runtime.bind_loop()
         cfg = dict(context.config or {})
         log.info(
-            "[personal_agent] 启用：替身=%s 主人会话=%s 处理 A2A=%s",
+            "[personal_agent] 启用：替身=%s 主人会话=%s 处理 A2A=%s 处理日程=%s",
             cfg.get("enabled"),
             cfg.get("owner_chat") or "（未配置）",
             cfg.get("handle_a2a"),
+            cfg.get("handle_schedule"),
         )
 
     async def on_disable(self, context: PluginContext) -> None:

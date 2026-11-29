@@ -141,6 +141,15 @@ dialog .foot{display:flex;gap:8px;justify-content:flex-end;margin-top:16px}
 details.cfg>summary{cursor:pointer;padding:9px 0;color:var(--mut);font:11px/1.5 var(--mono);letter-spacing:.08em;text-transform:uppercase;list-style:none}
 details.cfg>summary::before{content:"+ ";color:var(--acc-d)}
 details.cfg[open]>summary::before{content:"− "}
+.wf-stage{position:relative;min-height:400px;min-width:760px;border:1px solid var(--line);border-radius:10px;
+  background:linear-gradient(var(--line) 1px,transparent 1px) 0 0/24px 24px,
+             linear-gradient(90deg,var(--line) 1px,transparent 1px) 0 0/24px 24px}
+#wf-edges{position:absolute;inset:0;pointer-events:none}
+.wf-node{position:absolute;width:180px;padding:8px 10px;border-radius:9px;background:var(--panel2);
+  border:1px solid var(--line2);cursor:grab;user-select:none;box-shadow:0 2px 8px rgba(0,0,0,.35)}
+.wf-node.sel{border-color:var(--acc);box-shadow:0 0 0 1px var(--glow)}
+.wf-node b{display:block;font-size:12px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.wf-node .k{font:10px/1.4 var(--mono);letter-spacing:.08em;text-transform:uppercase;color:var(--dim);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 @media(max-width:1180px){.g4{grid-template-columns:repeat(2,minmax(0,1fr))}.g3{grid-template-columns:1fr}}
 @media(max-width:900px){
   .body{flex-direction:column}
@@ -196,6 +205,7 @@ details.cfg[open]>summary::before{content:"− "}
     <li><button type="button" data-view="guest"><svg viewBox="0 0 16 16" aria-hidden="true"><path fill="currentColor" d="M2 2h12v4H2zm0 6h5v6H2zm7 0h7v2H9zm0 4h7v2H9z"/></svg><span data-i18n="nav_guest">Guest booking</span></button></li>
     <li><button type="button" data-view="a2a"><svg viewBox="0 0 16 16" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="1.4" d="M2 4h5v8H2zm7 0h5v8H9zM7 8h2"/></svg><span data-i18n="nav_a2a">Scheduling audit</span></button></li>
     <li><button type="button" data-view="orch"><svg viewBox="0 0 16 16" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="1.4" d="M8 1v3M8 12v3M2 6h12"/><circle cx="8" cy="8" r="2.4"/><circle cx="2.6" cy="6" r="1.4"/><circle cx="13.4" cy="6" r="1.4"/></svg><span data-i18n="nav_orch">Orchestration</span></button></li>
+    <li><button type="button" data-view="workflow"><svg viewBox="0 0 16 16" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="1.4" d="M2 3h4v4H2zm8 6h4v4h-4zM6 5h2v6h2"/></svg><span data-i18n="nav_workflow">Workflow canvas</span></button></li>
   </ul>
   <div class="railfoot"><span data-i18n="footer">AGPL-3.0-only · no bundled binaries · loopback only</span></div>
 </nav>
@@ -694,6 +704,78 @@ details.cfg[open]>summary::before{content:"− "}
   </div>
 </section>
 
+<section id="v-workflow" hidden aria-labelledby="h-wf">
+  <div class="hd"><h1 id="h-wf" data-i18n="nav_workflow">Workflow canvas</h1><span class="sp mono" id="wf-stamp"></span></div>
+  <p class="note" data-i18n="workflow_policy">Default deny: tool nodes only run with resources on the ExecutionProfile allowlist; every run and approval stays in the local SQLite ledger.</p>
+  <div class="row">
+    <label class="fld" style="min-width:220px"><span>bot_id</span><select id="wf-bot"></select></label>
+    <label class="fld" style="min-width:220px"><span>workflow_id</span><select id="wf-list"></select></label>
+    <label class="fld"><span data-i18n="field_name">Name</span><input id="wf-name"></label>
+  </div>
+  <div class="row sect">
+    <button type="button" class="btn" id="wf-new"><span data-i18n="workflow_new">New canvas</span></button>
+    <button type="button" class="btn pri" id="wf-save"><span data-i18n="action_save">Save</span></button>
+    <button type="button" class="btn" id="wf-validate"><span data-i18n="workflow_validate">Validate</span></button>
+    <button type="button" class="btn" id="wf-run"><span data-i18n="workflow_run">Run graph</span></button>
+    <button type="button" class="btn" id="wf-export"><span data-i18n="workflow_export">Export template</span></button>
+    <button type="button" class="btn" id="wf-import"><span data-i18n="workflow_import">Import template</span></button>
+  </div>
+  <div class="grid g3 sect">
+    <div class="card">
+      <header><h2 data-i18n="workflow_palette">Node palette</h2></header>
+      <div class="bd">
+        <div class="grid gap" id="wf-palette">
+          <button type="button" class="btn" data-kind="trigger_message"><span data-i18n="workflow_kind_trigger">Message trigger</span></button>
+          <button type="button" class="btn" data-kind="trigger_schedule"><span data-i18n="workflow_kind_schedule">Schedule trigger</span></button>
+          <button type="button" class="btn" data-kind="ai_expert"><span data-i18n="workflow_kind_expert">AI expert</span></button>
+          <button type="button" class="btn" data-kind="tool"><span data-i18n="workflow_kind_tool">Allowlisted tool</span></button>
+          <button type="button" class="btn" data-kind="approval"><span data-i18n="workflow_kind_approval">Human approval</span></button>
+          <button type="button" class="btn" data-kind="output"><span data-i18n="workflow_kind_output">Deliverable output</span></button>
+        </div>
+        <p class="meta sect" data-i18n="workflow_hint">Drag nodes to arrange; click a node, press Connect, then click its target to draw an edge.</p>
+        <label class="fld sect"><span data-i18n="workflow_profile">Resource allowlist</span><input id="wf-domains" class="mono" placeholder="api.example.com"></label>
+      </div>
+    </div>
+    <div class="card">
+      <header><h2 data-i18n="workflow_canvas">Canvas</h2></header>
+      <div class="bd"><div style="overflow-x:auto">
+        <div id="wf-stage" class="wf-stage">
+          <svg id="wf-edges" width="760" height="400" aria-hidden="true"></svg>
+          <div id="wf-nodes"></div>
+        </div>
+      </div></div>
+    </div>
+    <div class="card">
+      <header><h2 data-i18n="workflow_inspector">Node settings</h2></header>
+      <div class="bd" id="wf-inspector"><p class="empty">—</p></div>
+    </div>
+  </div>
+  <div class="grid g2 sect">
+    <div class="card">
+      <header><h2 data-i18n="workflow_runs">Runs</h2><div class="sp"><span class="pill" id="wf-pill">0</span></div></header>
+      <div class="bd">
+        <div style="overflow-x:auto"><table>
+          <thead><tr><th>run_id</th><th data-i18n="field_status">Status</th><th data-i18n="workflow_awaiting">Awaiting approval</th><th>trace</th><th></th></tr></thead>
+          <tbody id="wf-runs"></tbody>
+        </table></div>
+        <div id="wf-empty" hidden><p class="empty" data-i18n="workflow_empty">No workflow yet — build the first canvas.</p></div>
+        <form id="f-wf-run" class="grid gap sect">
+          <label class="fld"><span data-i18n="workflow_input">Test message</span><input id="wf-msg" class="mono" value="/meet 明天十点"></label>
+          <div class="grid g2 gap">
+            <label class="fld"><span data-i18n="workflow_kind_expert">AI expert</span><textarea id="wf-expert-out" rows="2" class="mono" spellcheck="false">要点：预算与排期</textarea></label>
+            <label class="fld"><span data-i18n="workflow_kind_tool">Allowlisted tool</span><textarea id="wf-tool-out" rows="2" class="mono" spellcheck="false">资料：上一版纪要</textarea></label>
+          </div>
+          <pre dir="ltr" id="wf-out" class="sect">—</pre>
+        </form>
+      </div>
+    </div>
+    <div class="card">
+      <header><h2 data-i18n="field_template">Template</h2></header>
+      <div class="bd"><textarea id="wf-json" rows="14" class="mono" dir="ltr" spellcheck="false" style="width:100%"></textarea></div>
+    </div>
+  </div>
+</section>
+
 </main>
 </div>
 </div>
@@ -766,6 +848,7 @@ details.cfg[open]>summary::before{content:"− "}
     <span hidden data-i18n="orch_approve">Approve</span>
     <span hidden data-i18n="orch_same_bot">Same Bot</span>
     <span hidden data-i18n="orch_no_thread">No thread</span>
+    <span hidden data-i18n="workflow_connect">Connect to next node</span>
   </div>
 </template>
 
@@ -1977,6 +2060,408 @@ details.cfg[open]>summary::before{content:"− "}
              capability: get("od-cap").value, args: args };
   }
 
+  /* ============================================================= workflow */
+  var WF_API = "/api/admin/workflows";
+  var WF_KIND_KEY = {
+    trigger_message: "workflow_kind_trigger", trigger_schedule: "workflow_kind_schedule",
+    ai_expert: "workflow_kind_expert", tool: "workflow_kind_tool",
+    approval: "workflow_kind_approval", output: "workflow_kind_output"
+  };
+  var WF_PREFIX = { trigger_message: "msg", trigger_schedule: "cron", ai_expert: "expert",
+                    tool: "tool", approval: "approve", output: "output" };
+  var WF_DEFAULTS = {
+    trigger_message: function () { return { match: "prefix", pattern: "/meet" }; },
+    trigger_schedule: function () { return { cron: "0 9 * * 1-5", timezone: "UTC" }; },
+    ai_expert: function () { return { prompt: "整理会议要点", expert: "general", output_key: "expert_text" }; },
+    tool: function () {
+      return { tool: "web.fetch", resource_kind: "domain", resource: "api.example.com",
+               operation: "connect", output_key: "tool_text" };
+    },
+    approval: function () { return { prompt: "确认执行结果并交付", approver: "owner" }; },
+    output: function () { return { format: "markdown", title: "", channel: "chat" }; }
+  };
+  var WF = { id: "", name: "", graph: null, profile: {}, selected: "", connect: "" };
+  var WF_NODE_W = 180;
+
+  function wfClone(v) { return JSON.parse(JSON.stringify(v)); }
+  function wfNode(id) {
+    if (!WF.graph) return null;
+    for (var i = 0; i < WF.graph.nodes.length; i++) if (WF.graph.nodes[i].id === id) return WF.graph.nodes[i];
+    return null;
+  }
+  function wfOut(v) { get("wf-out").textContent = json(v); }
+  function wfStamp() { get("wf-stamp").textContent = WF.id ? WF.id.slice(0, 12) : "draft"; }
+  function wfDomains() {
+    var perms = (WF.profile || {}).permissions || {};
+    return perms.allowed_domains || [];
+  }
+  function wfProfile() {
+    WF.profile = { permissions: { allowed_domains: get("wf-domains").value.split(/[\s,]+/).filter(Boolean) } };
+    return WF.profile;
+  }
+  function wfSyncForm() {
+    get("wf-name").value = WF.name || "";
+    get("wf-domains").value = wfDomains().join(", ");
+  }
+
+  function wfRenderNodes() {
+    var host = get("wf-nodes");
+    host.textContent = "";
+    WF.graph.nodes.forEach(function (n) {
+      var d = el("div", "wf-node" + (n.id === WF.selected ? " sel" : ""));
+      d.style.left = n.position.x + "px";
+      d.style.top = n.position.y + "px";
+      d.appendChild(el("b", null, n.title || n.id));
+      d.appendChild(el("div", "k", t(WF_KIND_KEY[n.kind] || n.kind) + " · " + n.id));
+      wfBindNode(d, n);
+      host.appendChild(d);
+    });
+  }
+
+  function wfBindNode(nodeEl, node) {
+    on(nodeEl, "pointerdown", function (ev) {
+      if (ev.button !== 0) return;
+      var sx = ev.clientX, sy = ev.clientY, ox = node.position.x, oy = node.position.y, moved = false;
+      function move(e) {
+        if (!moved && Math.abs(e.clientX - sx) + Math.abs(e.clientY - sy) > 3) moved = true;
+        if (!moved) return;
+        node.position.x = Math.max(0, Math.min(2200, Math.round(ox + e.clientX - sx)));
+        node.position.y = Math.max(0, Math.min(1600, Math.round(oy + e.clientY - sy)));
+        nodeEl.style.left = node.position.x + "px";
+        nodeEl.style.top = node.position.y + "px";
+        wfDrawEdges();
+        e.preventDefault();
+      }
+      function up() {
+        document.removeEventListener("pointermove", move);
+        document.removeEventListener("pointerup", up);
+        if (!moved) wfPick(node.id);
+        wfDrawEdges();
+      }
+      document.addEventListener("pointermove", move);
+      document.addEventListener("pointerup", up);
+    });
+  }
+
+  function wfPick(id) {
+    if (WF.connect && WF.connect !== id) {
+      var dup = WF.graph.edges.some(function (e) { return e.source === WF.connect && e.target === id; });
+      if (!dup) WF.graph.edges.push({ source: WF.connect, target: id });
+      WF.connect = "";
+    }
+    WF.selected = id;
+    wfRenderNodes();
+    wfInspector();
+  }
+
+  function wfDrawEdges() {
+    var svg = get("wf-edges"), stage = get("wf-stage"), w = 760, h = 400;
+    WF.graph.nodes.forEach(function (n) {
+      w = Math.max(w, n.position.x + WF_NODE_W + 60);
+      h = Math.max(h, n.position.y + 160);
+    });
+    stage.style.width = w + "px";
+    stage.style.height = h + "px";
+    svg.setAttribute("width", w);
+    svg.setAttribute("height", h);
+    svg.textContent = "";
+    WF.graph.edges.forEach(function (e) {
+      var a = wfNode(e.source), b = wfNode(e.target);
+      if (!a || !b) return;
+      var x1 = a.position.x + WF_NODE_W, y1 = a.position.y + 26;
+      var x2 = b.position.x, y2 = b.position.y + 26, mid = (x1 + x2) / 2;
+      var p = document.createElementNS("http://www.w3.org/2000/svg", "path");
+      p.setAttribute("d", "M" + x1 + " " + y1 + "C" + mid + " " + y1 + " " + mid + " " + y2 + " " + x2 + " " + y2);
+      p.setAttribute("fill", "none");
+      p.setAttribute("stroke", "#2f9e8c");
+      p.setAttribute("stroke-width", "1.6");
+      svg.appendChild(p);
+    });
+  }
+
+  function wfField(label, type, value, apply, options) {
+    var wrap = el("label", "fld");
+    wrap.appendChild(el("span", null, label));
+    var input;
+    if (type === "select") {
+      input = el("select");
+      (options || []).forEach(function (opt) { input.appendChild(new Option(opt, opt)); });
+      input.value = value;
+    } else if (type === "textarea") {
+      input = el("textarea");
+      input.rows = 3;
+      input.spellcheck = false;
+      input.value = value;
+    } else {
+      input = el("input");
+      input.type = "text";
+      input.className = "mono";
+      input.value = value;
+    }
+    on(input, "change", function () { apply(input.value); });
+    wrap.appendChild(input);
+    return wrap;
+  }
+
+  function wfInspector() {
+    var host = get("wf-inspector");
+    host.textContent = "";
+    var node = wfNode(WF.selected);
+    if (!node) { host.appendChild(el("p", "empty", "—")); return; }
+    host.appendChild(el("p", "mono meta", node.id + " · " + node.kind));
+    host.appendChild(wfField(t("field_name"), "text", node.title || "", function (v) {
+      node.title = v;
+      wfRenderNodes();
+    }));
+    var c = node.config;
+    if (node.kind === "trigger_message") {
+      host.appendChild(wfField("match", "select", c.match || "any", function (v) { c.match = v; },
+        ["any", "contains", "prefix", "regex"]));
+      host.appendChild(wfField("pattern", "text", c.pattern || "", function (v) { c.pattern = v; }));
+    } else if (node.kind === "trigger_schedule") {
+      host.appendChild(wfField("cron", "text", c.cron || "", function (v) { c.cron = v; }));
+      host.appendChild(wfField(t("agent_timezone"), "text", c.timezone || "UTC", function (v) { c.timezone = v; }));
+    } else if (node.kind === "ai_expert") {
+      host.appendChild(wfField("prompt", "textarea", c.prompt || "", function (v) { c.prompt = v; }));
+      host.appendChild(wfField(t("workflow_kind_expert"), "text", c.expert || "general", function (v) { c.expert = v; }));
+    } else if (node.kind === "tool") {
+      host.appendChild(wfField("tool", "text", c.tool || "", function (v) { c.tool = v; }));
+      host.appendChild(wfField("resource_kind", "select", c.resource_kind || "domain", function (v) { c.resource_kind = v; },
+        ["domain", "file", "command"]));
+      host.appendChild(wfField("resource", "text", c.resource || "", function (v) { c.resource = v; }));
+      host.appendChild(wfField("operation", "text", c.operation || "", function (v) { c.operation = v; }));
+    } else if (node.kind === "approval") {
+      host.appendChild(wfField("prompt", "textarea", c.prompt || "", function (v) { c.prompt = v; }));
+      host.appendChild(wfField("approver", "text", c.approver || "owner", function (v) { c.approver = v; }));
+    } else {
+      host.appendChild(wfField("format", "select", c.format || "text", function (v) { c.format = v; },
+        ["text", "markdown", "json"]));
+      host.appendChild(wfField("title", "text", c.title || "", function (v) { c.title = v; }));
+    }
+    var row = el("div", "row sect");
+    row.appendChild(btn(t("workflow_connect"), WF.connect === node.id ? "pri" : "", function () {
+      WF.connect = WF.connect === node.id ? "" : node.id;
+      wfInspector();
+    }));
+    row.appendChild(btn(t("action_delete"), "dgr", function () {
+      WF.graph.nodes = WF.graph.nodes.filter(function (n) { return n.id !== node.id; });
+      WF.graph.edges = WF.graph.edges.filter(function (e) { return e.source !== node.id && e.target !== node.id; });
+      WF.selected = "";
+      WF.connect = "";
+      wfRenderAll();
+    }));
+    host.appendChild(row);
+  }
+
+  function wfAdd(kind) {
+    var prefix = WF_PREFIX[kind] || "node", n = 1, count = WF.graph.nodes.length;
+    while (wfNode(prefix + "_" + n)) n += 1;
+    WF.graph.nodes.push({
+      id: prefix + "_" + n, kind: kind, title: t(WF_KIND_KEY[kind]),
+      config: WF_DEFAULTS[kind](),
+      position: { x: 40 + (count % 4) * 220, y: 40 + Math.floor(count / 4) * 130 }
+    });
+    WF.selected = prefix + "_" + n;
+    wfRenderAll();
+  }
+
+  function wfRenderAll() {
+    if (!WF.graph) return;
+    wfRenderNodes();
+    wfDrawEdges();
+    wfInspector();
+    wfStamp();
+  }
+
+  function wfRenderRuns(rows) {
+    var body = get("wf-runs");
+    body.textContent = "";
+    get("wf-empty").hidden = !!WF.id;
+    rows.forEach(function (r) {
+      var tr = el("tr");
+      tr.appendChild(el("td", "mono", String(r.run_id || "").slice(0, 12)));
+      tr.appendChild(el("td")).appendChild(st(r.status, r.status));
+      tr.appendChild(el("td", "mono", r.awaiting_node || "—"));
+      tr.appendChild(el("td", "mono", (r.trace || []).map(function (x) { return x.node_id; }).join(" → ") || "—"));
+      var td = el("td", "row");
+      if (r.status === "awaiting_user") {
+        td.appendChild(btn(t("a2a_approve"), "sm pri", function () { wfDecide(r.run_id, true); }));
+        td.appendChild(btn(t("a2a_decline"), "sm dgr", function () { wfDecide(r.run_id, false); }));
+      }
+      tr.appendChild(td);
+      body.appendChild(tr);
+    });
+    pill(get("wf-pill"), String(rows.length));
+  }
+
+  function wfDecide(runId, approve) {
+    api(WF_API + "/" + encodeURIComponent(WF.id) + "/runs/" + encodeURIComponent(runId) + "/decision",
+      { method: "POST", body: { approve: approve } })
+      .then(function (d) {
+        wfOut(d);
+        toast(t("msg_saved"), String(runId).slice(0, 12));
+        wfLoadRuns();
+      }).catch(guard());
+  }
+
+  function wfLoadRuns() {
+    if (!WF.id) { wfRenderRuns([]); return Promise.resolve(); }
+    return api(WF_API + "/" + encodeURIComponent(WF.id) + "/runs").then(function (d) {
+      wfRenderRuns(d.runs || []);
+      return d;
+    }).catch(guard());
+  }
+
+  function wfLoadList() {
+    var bot = get("wf-bot").value;
+    return api(WF_API + (bot ? "?bot_id=" + encodeURIComponent(bot) : "")).then(function (d) {
+      var sel = get("wf-list"), keep = WF.id, found = false;
+      sel.textContent = "";
+      sel.appendChild(new Option("＋", ""));
+      (d.workflows || []).forEach(function (w) {
+        sel.appendChild(new Option(w.name + " · " + String(w.workflow_id).slice(0, 10), w.workflow_id));
+        if (w.workflow_id === keep) found = true;
+      });
+      sel.value = found ? keep : "";
+      if (!WF.graph) {
+        WF.graph = wfClone(d.template.graph);
+        WF.profile = wfClone(d.template.profile || {});
+        WF.name = d.template.name || "workflow";
+        wfSyncForm();
+        wfRenderAll();
+        wfRenderRuns([]);
+      } else {
+        wfStamp();
+      }
+      return d;
+    }).catch(guard());
+  }
+
+  function wfLoad(id) {
+    return api(WF_API + "/" + encodeURIComponent(id)).then(function (d) {
+      WF.id = id;
+      WF.name = d.workflow.name;
+      WF.graph = wfClone(d.workflow.graph);
+      WF.profile = wfClone(d.workflow.profile || {});
+      WF.selected = "";
+      WF.connect = "";
+      wfSyncForm();
+      wfRenderAll();
+      wfRenderRuns(d.runs || []);
+      return d;
+    }).catch(guard());
+  }
+
+  function wfNew() {
+    WF.id = "";
+    WF.name = "";
+    WF.graph = { nodes: [], edges: [] };
+    WF.profile = {};
+    WF.selected = "";
+    WF.connect = "";
+    get("wf-list").value = "";
+    wfSyncForm();
+    wfRenderAll();
+    wfRenderRuns([]);
+  }
+
+  function wfSave() {
+    var bot = get("wf-bot").value;
+    if (!bot) { toast(t("msg_error"), "bot_id", true); return; }
+    var body = { bot_id: bot, name: WF.name || "workflow", graph: WF.graph, profile: wfProfile() };
+    var req = WF.id
+      ? api(WF_API + "/" + encodeURIComponent(WF.id), { method: "POST", body: body })
+      : api(WF_API, { method: "POST", body: body });
+    req.then(function (d) {
+      WF.id = d.workflow.workflow_id;
+      WF.name = d.workflow.name;
+      wfOut(d.validation || d);
+      toast(t("msg_saved"), WF.id.slice(0, 12));
+      wfStamp();
+      wfLoadList();
+      wfLoadRuns();
+    }).catch(guard());
+  }
+
+  function wfValidate() {
+    if (!WF.id) { toast(t("msg_error"), "save first", true); return; }
+    api(WF_API + "/" + encodeURIComponent(WF.id) + "/validate",
+      { method: "POST", body: { graph: WF.graph, profile: wfProfile() } })
+      .then(function (d) { wfOut(d.validation); }).catch(guard());
+  }
+
+  function wfRun() {
+    if (!WF.id) { toast(t("msg_error"), "save first", true); return; }
+    var experts = {}, tools = {};
+    WF.graph.nodes.forEach(function (n) {
+      if (n.kind === "ai_expert") experts[n.id] = get("wf-expert-out").value;
+      if (n.kind === "tool") tools[n.id] = get("wf-tool-out").value;
+    });
+    var inputs = { message: get("wf-msg").value, expert_outputs: experts, tool_outputs: tools };
+    api(WF_API + "/" + encodeURIComponent(WF.id) + "/run", { method: "POST", body: { inputs: inputs } })
+      .then(function (d) {
+        wfOut(d);
+        toast(t("msg_saved"), String(d.status || ""));
+        wfLoadRuns();
+      }).catch(guard());
+  }
+
+  function wfExport() {
+    if (WF.id) {
+      api(WF_API + "/" + encodeURIComponent(WF.id) + "/export").then(function (d) {
+        get("wf-json").value = json(d.template);
+        toast(t("msg_saved"), "export");
+      }).catch(guard());
+      return;
+    }
+    get("wf-json").value = json({ schema: "popopx.workflow.v1", name: WF.name || "workflow",
+      graph: WF.graph, profile: wfProfile() });
+  }
+
+  function wfImport() {
+    var bot = get("wf-bot").value, tpl;
+    if (!bot) { toast(t("msg_error"), "bot_id", true); return; }
+    try { tpl = JSON.parse(get("wf-json").value); }
+    catch (e) { toast(t("msg_error"), "JSON", true); return; }
+    api(WF_API + "/import", { method: "POST", body: { bot_id: bot, template: tpl } }).then(function (d) {
+      WF.id = d.workflow.workflow_id;
+      WF.name = d.workflow.name;
+      WF.graph = wfClone(d.workflow.graph);
+      WF.profile = wfClone(d.workflow.profile || {});
+      wfSyncForm();
+      wfRenderAll();
+      wfRenderRuns([]);
+      wfLoadList();
+      toast(t("msg_saved"), WF.id.slice(0, 12));
+    }).catch(guard());
+  }
+
+  function loadWorkflow() {
+    botOptions(get("wf-bot"), false);
+    if (WF.graph) { wfRenderAll(); return wfLoadRuns(); }
+    return wfLoadList();
+  }
+
+  function wireWorkflow() {
+    on(get("wf-bot"), "change", function () { wfLoadList(); });
+    on(get("wf-list"), "change", function () {
+      if (this.value) wfLoad(this.value);
+      else wfNew();
+    });
+    on(get("wf-name"), "input", function () { WF.name = this.value; });
+    on(get("wf-new"), "click", wfNew);
+    on(get("wf-save"), "click", wfSave);
+    on(get("wf-validate"), "click", wfValidate);
+    on(get("wf-run"), "click", wfRun);
+    on(get("wf-export"), "click", wfExport);
+    on(get("wf-import"), "click", wfImport);
+    on(get("f-wf-run"), "submit", function (ev) { ev.preventDefault(); wfRun(); });
+    on(get("wf-palette"), "click", function (ev) {
+      var b = ev.target.closest("button[data-kind]");
+      if (b && WF.graph) wfAdd(b.getAttribute("data-kind"));
+    });
+  }
+
   /* ======================================================= dialogs, views */
   function askDelete(target, then) {
     S.pendingDelete = then;
@@ -1986,7 +2471,7 @@ details.cfg[open]>summary::before{content:"− "}
   }
   var LOADERS = { dashboard: loadDashboard, bots: loadBots, rules: loadRules, routing: loadRouting,
                   plugins: loadPlugins, agent: loadAgent, guest: loadGuest, a2a: loadA2A,
-                  orch: loadOrch };
+                  orch: loadOrch, workflow: loadWorkflow };
   function showView(name) {
     S.view = name;
     var secs = document.querySelectorAll(".views > section");
@@ -2052,6 +2537,7 @@ details.cfg[open]>summary::before{content:"− "}
         .then(function () { toast(t("msg_saved"), "preferences"); loadPrefs(id); }).catch(guard());
     });
     on(get("btn-g-copy"), "click", function () { copy(get("g-url").value); });
+    wireWorkflow();
     on(get("e-bot"), "change", function () { pickBot(this.value); });
     on(get("btn-curl"), "click", function () { copy(get("a-curl").textContent); });
     ["a-base", "a-token"].forEach(function (id) { on(get(id), "input", renderCurl); });
@@ -2346,6 +2832,7 @@ details.cfg[open]>summary::before{content:"− "}
       if (S.bots.length) { renderBots(); botNames(); }
       renderApiButtons();
       renderDays(pickedDays());
+      if (WF.graph) wfRenderAll();
     };
     wire();
     S.token = readToken();

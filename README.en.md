@@ -20,8 +20,8 @@ account and no e-mail address.
 - Zero model downloads: `needle3.cact` (33.7 MiB, under 50 MB) ships inside the repository, is
   SHA-256 verified before loading, and is usable the moment the service starts. Without a C
   runtime or SDK the runtime falls back to the deterministic extractor in this repo (section 5).
-- Self-test gate: `python3 -m app.main --self-test` → **28 groups / 11361 real assertions /
-  0 failures / ~21–22 s / exit code 0**. It only needs `studio/tests/fake_popopx_cli.py`
+- Self-test gate: `python3 -m app.main --self-test` → **30 groups / 11490 real assertions /
+  0 failures / ~21 s / exit code 0**. It only needs `studio/tests/fake_popopx_cli.py`
   (a local stand-in that speaks the same wire protocol and keeps profiles in `bot_chat.db`,
   so it survives a restart like the real CLI) — no network, no SMP server.
 
@@ -38,7 +38,7 @@ browser console / developer clients
 │ POPOPX Bot Studio (Python 3.11 + FastAPI, single process)          │
 │  main.py           routing, auth, lifecycle                                      │
 │  config.py         .env / environment, permission checks (0700·0600)             │
-│  database.py       SQLite (WAL) ledger + schema_migrations (currently v7)        │
+│  database.py       SQLite (WAL) ledger + schema_migrations (currently v9)        │
 │  bot_supervisor.py per-Bot isolated data dir, loopback port, wrapper, backoff    │
 │  ws_protocol.py    line-protocol frames, /_address /_create /_send commands      │
 │  gateway.py        inbound event → rules/router/plugins → outbound send          │
@@ -51,6 +51,10 @@ browser console / developer clients
 │  plugin_manager.py plugin bus: discovery, lifecycle, isolated dispatch, masking  │
 │  open_api.py       Telegram-style developer API                                   │
 │  i18n.py           21 locales, negotiation, welcome templates, parity asserts     │
+│  workflows.py      no-code DAG workflows: graph validation, persistence,         │
+│                    template import/export, offline executor with approval pause  │
+│  schedule_negotiator.py  two-party scheduling, popopx.schedule.negotiate.v1      │
+│  workflow_admin.py /api/admin/workflows and schedule admin routes                │
 │  ── stand-in robot ──────────────────────────────────────────────────────────    │
 │  agent_runtime.py      orchestration: intent → preference filter → proposal →    │
 │                        card → approval → receipt, every step audited             │
@@ -192,11 +196,13 @@ mounts the sources read-only and keeps state in the named volume `studio-data`.
 
 Console at `http://127.0.0.1:8090/`: Bot factory (create/start/stop/cold backup),
 auto-reply rules, message routing, plugin configuration, message log and the Open API
-reference, plus two new panels — **Stand-in robot** (extraction engine and on-device weight
+reference, plus three new panels — **Stand-in robot** (extraction engine and on-device weight
 state, a try-a-sentence box, the five tool slots, the per-Bot preference rule editor, peer
-pairing, pending proposals, negotiation start, and the full-lifecycle audit trail) and
+pairing, pending proposals, negotiation start, and the full-lifecycle audit trail),
 **Guest links** (issue and list one-time links, revoke, fetch the full link on demand,
-visit/claim counters). The admin token comes from `STUDIO_ADMIN_TOKEN`; browsers use the
+visit/claim counters) and the **Workflow canvas** (drag-and-connect six node kinds, node
+settings, resource allowlist, validate/run/approve and template import/export — no code
+required). The admin token comes from `STUDIO_ADMIN_TOKEN`; browsers use the
 `studio_token` cookie or the `X-Studio-Token` header.
 
 Admin API, prefix `/api/admin`: `session` `overview` `bots` `bots/{id}` (plus
@@ -229,6 +235,17 @@ Cross-agent orchestration shares the `/api/agent` prefix (same `require_admin` g
 `orch` (policy and task snapshot), `orch/grants` (GET/POST), `orch/grants/{id}/toggle`,
 `orch/grants/{id}/delete`, `orch/dispatch`, `orch/fanout`, `orch/tasks`, `orch/tasks/{id}`,
 `orch/tasks/{id}/cancel` and `orch/replay?correlation_id=`.
+
+Workflow canvas admin API, prefix `/api/admin`: `workflows` (GET list / POST create),
+`workflows/template` (sample template), `workflows/import`, `workflows/{id}`
+(GET/POST/DELETE), `workflows/{id}/validate`, `workflows/{id}/export`, `workflows/{id}/run`,
+`workflows/{id}/runs` and `workflows/{id}/runs/{run_id}/decision`. The graph is plain JSON
+(`popopx.workflow.v1`: six node kinds, directed edges, canvas coordinates); saving runs
+cycle/self-loop/dangling/reachability validation, tool nodes must clear the
+`ExecutionProfile` three-tier allowlist both at save time and at execution time
+(default deny), and deliverables only receive `output_guard`-sanitised output.
+Schedule negotiation admin API: `schedule` (list), `schedule/start`, `schedule/{id}`,
+`schedule/{id}/approve`, `schedule/{id}/decline`, `schedule/{id}/handle` and `schedule/tick`.
 
 Guest channel (no admin token — the token *is* the credential): `GET /book`,
 `GET /book/<token>`, `POST /book/<token>` (submit a time preference) and
@@ -324,6 +341,18 @@ aborted` lives on `a2a_negotiations`, every transition writes one audit row whos
 only ids, counters and reason codes, and `converged` produces **one `pending` proposal and writes not
 a single byte to the calendar**. Rescheduling is an explicit `counter` re-open (the old proposal
 becomes `superseded`); `expired/rejected/aborted` rows can never be revived.
+
+The same privacy discipline ships in a standalone Bot-side two-party scheduling engine
+(`schedule_negotiator.py`, open protocol `popopx.schedule.negotiate.v1`, fully interoperable
+with the phone app and the Mac Node): the state machine
+`propose_slots → counter_slots → consensus_reached → confirmed / declined` persists to
+`schedule_negotiations` and `schedule_events`, with single-use nonces against replay. Representing
+its owner it auto-answers bookings, comparing the configured free rules and re-countering with a
+recomputed intersection on conflict. Outbound payloads carry only masked UTC start/end timestamps
+and timezone labels (frame-body key whitelist, forbidden-key gate, plus zero-leak assertions on
+titles, bodies, e-mails and venues in the self-test); once consensus is reached it pushes an
+Approval Card, and **both parties must sign a receipt before `confirmed`** — a one-sided approval
+never touches the calendar.
 
 ### 5.5 Channel B: zero-install guest booking
 
@@ -508,7 +537,7 @@ cd studio
 | Group | Assertions | Coverage |
 | --- | --- | --- |
 | `config` | 62 | environment parsing, loopback constraint, permission warnings, illegal Mac Node/reasoner endpoints |
-| `database` | 110 | ledger CRUD, migrations v1..v7, soft delete, plugin config, proposal/negotiation/guest tables |
+| `database` | 110 | ledger CRUD, migrations v1..v9, soft delete, plugin config, proposal/negotiation/guest tables, workflow and schedule tables |
 | `agent_ledger` | 153 | proposal and negotiation state persistence, audit writes, availability cache, idempotency, plus the v7 11-state task rows and the row-by-row v6 mapping (11-state vocabulary, derived `outcome`, `timeout` error-code backfill) |
 | `ws_protocol` | 103 | line-protocol frames, command grammar, probe commands and error-frame wake-ups, errors and timeouts |
 | `supervisor` | 86 | port allocation, isolated dirs, wrapper and first-launch profile name, reconnect backoff |
@@ -533,9 +562,11 @@ cd studio
 | `a2a` | 220 | masked projection, the `FORBIDDEN_KEYS` gate, HMAC signing and replay, timezone intersection, state machine |
 | `guest_portal` | 598 | token issue/verify/expiry/revocation/visit budget, concurrent claims, masked availability, the .ics gate, page escaping and RTL |
 | `agent_engine` | 6108 | Needle 3 extraction and the deterministic fallback, the weight SHA-256 gate, preference rules, 22 kinds × 21 locales of copy, the four task-card payloads with dedupe/callbacks, reasoner degradation, secret hygiene |
-| `agent_console` | 394 | `/api/agent/*` and `/book/*` routes, auth, panel data shapes (execution profile and task sections included), 21-locale strings |
+| `agent_console` | 396 | `/api/agent/*` and `/book/*` routes, auth, panel data shapes (execution profile and task sections included), 21-locale strings |
 | `security` | 172 | tool-output stripping of zero-width/ANSI/bidi layers, neutralization of forged `::POPOPX_SYS::` / `::POPOPX_AGENT::` / `::CB::` frames, untrusted boundaries and truncation budgets, recursive structured cleaning; file/command/domain allowlists (traversal, symlinks, shell metacharacters, URL userinfo and wildcard semantics), out-of-scope requests turned into approval cards, Ed25519/HMAC verification with single-use consumption, expiry and pending caps, SHA-256-only audit; deliverable scan/staging/manifest re-hash, result-card file metadata and manifest hash, post-delivery cleanup under `zero_retention`, and refusal to send hash-mismatched files |
-| total | **11361** | 28/28 groups, 0 failures, exit code 0 |
+| `workflow` | 45 | graph validation (cycles, self-loops, dangling nodes, missing trigger/output, unreachable nodes), save and load echo, updates persisting graph and profile together, `ExecutionProfile` default-deny and allowlisted pass (both at save and at run), approval pause and resume, topology-ordered run trace, template export/import with identical digests |
+| `schedule_negotiate` | 82 | the `popopx.schedule.negotiate.v1` state machine (propose/counter/consensus/confirmed/declined), conflict recomputation and intersection, zero-leak masked payloads (title/body/e-mail/venue, re-signed tamper rejection), and the both-party dual-sign closure |
+| total | **11490** | 30/30 groups, 0 failures, exit code 0 |
 
 ## 10. Operations and security notes
 
