@@ -1,0 +1,50 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  self-test:
+    name: self-test (Python ${{ matrix.python-version }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.11", "3.12"]
+    env:
+      PYTHONUNBUFFERED: "1"
+      PIP_DISABLE_PIP_VERSION_CHECK: "1"
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v5
+
+      - name: Set up Python ${{ matrix.python-version }}
+        uses: actions/setup-python@v6
+        with:
+          python-version: ${{ matrix.python-version }}
+          cache: pip
+          cache-dependency-path: studio/requirements.txt
+
+      - name: Install dependencies
+        working-directory: studio
+        run: python3 -m pip install --requirement requirements.txt
+
+      - name: Run full self-test and enforce counts
+        working-directory: studio
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 -m app.main --self-test 2>&1 | tee self-test.log
+          grep -Fq '合计 11988 条断言，33/33 组，0 条失败' self-test.log
+          grep -Fq '自检分组 33/33 组，断言 11988 条，失败 0 条' self-test.log
