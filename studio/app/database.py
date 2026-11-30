@@ -22,7 +22,7 @@ from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 from .config import SECURE_FILE_MODE
 from .field_crypto import FieldCipher, FieldCryptoError
 
-SCHEMA_VERSION = 11
+SCHEMA_VERSION = 12
 
 _ID_RE = re.compile(r"^[a-z0-9_-]{3,64}$")
 TRIGGER_TYPES = ("exact", "prefix", "regex", "default")
@@ -114,6 +114,8 @@ ADMIN_AUDIT_ACTIONS = (
     "provider.bind",
     "provider.switch",
     "agent.version.rollback",
+    "token.scope.update",
+    "capability.scope_violation",
 )
 #: 模型 Provider 类型。``gateway`` 与 ``openai`` 同为 OpenAI 兼容协议，分开只为审计语义。
 PROVIDER_KINDS = ("openai", "ollama", "gateway")
@@ -154,6 +156,7 @@ BOT_FIELDS = (
     "webhook_secret",
     "last_error",
     "default_locale",
+    "capability_scope",
     "created_at",
     "updated_at",
 )
@@ -799,6 +802,13 @@ _MIGRATIONS: Tuple[Tuple[int, str, Tuple[str, ...]], ...] = (
             "CREATE INDEX IF NOT EXISTS idx_tool_loop_events_run ON tool_loop_events (run_id, seq)",
         ),
     ),
+    (
+        12,
+        "委派令牌能力范围：bots.capability_scope 存 capp_t 声明，空串表示不设范围",
+        (
+            "ALTER TABLE bots ADD COLUMN capability_scope TEXT NOT NULL DEFAULT ''",
+        ),
+    ),
 )
 
 
@@ -1248,6 +1258,30 @@ class Database:
             "name": str(bot.get("name") or ""),
             "token_masked": mask_token(token),
             "revoked": token.startswith(REVOKED_TOKEN_PREFIX) or not token,
+            "capability_scope": str(bot.get("capability_scope") or ""),
+            "updated_at": float(bot.get("updated_at") or 0),
+        }
+
+    def bot_capability_scope(self, bot_id: str) -> str:
+        """返回令牌绑定的 ``capp_t`` 声明；空串表示不设范围。"""
+        bot = self.get_bot(bot_id)
+        return str((bot or {}).get("capability_scope") or "")
+
+    def set_bot_capability_scope(self, bot_id: str, expression: Any) -> Dict[str, Any]:
+        """校验并写入 ``capp_t``；空声明表示清除范围。"""
+        from .capability_scope import CapabilityScopeEnforcer, ScopeError
+
+        if self.get_bot(bot_id) is None:
+            raise LedgerError(f"Bot {bot_id} 不存在")
+        try:
+            canonical = CapabilityScopeEnforcer.parse(expression).canonical()
+        except ScopeError as exc:
+            raise LedgerError(f"capp_t 不合法（{exc.code}）") from exc
+        bot = self.update_bot(bot_id, capability_scope=canonical)
+        return {
+            "bot_id": bot_id,
+            "capability_scope": canonical,
+            "scoped": bool(canonical),
             "updated_at": float(bot.get("updated_at") or 0),
         }
 

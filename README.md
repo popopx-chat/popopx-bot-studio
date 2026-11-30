@@ -9,13 +9,13 @@
 外部访客则用一条零安装、零注册、不留邮箱的一次性网页链接约时间。
 
 - 许可：代码 AGPL-3.0-only（见 `LICENSE`）；内置的 Needle 3 权重是第三方 Apache-2.0 资产，
-  许可原文与署名见 `studio/assets/models/`（第 11 节）。
+  许可原文与署名见 `studio/assets/models/`（第 12 节）。
 - 零二进制捆绑：本仓库不包含、不下载分发任何 `popopx-chat` 编译产物；运行期只通过
   `ws://127.0.0.1:<port>` 驱动外部 `popopx-cli` 进程，二进制由安装脚本按需拉取到
   `/usr/local/bin/popopx-cli`，或用 `--no-node-download` 完全跳过。
 - 模型零下载：`needle3.cact`（33.7 MiB，<50 MB）随仓库内置，加载前做 SHA-256 完整性校验，
   部署启动后即刻可用；没有 C 运行时或 SDK 时自动退回本仓自带的确定性抽取器（第 5 节）。
-- 自检门禁：`python3 -m app.main --self-test` → **33 组 / 11988 条真实断言 / 0 失败 / 约 21 秒 / 退出码 0**，
+- 自检门禁：`python3 -m app.main --self-test` → **35 组 / 12164 条真实断言 / 0 失败 / 约 23 秒 / 退出码 0**，
   只依赖 `studio/tests/fake_popopx_cli.py`（同样讲真协议、且把 profile 存在 `bot_chat.db` 里的有状态替身），不联网、不连 SMP。
 
 English document: [`README.en.md`](README.en.md)
@@ -31,7 +31,7 @@ English document: [`README.en.md`](README.en.md)
 │ POPOPX Bot Studio (Python 3.11 + FastAPI, 单进程)                  │
 │  main.py        路由、鉴权、生命周期                                            │
 │  config.py      .env / 环境变量 / 权限校验（0700·0600）                          │
-│  database.py    SQLite(WAL) 账本 + schema_migrations（当前 v11）                 │
+│  database.py    SQLite(WAL) 账本 + schema_migrations（当前 v12）                 │
 │  bot_supervisor.py  每 Bot 独立数据目录 + 回环端口 + 包装脚本 + 重连退避          │
 │  ws_protocol.py 与 popopx-cli 的行协议帧、/_address /_create /_send 等指令       │
 │  gateway.py     入站事件 → 规则/路由/插件 → 出站发送，更新缓冲（≤500 条）         │
@@ -50,6 +50,8 @@ English document: [`README.en.md`](README.en.md)
 │  agent_versioning.py 不可变版本快照、摘要与一键回滚审计                         │
 │  session_replay.py 按 correlation_id 的零明文回放与 JSON 导出                   │
 │  field_crypto.py AES-256-GCM 字段加密、掩码与旧明文就地迁移                     │
+│  capability_scope.py capp_t 范围词表、规范化匹配与 fail-closed 校验             │
+│  version.py     VERSION 读取、语义版本校验与内置回退                            │
 │ ── 替身机器人 ──────────────────────────────────────────────────────────────  │
 │  agent_runtime.py   编排：意图→偏好过滤→提案→卡片→确认→回执，全程写审计         │
 │  needle3_runtime.py 端侧小引擎（只抽取 5 个工具调用）+ 确定性回退抽取器          │
@@ -97,6 +99,9 @@ install_ubuntu22.sh        Ubuntu 22.04 安装器（native=系统用户+/opt+sys
 install_macos.sh           macOS 安装器（LaunchDaemon im.popopx.botstudio）
 start_macos.sh             macOS 日常启动器（自动 venv + 随机令牌 + --check/--self-test）
 docker-compose.yml         容器编排（只发布 127.0.0.1，cap_drop + no-new-privileges）
+VERSION                    唯一版本号来源（/api/health、--version、发行包共用）
+scripts/build-release.sh   离线发行包构建（只收 git 跟踪文件 + 清单 + SHA256SUMS）
+.github/workflows/         CI 全量自检门禁与 v* 标签发行流水线
 .env.example               26 个键的配置模板（含替身机器人、Mac Node、访客门户、大模型话术端点）
 official_tools/
   export_bot_bundle.py     离线冷备：export / list / verify / restore / invite（明文与 AES-256-GCM 包）
@@ -449,7 +454,56 @@ SHA-256 是自指的，只有边车的 `payload_sha256` 能锚定它，因此**�
 退出码：`0` 成功 / `1` 运行期错误 / `2` 用法错误 / `3` Bot 不存在 / `4` Bot 已删除 /
 `5` 目标目录不可写 / `6` 包损坏或校验失败 / `7` 口令问题 / `8` 账本写入失败。
 
-## 9. 自检
+## 9. 能力范围（capp_t）与离线发行包
+
+### 9.1 capp_t：把委派令牌收窄成显式范围
+
+`capp_t` 是逗号分隔的 `domain:action:target_pattern` 授权清单（≤ 2048 字符、≤ 32 条）：
+
+```
+file:read:/workspace/*            # 只读工作区
+net:https:api.telegram.org        # 只准 https 到该主机（支持 *.telegram.org）
+im:send:telegram                  # 只通过 Telegram 外发
+command:exec:git *                # 只准 git 子命令
+calendar:write:*                  # 粗粒度动作通配
+*:*:*                             # 显式全权（等于不设范围）
+```
+
+- 域与动作：`file:read|write`、`net:http|https`、`im:read|send`、`command:exec`、
+  `plugin:event|hook`、`calendar:read|write`、`workflow:run`、`config:write`、
+  `memory:write`、`agent:dispatch`。目标按规范化后的 realpath / 小写 host / IM 平台前缀
+  匹配，`net` 的动作必须与 URL scheme 一致。
+- **范围是天花板，不是增量拒绝**：先按画像与三级白名单判定，放行后再与范围取交集。
+  画像白名单、`resource_gate` 一次性签名、插件优先级都不能复活范围外调用；被阻断的
+  调用返回 `scope_violation`，工具循环直接终止，不会生成审批卡。
+- 非法声明 fail closed：未知域/动作、相对路径、`..`、shell 元字符、超长或超条数一律
+  拒绝；运行时遇到坏声明记 `invalid:<code>` 并按拒绝处理，不当作“没设范围”。
+- 令牌级范围存 `bots.capability_scope`，管理员用
+  `GET|PUT /api/admin/bots/{bot_id}/scope` 读写（写操作审计 `token.scope.update`）；
+  工具循环的 `run(..., capp_t=...)` 可再附一层会话级范围，两者取交集。
+- 越界审计动作 `capability.scope_violation` 只写能力名、`domain:action` 与 Bot id，
+  不落路径、命令或聊天正文。没有携带 `capp_t` 的部署行为完全不变。
+
+### 9.2 版本号与自动发行包
+
+- 根 `VERSION`（语义版本，初始 `1.0.0`）是唯一来源：`/api/health`、`/healthz`、
+  `/api/admin/status` 与 `python3 -m app.main --version` 都读它。
+- `scripts/build-release.sh [--out DIR]` 只从 `git ls-files` 收集跟踪文件，排除 `.git/`、
+  Python 缓存、`.venv`、`node_modules`、`.env`、密钥、SQLite 运行态与全部未跟踪文件；
+  产物为 `popopx-bot-studio-<VERSION>.tar.gz`、`BUILD-MANIFEST.json`
+  （`popopx.release.manifest.v1`：版本 / commit / describe / dirty / 文件数 / 字节数）与
+  `SHA256SUMS.txt`。脚本自检必需文件、禁止条目与归档内 `VERSION` 一致性。
+- `.github/workflows/release.yml`：推送 `v*` 标签触发；先跑全量自检（计数门禁），
+  再校验标签等于 `v$(cat VERSION)` 与 `GITHUB_SHA`，构建后 `sha256sum -c`，最后用
+  `gh release create/upload` 发布三个产物。
+- 发版流程：改 `VERSION` → 提交 → `git tag v1.2.3` → `git push origin main --tags`。
+
+```bash
+scripts/build-release.sh --out /tmp/release
+ls -l /tmp/release   # tar.gz + BUILD-MANIFEST.json + SHA256SUMS.txt
+```
+
+## 10. 自检
 
 ```bash
 cd studio
@@ -461,7 +515,7 @@ cd studio
 | 分组 | 断言 | 覆盖 |
 | --- | --- | --- |
 | `config` | 62 | 环境解析、回环约束、权限告警、Mac Node/话术端点非法值拒绝 |
-| `database` | 110 | 账本 CRUD、v1..v11 迁移、软删除、插件配置、提案/协商/访客表、工作流与日程协商表 |
+| `database` | 110 | 账本 CRUD、v1..v12 迁移、软删除、插件配置、提案/协商/访客表、工作流与日程协商表 |
 | `agent_ledger` | 153 | 提案与协商状态机持久化、审计写入、忙闲缓存、幂等，以及 v7 的 11 态任务行与 v6 旧行逐条映射（含 11 态词表、派生 `outcome`、`timeout` 错误码补齐） |
 | `ws_protocol` | 103 | 行协议帧、指令语法、探活命令与错误帧唤醒、异常与超时 |
 | `supervisor` | 86 | 端口分配、隔离目录、包装脚本与首启名片、重连退避 |
@@ -481,7 +535,7 @@ cd studio
 | `bundle` | 281 | 冷备导出/校验/篡改/跨账本迁移/幂等、CLI `invite` 与 `--raw-links` |
 | `eco_cards` | 89 | `::POPOPX_ECO::` 卡片与 `::CB::` 回执编解码、越界字段拒绝 |
 | `ics` | 65 | RFC 5545 转义、UTC 时刻、UID/DUMPSTAMP、时长与跨天 |
-| `install` | 278 | 脚本语法与旗标、干跑、服务用户主组与 `--group` 一致性（含真跑 `create_service_user` 的无桩探针）、回环与零二进制捆绑、内置权重清单校验、无桩残留 |
+| `install` | 280 | 脚本语法与旗标、干跑、服务用户主组与 `--group` 一致性（含真跑 `create_service_user` 的无桩探针）、回环与零二进制捆绑、内置权重清单校验、无桩残留 |
 | `mac_node` | 201 | 严格回环与 SSRF 阻断、`X-PPX-Token`、状态/忙闲/approve、超时与降级 |
 | `a2a` | 220 | 掩码投影、`FORBIDDEN_KEYS` 闸、HMAC 签名与重放、时区求交、状态机 |
 | `guest_portal` | 598 | 令牌签发/验签/过期/撤销/次数预算、并发领取、脱敏空档、.ics 门槛、页面转义与 RTL |
@@ -493,9 +547,11 @@ cd studio
 | `im_bridge` | 197 | Telegram secret token、WhatsApp `X-Hub-Signature-256`、企业微信 SHA1/AES-CBC 四条入站验签路径与 URL 验证；伪造帧/零宽/边界逃逸消毒；出站未批零发送、`::CB::` 无签名点击不放行、HMAC/Ed25519 单次放行、篡改正文与重放回执拒收；管理员视图/审批卡/审计零明文凭据与 0600 落盘 |
 | `governance` | 91 | 统一能力闸门的逐工具分层（未知/写/敏感默认拒绝、拒绝清单优先、资源目标三级白名单、一次性 `resource_gate` 放行、回环网络例外）；插件总线在执行前拦截并计数、拒绝只写空正文日志、普通插件不受连带影响；定时公告与运行时卡片/回执直发同样先验权再外发；Needle 识别意图与 Dispatcher 验权分离（拒绝仍留抽取审计且零外发）；令牌轮换/吊销后旧令牌下一请求即 401；管理员审计覆盖 Bot 创建/更新/删除、插件配置、三级白名单、工作流保存与令牌操作，只落字段名，导出无明文密钥、画像值或聊天正文 |
 | `agent_tooling` | 210 | 受控多步循环：只读白名单自动执行、工具输出剥离伪帧/零宽并加不可信边界、写/外发挂起、HMAC 与 Ed25519 一次性放行、公钥 TOFU、拒签/超时/显式红线安全终止、步数上限；多 Provider 注册表：AES-GCM 落库、`****` 末 4 位、5xx 切换与不含密钥的审计、回环/域名探测策略；版本快照递增与回滚审计；correlation 回放聚合与零明文导出；字段加密旧明文就地迁移与坏密文 fail-closed |
-| 合计 | **11988** | 33/33 组 0 失败，退出码 0 |
+| `capability_scope` | 102 | capp_t 词法与规范化、非法声明 fail closed（未知域/动作、相对路径、`..`、shell 元字符、超长/超条数）、Dispatcher 交集语义（画像白名单与 `resource_gate` 都不能复活范围外调用）、工具循环硬阻断且不推审批卡、会话级范围与库内范围取交集、审批期间收窄范围后恢复被拒、非法 `capp_t` 拒绝启动、越界审计只落能力名与 `domain:action` |
+| `release_packaging` | 72 | `VERSION` 语义校验与回退、`/api/health` `/healthz` `/api/admin/status` 版本一致与 schema 12、scope 管理路由（401/404/400、规范化、清空、审计字段名）、发行脚本语法与可执行位、只收 git 跟踪文件（未跟踪哨兵/`prompt.md`/缓存/密钥/库文件不进包）、清单计数等于归档文件数、`SHA256SUMS` 用 hashlib 二次复核、归档内版本一致 |
+| 合计 | **12164** | 35/35 组 0 失败，退出码 0 |
 
-## 10. 运维与安全注意
+## 11. 运维与安全注意
 
 - 控制台口令是唯一门槛，请始终只绑回环或用反代加 TLS；`--lan` 是可显式审计的决定。
 - `.env` 必须 `0600`，`STUDIO_DATA_DIR` 必须 `0700`；`--check` 与启动时都会告警。
@@ -522,7 +578,7 @@ cd studio
 - 想让替身彻底离线：`REASONER_ENABLED=0` 即可（话术全走 21 语种模板，链路不联网）；
   `MAC_NODE_ENABLED=0` 时确认落库与忙闲读取都退到本地掩码缓存，卡片流程仍然完整。
 
-## 11. 许可
+## 12. 许可
 
 AGPL-3.0-only，详见 `LICENSE`。本仓库不分发任何 `popopx-chat` 二进制。
 

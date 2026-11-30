@@ -1,0 +1,94 @@
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  self-test:
+    name: self-test gate
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      PYTHONUNBUFFERED: "1"
+      PIP_DISABLE_PIP_VERSION_CHECK: "1"
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v5
+
+      - name: Set up Python
+        uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: studio/requirements.txt
+
+      - name: Install dependencies
+        working-directory: studio
+        run: python3 -m pip install --requirement requirements.txt
+
+      - name: Run full self-test and enforce counts
+        working-directory: studio
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 -m app.main --self-test 2>&1 | tee self-test.log
+          grep -Fq '合计 12164 条断言，35/35 组，0 条失败' self-test.log
+          grep -Fq '自检分组 35/35 组，断言 12164 条，失败 0 条' self-test.log
+
+  publish:
+    name: build and publish release
+    needs: self-test
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v5
+
+      - name: Set up Python
+        uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+
+      - name: Verify tag matches VERSION
+        shell: bash
+        run: |
+          set -euo pipefail
+          version="$(tr -d '[:space:]' < VERSION)"
+          if [ "v${version}" != "${GITHUB_REF_NAME}" ]; then
+            echo "标签 ${GITHUB_REF_NAME} 与 VERSION（v${version}）不一致" >&2
+            exit 1
+          fi
+          if [ "${GITHUB_SHA}" != "$(git rev-parse HEAD)" ]; then
+            echo "检出的提交与 GITHUB_SHA 不一致" >&2
+            exit 1
+          fi
+
+      - name: Build offline release archive
+        shell: bash
+        run: |
+          set -euo pipefail
+          scripts/build-release.sh
+          ( cd dist && sha256sum --check SHA256SUMS.txt )
+
+      - name: Publish GitHub Release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          tag="${GITHUB_REF_NAME}"
+          files=(dist/popopx-bot-studio-*.tar.gz dist/SHA256SUMS.txt dist/BUILD-MANIFEST.json)
+          if gh release view "$tag" >/dev/null 2>&1; then
+            gh release upload "$tag" "${files[@]}" --clobber
+          else
+            gh release create "$tag" "${files[@]}" --verify-tag \
+              --title "$tag" --generate-notes
+          fi

@@ -12,7 +12,7 @@ slots only**, while external visitors book through a one-time web link that need
 account and no e-mail address.
 
 - Licence: code is AGPL-3.0-only (see `LICENSE`); the bundled Needle 3 weights are a third-party
-  Apache-2.0 asset — text and attribution live in `studio/assets/models/` (section 11).
+  Apache-2.0 asset — text and attribution live in `studio/assets/models/` (section 12).
 - Zero binary bundling: this repository never contains or ships a compiled `popopx-chat`
   binary. At runtime it only drives external `popopx-cli` processes over
   `ws://127.0.0.1:<port>`; the installer can fetch the binary on demand into
@@ -20,8 +20,8 @@ account and no e-mail address.
 - Zero model downloads: `needle3.cact` (33.7 MiB, under 50 MB) ships inside the repository, is
   SHA-256 verified before loading, and is usable the moment the service starts. Without a C
   runtime or SDK the runtime falls back to the deterministic extractor in this repo (section 5).
-- Self-test gate: `python3 -m app.main --self-test` → **33 groups / 11988 real assertions /
-  0 failures / ~21 s / exit code 0**. It only needs `studio/tests/fake_popopx_cli.py`
+- Self-test gate: `python3 -m app.main --self-test` → **35 groups / 12164 real assertions /
+  0 failures / ~23 s / exit code 0**. It only needs `studio/tests/fake_popopx_cli.py`
   (a local stand-in that speaks the same wire protocol and keeps profiles in `bot_chat.db`,
   so it survives a restart like the real CLI) — no network, no SMP server.
 
@@ -38,7 +38,7 @@ browser console / developer clients
 │ POPOPX Bot Studio (Python 3.11 + FastAPI, single process)          │
 │  main.py           routing, auth, lifecycle                                      │
 │  config.py         .env / environment, permission checks (0700·0600)             │
-│  database.py       SQLite (WAL) ledger + schema_migrations (currently v11)        │
+│  database.py       SQLite (WAL) ledger + schema_migrations (currently v12)        │
 │  bot_supervisor.py per-Bot isolated data dir, loopback port, wrapper, backoff    │
 │  ws_protocol.py    line-protocol frames, /_address /_create /_send commands      │
 │  gateway.py        inbound event → rules/router/plugins → outbound send          │
@@ -62,6 +62,8 @@ browser console / developer clients
 │  agent_versioning.py immutable version snapshots, digests and audited rollback  │
 │  session_replay.py correlation_id replay with zero plaintext and JSON export    │
 │  field_crypto.py   AES-256-GCM field encryption, masking, legacy migration      │
+│  capability_scope.py capp_t scope grammar, canonical matching, fail-closed     │
+│  version.py        VERSION reader, semver validation and built-in fallback     │
 │  ── stand-in robot ──────────────────────────────────────────────────────────    │
 │  agent_runtime.py      orchestration: intent → preference filter → proposal →    │
 │                        card → approval → receipt, every step audited             │
@@ -113,6 +115,9 @@ install_ubuntu22.sh        Ubuntu 22.04 installer (native = service user + /opt 
 install_macos.sh           macOS installer (LaunchDaemon im.popopx.botstudio)
 start_macos.sh             everyday macOS launcher (venv, random token, --check/--self-test)
 docker-compose.yml         orchestration (loopback publish only, cap_drop + no-new-privileges)
+VERSION                    single version source (health, --version, release archive)
+scripts/build-release.sh   offline release build (tracked files + manifest + SHA256SUMS)
+.github/workflows/         CI self-test gate and v* tag release pipeline
 .env.example               configuration template, 26 keys (stand-in, Mac Node, guest portal, reasoner)
 official_tools/
   export_bot_bundle.py     offline cold backup: export / list / verify / restore / invite (plain and AES-256-GCM)
@@ -532,7 +537,61 @@ Exit codes: `0` ok / `1` runtime error / `2` usage error / `3` Bot not found /
 `4` Bot deleted / `5` destination not writable / `6` corrupt or failed verification /
 `7` passphrase problem / `8` ledger write failure.
 
-## 9. Self-test
+## 9. Capability scopes (capp_t) and offline releases
+
+### 9.1 capp_t — narrowing a delegated token to an explicit scope
+
+`capp_t` is a comma-separated allowlist of `domain:action:target_pattern` grants
+(≤ 2048 chars, ≤ 32 grants):
+
+```
+file:read:/workspace/*            # read-only workspace
+net:https:api.telegram.org        # https to that host only (*.telegram.org works)
+im:send:telegram                  # external sends via Telegram only
+command:exec:git *                # git subcommands only
+calendar:write:*                  # coarse action wildcard
+*:*:*                             # explicit full authority (same as no scope)
+```
+
+- Domains and actions: `file:read|write`, `net:http|https`, `im:read|send`,
+  `command:exec`, `plugin:event|hook`, `calendar:read|write`, `workflow:run`,
+  `config:write`, `memory:write`, `agent:dispatch`. Targets are matched after
+  canonicalisation (realpath, lowercase host, IM platform prefix); a `net` grant's action
+  must equal the URL scheme.
+- **The scope is a ceiling, not an incremental deny list**: the profile and the three-level
+  resource allowlists decide first, then the scope intersects. Profile allowlists, a one-time
+  `resource_gate` signature and plugin priority can never revive an out-of-scope call; blocked
+  calls return `scope_violation`, and the tool loop terminates without creating an approval card.
+- Invalid declarations fail closed (unknown domain/action, relative paths, `..`, shell
+  metacharacters, length and grant caps). At runtime a broken declaration becomes
+  `invalid:<code>` and is treated as a denial, never as “no scope”.
+- The token scope lives in `bots.capability_scope` and is managed through
+  `GET|PUT /api/admin/bots/{bot_id}/scope` (writes audited as `token.scope.update`).
+  `run(..., capp_t=...)` adds a session scope; both are intersected.
+- Violation audits (`capability.scope_violation`) carry only the capability, `domain:action`
+  and Bot id — never paths, commands or chat bodies. Deployments without `capp_t` are unchanged.
+
+### 9.2 Version and automated release archive
+
+- The root `VERSION` (semver, starting at `1.0.0`) is the single source: `/api/health`,
+  `/healthz`, `/api/admin/status` and `python3 -m app.main --version` all read it.
+- `scripts/build-release.sh [--out DIR]` collects tracked files through `git ls-files` only,
+  excluding `.git/`, Python caches, `.venv`, `node_modules`, `.env`, keys, live SQLite files
+  and every untracked file. It emits `popopx-bot-studio-<VERSION>.tar.gz`,
+  `BUILD-MANIFEST.json` (`popopx.release.manifest.v1`: version / commit / describe / dirty /
+  file count / bytes) and `SHA256SUMS.txt`, then self-checks required files, forbidden
+  entries and the archived `VERSION`.
+- `.github/workflows/release.yml` runs on `v*` tags: full self-test with count gates, then
+  tag == `v$(cat VERSION)` and `GITHUB_SHA` checks, the build plus `sha256sum -c`, and finally
+  `gh release create/upload` for the three artifacts.
+- Release flow: bump `VERSION` → commit → `git tag v1.2.3` → `git push origin main --tags`.
+
+```bash
+scripts/build-release.sh --out /tmp/release
+ls -l /tmp/release   # tar.gz + BUILD-MANIFEST.json + SHA256SUMS.txt
+```
+
+## 10. Self-test
 
 ```bash
 cd studio
@@ -544,7 +603,7 @@ cd studio
 | Group | Assertions | Coverage |
 | --- | --- | --- |
 | `config` | 62 | environment parsing, loopback constraint, permission warnings, illegal Mac Node/reasoner endpoints |
-| `database` | 110 | ledger CRUD, migrations v1..v11, soft delete, plugin config, proposal/negotiation/guest tables, workflow and schedule tables |
+| `database` | 110 | ledger CRUD, migrations v1..v12, soft delete, plugin config, proposal/negotiation/guest tables, workflow and schedule tables |
 | `agent_ledger` | 153 | proposal and negotiation state persistence, audit writes, availability cache, idempotency, plus the v7 11-state task rows and the row-by-row v6 mapping (11-state vocabulary, derived `outcome`, `timeout` error-code backfill) |
 | `ws_protocol` | 103 | line-protocol frames, command grammar, probe commands and error-frame wake-ups, errors and timeouts |
 | `supervisor` | 86 | port allocation, isolated dirs, wrapper and first-launch profile name, reconnect backoff |
@@ -564,7 +623,7 @@ cd studio
 | `bundle` | 281 | export/verify/tamper/cross-ledger migration/idempotency, CLI `invite` and `--raw-links` |
 | `eco_cards` | 89 | `::POPOPX_ECO::` card and `::CB::` receipt codec, rejection of out-of-contract fields |
 | `ics` | 65 | RFC 5545 escaping, UTC instants, UID/DUMPSTAMP, durations and day-spanning events |
-| `install` | 278 | script syntax and flags, dry runs, service-user primary group vs `--group` (including a stubbed real run of `create_service_user`), loopback and zero-bundling, bundled-weight manifest check, no stubs |
+| `install` | 280 | script syntax and flags, dry runs, service-user primary group vs `--group` (including a stubbed real run of `create_service_user`), loopback and zero-bundling, bundled-weight manifest check, no stubs |
 | `mac_node` | 201 | strict loopback and SSRF blocking, `X-PPX-Token`, status/availability/approve, timeouts and degradation |
 | `a2a` | 220 | masked projection, the `FORBIDDEN_KEYS` gate, HMAC signing and replay, timezone intersection, state machine |
 | `guest_portal` | 598 | token issue/verify/expiry/revocation/visit budget, concurrent claims, masked availability, the .ics gate, page escaping and RTL |
@@ -576,9 +635,11 @@ cd studio
 | `im_bridge` | 197 | inbound verification for Telegram's secret token, WhatsApp `X-Hub-Signature-256`, and WeCom SHA1/AES-CBC plus URL verification; forged-frame/zero-width/boundary-escape sanitization; zero sends without approval, unsigned `::CB::` taps refused, single-use HMAC/Ed25519 release, tampered bodies and replayed receipts rejected; no plaintext credentials in admin views, approval cards or audit logs, and 0600 on-disk config |
 | `governance` | 91 | the unified capability gate's per-tool tiers (unknown/write/sensitive denied by default, deny list wins, three-level resource allowlists, single-use `resource_gate` release, loopback network exception); the plugin bus blocks before execution with empty-body denial logs and counters while unrelated plugins keep working; scheduled announcements and runtime cards/receipts are authorized before their direct send as well; Needle intent recognition stays separate from Dispatcher authorization (denials keep the extraction audit and send nothing); rotated/revoked tokens are rejected on the very next request; admin audit covers Bot create/update/delete, plugin config, resource allowlists, workflow saves and token operations, storing field names only and exporting no plaintext secrets, profile values or chat bodies |
 | `agent_tooling` | 210 | controlled multi-step loop: allowlisted reads run automatically, forged frames/zero-width are stripped and the output is wrapped in an untrusted boundary, writes/external sends park for single-use HMAC or Ed25519 receipts with signer TOFU, denial/timeout/explicit red-line termination and a step cap; multi-provider registry: AES-GCM at rest, `****` + last 4, 5xx failover with secret-free audit, loopback/domain probe policy; incrementing version snapshots with audited rollback; correlation replay with zero plaintext and JSON export; field-encryption legacy migration and fail-closed bad ciphertext |
-| total | **11988** | 33/33 groups, 0 failures, exit code 0 |
+| `capability_scope` | 102 | capp_t grammar and canonicalisation, fail-closed validation (unknown domain/action, relative paths, `..`, shell metacharacters, length and grant caps), Dispatcher intersection semantics (profile allowlists and `resource_gate` can never revive an out-of-scope call), hard block in the tool loop with no approval card, session scope intersected with the stored scope, resume rejected after the scope was tightened while parked, invalid `capp_t` refused before a run starts, and violation audits carrying only capability and `domain:action` |
+| `release_packaging` | 72 | `VERSION` semver validation and fallback, matching versions from `/api/health` `/healthz` `/api/admin/status` with schema 12, the scope admin routes (401/404/400, canonicalisation, clearing, audit field names), release-script syntax and exec bit, tracked-files-only archive (untracked sentinel, `prompt.md`, caches, keys and database files excluded), manifest file count equal to the archived file count, `SHA256SUMS` re-checked with hashlib, archived VERSION matching the root |
+| total | **12164** | 35/35 groups, 0 failures, exit code 0 |
 
-## 10. Operations and security notes
+## 11. Operations and security notes
 
 - The admin token is the only gate: keep the bind on loopback, or put a TLS reverse proxy
   in front. `--lan` is an explicitly auditable decision.
@@ -614,7 +675,7 @@ cd studio
   templates and the chain touches no network. With `MAC_NODE_ENABLED=0` the persistence and
   availability reads fall back to the masked local cache, and the card flow still works.
 
-## 11. Licence
+## 12. Licence
 
 AGPL-3.0-only, see `LICENSE`. No `popopx-chat` binary is distributed from this repository.
 

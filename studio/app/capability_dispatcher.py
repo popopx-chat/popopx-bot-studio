@@ -19,6 +19,11 @@
 :meth:`app.orchestrator.Orchestrator.dispatch` 在派发前查，本模块只复核"这次跨 Bot
 调用已经拿到授权"，不替它发明授权。
 
+``capp_t`` 是更外层的**天花板**：令牌（Bot 行的 ``capability_scope``）或一次工具循环
+会话可以携带 :mod:`app.capability_scope` 声明的范围。范围与画像取交集——画像白名单、
+``resource_gate`` 一次性签名都只能解除画像拒绝，不能把超出范围的操作复活；违反时
+统一返回 ``scope_violation`` 并写一条不含目标值的审计。
+
 拒绝只写能力名、原因码和插件 ID，不写聊天正文、路径或令牌；审计表与消息日志都靠
 这个约定保证不泄漏。
 """
@@ -31,6 +36,8 @@ import time
 from dataclasses import dataclass, field
 from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
 
+from . import admin_audit
+from .capability_scope import SCOPE_DENY, CapabilityScopeEnforcer, ScopeError
 from .database import Database
 from .orchestrator import normalize_profile
 from .resource_policy import PolicyError, canonical_domain, check_resource
@@ -189,6 +196,7 @@ class CapabilityDispatcher:
         self.allowed = 0
         self.denied = 0
         self.recent: List[Dict[str, Any]] = []
+        self._scope_cache: Dict[str, Any] = {}
 
     # ------------------------------------------------------------- 画像
     def profile_for(self, bot_id: str) -> Dict[str, Any]:
@@ -222,45 +230,80 @@ class CapabilityDispatcher:
         proof: Sequence[str] = (),
         profile: Optional[Mapping[str, Any]] = None,
         subject: str = "",
+        capp_t: Any = None,
     ) -> CapabilityDecision:
-        """对一次工具调用验权。``profile`` 传入时直接使用，否则按 Bot 解析。"""
+        """对一次工具调用验权。``profile`` 传入时直接使用，否则按 Bot 解析。
+
+        ``capp_t`` 为 ``None`` 时只采用 Bot 行上绑定的范围；显式传入（字符串、
+        字符串列表或 :class:`CapabilityScopeEnforcer`）时与会话范围取交集。
+        """
         cap = normalize_capability(capability)
         proofs = tuple(str(item) for item in (proof or ()) if item)
         prof = normalize_profile(profile) if isinstance(profile, Mapping) else self.profile_for(bot_id)
+        decision = self._decide(
+            cap, bot_id=bot_id, target=target, base_dir=base_dir,
+            implicit_paths=implicit_paths, proofs=proofs, prof=prof,
+        )
+        if decision.allowed:
+            scopes, invalid = self._scopes_for(bot_id, capp_t)
+            if invalid:
+                self._scope_deny(decision, f"invalid:{invalid}")
+            else:
+                for enforcer in scopes:
+                    outcome = enforcer.check(cap, target=decision.target, base_dir=base_dir)
+                    if not outcome.allowed:
+                        self._scope_deny(
+                            decision,
+                            f"{outcome.domain}:{outcome.action}" if outcome.domain else "unmapped",
+                        )
+                        break
+        return self._remember(decision, subject)
+
+    def _decide(
+        self,
+        cap: str,
+        *,
+        bot_id: str,
+        target: str,
+        base_dir: str,
+        implicit_paths: Sequence[str],
+        proofs: Sequence[str],
+        prof: Mapping[str, Any],
+    ) -> CapabilityDecision:
         decision = CapabilityDecision(
             allowed=False,
             capability=cap,
             tier=tier_of(cap),
             bot_id=bot_id,
             target=target if isinstance(target, str) else "",
-            profile=prof,
+            profile=dict(prof),
         )
         if not cap or not decision.tier:
             decision.reason = DENY_UNKNOWN
-            return self._remember(decision, subject)
+            return decision
 
         permissions = prof.get("permissions") or {}
         if capability_matches(cap, permissions.get("denied_capabilities") or ()):
             decision.reason = DENY_DENIED_LIST
-            return self._remember(decision, subject)
+            return decision
 
         spec = RESOURCE_SPECS.get(cap)
         if spec is not None:
             return self._authorize_resource(decision, spec, permissions, target, base_dir,
-                                            implicit_paths, proofs, subject)
+                                            implicit_paths, proofs)
 
         if capability_matches(cap, permissions.get("allowed_capabilities") or ()):
             decision.allowed = True
             decision.reason = "profile_capability"
-            return self._remember(decision, subject)
+            return decision
         if cap == "agent.dispatch" and GRANT_PROOF in proofs:
             decision.allowed = True
             decision.reason = "agent_grant"
-            return self._remember(decision, subject)
+            return decision
         if decision.tier in DEFAULT_ALLOW_TIERS:
             decision.allowed = True
             decision.reason = "plugin_enabled" if PLUGIN_PROOF in proofs else "default_tier"
-            return self._remember(decision, subject)
+            return decision
         # 非资源类写能力（日历提案、工作流、外发……）没有路径/域名可查，
         # 唯一能解除默认拒绝的就是主人对**这一次**调用的签名放行；
         # 未知能力与画像显式拒绝在上面已经先行返回，签名不能把它们复活。
@@ -268,10 +311,10 @@ class CapabilityDispatcher:
             decision.allowed = True
             decision.reason = "owner_approval"
             decision.proof = RESOURCE_PROOF
-            return self._remember(decision, subject)
+            return decision
 
         decision.reason = DENY_NOT_GRANTED
-        return self._remember(decision, subject)
+        return decision
 
     def _authorize_resource(
         self,
@@ -282,14 +325,13 @@ class CapabilityDispatcher:
         base_dir: str,
         implicit_paths: Sequence[str],
         proofs: Sequence[str],
-        subject: str,
     ) -> CapabilityDecision:
         kind, operation = spec
         if isinstance(target, str) and target.strip():
             if kind == "domain" and is_loopback_target(target):
                 decision.allowed = True
                 decision.reason = "loopback"
-                return self._remember(decision, subject)
+                return decision
             outcome = check_resource(
                 decision.profile,
                 kind,
@@ -302,30 +344,98 @@ class CapabilityDispatcher:
                 decision.allowed = True
                 decision.reason = "allowlisted"
                 decision.detail = outcome.reason
-                return self._remember(decision, subject)
+                return decision
             if RESOURCE_PROOF in proofs:
                 decision.allowed = True
                 decision.reason = "owner_approval"
                 decision.proof = RESOURCE_PROOF
                 decision.detail = outcome.reason
-                return self._remember(decision, subject)
+                return decision
             decision.reason = DENY_RESOURCE
             decision.detail = outcome.reason
-            return self._remember(decision, subject)
+            return decision
 
         # 声明层（插件声明自己会用某类工具）没有具体目标：只认画像里显式列出的能力名，
         # 真正的路径/命令/域名仍要在调用点带 target 再过一次。
         if capability_matches(decision.capability, permissions.get("allowed_capabilities") or ()):
             decision.allowed = True
             decision.reason = "profile_capability"
-            return self._remember(decision, subject)
+            return decision
         if RESOURCE_PROOF in proofs:
             decision.allowed = True
             decision.reason = "owner_approval"
             decision.proof = RESOURCE_PROOF
-            return self._remember(decision, subject)
+            return decision
         decision.reason = DENY_TARGET_REQUIRED
-        return self._remember(decision, subject)
+        return decision
+
+    # ------------------------------------------------------------- 范围
+    def _scopes_for(self, bot_id: str, capp_t: Any) -> Tuple[List[CapabilityScopeEnforcer], str]:
+        """返回本次调用必须同时满足的范围集合，以及首个非法声明的原因码。
+
+        非法声明一律 fail closed（``invalid:<code>``），而不是当作没设范围——
+        写坏一个字符就静默放宽权限是最危险的退化方式。
+        """
+        raws: List[Any] = []
+        if self.db is not None and bot_id:
+            try:
+                stored = self.db.bot_capability_scope(bot_id)
+            except Exception:  # noqa: BLE001 - 账本掉线按无范围继续画像判定
+                stored = ""
+            if stored:
+                raws.append(stored)
+        if capp_t is not None:
+            raws.append(capp_t)
+        enforcers: List[CapabilityScopeEnforcer] = []
+        invalid = ""
+        for raw in raws:
+            if isinstance(raw, CapabilityScopeEnforcer):
+                if raw:
+                    enforcers.append(raw)
+                continue
+            try:
+                text = raw if isinstance(raw, str) else (
+                    ",".join(str(item) for item in raw) if isinstance(raw, (list, tuple)) else str(raw)
+                )
+            except Exception:  # noqa: BLE001
+                invalid = invalid or "bad_type"
+                continue
+            text = text.strip()
+            if not text:
+                continue
+            cached = self._scope_cache.get(text)
+            if cached is None:
+                try:
+                    cached = CapabilityScopeEnforcer.parse(text)
+                except ScopeError as exc:
+                    cached = f"!{exc.code}"
+                if len(self._scope_cache) >= 64:
+                    self._scope_cache.clear()
+                self._scope_cache[text] = cached
+            if isinstance(cached, str):
+                invalid = invalid or cached[1:]
+                continue
+            enforcers.append(cached)
+        return enforcers, invalid
+
+    def _scope_deny(self, decision: CapabilityDecision, detail: str) -> None:
+        decision.allowed = False
+        decision.reason = SCOPE_DENY
+        decision.proof = ""
+        decision.detail = detail[:64]
+        if self.db is None:
+            return
+        try:
+            admin_audit.record(
+                self.db,
+                "capability.scope_violation",
+                bot_id=decision.bot_id,
+                target=decision.capability,
+                fields=("capability",),
+                detail=detail[:120],
+            )
+        except Exception:  # noqa: BLE001 - 审计掉线不能放行调用
+            pass
 
     def denied_in_profile(self, capability: Any, *, bot_id: str,
                           profile: Optional[Mapping[str, Any]] = None) -> bool:

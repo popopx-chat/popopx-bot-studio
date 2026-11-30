@@ -32,6 +32,7 @@ from .agent_task_cards import (
     verify_agent_receipt,
 )
 from .capability_dispatcher import RESOURCE_PROOF, CapabilityDispatcher
+from .capability_scope import CapabilityScopeEnforcer, ScopeError
 from .config import Settings
 from .database import Database, new_tool_run_id
 from .output_guard import sanitize_tool_output
@@ -442,7 +443,8 @@ class ToolLoopEngine:
         except Exception:  # noqa: BLE001
             return str(self.settings.data_dir)
 
-    def _authorize(self, spec: ToolSpec, bot_id: str, args: Mapping[str, Any], *, approved: bool):
+    def _authorize(self, spec: ToolSpec, bot_id: str, args: Mapping[str, Any], *,
+                   approved: bool, capp_t: Any = None):
         if self.dispatcher is None:
             return None
         target = _clean(args.get(spec.target_arg), 2048) if spec.target_arg else ""
@@ -453,6 +455,7 @@ class ToolLoopEngine:
             target=target,
             base_dir=base_dir,
             proof=(RESOURCE_PROOF,) if approved else (),
+            capp_t=capp_t,
         )
 
     async def _exec_read_file(self, bot_id: str, args: Mapping[str, Any]) -> Dict[str, Any]:
@@ -795,7 +798,9 @@ class ToolLoopEngine:
                 ),
             )
             return "continue"
-        decision = self._authorize(spec, bot_id, args, approved=False)
+        decision = self._authorize(
+            spec, bot_id, args, approved=False, capp_t=state.get("capp_t") or None
+        )
         reason = decision.reason if decision is not None else "dispatcher_unavailable"
         allowed = bool(decision.allowed) if decision is not None else False
         self._event(
@@ -803,8 +808,11 @@ class ToolLoopEngine:
             payload={"allowed": allowed, "target": target[:500], "tier": getattr(decision, "tier", "")},
         )
 
-        if reason in ("unknown_capability", "explicitly_denied"):
-            notice = f"工具 {name} 被策略显式拒绝（{reason}），循环终止"
+        if reason in ("unknown_capability", "explicitly_denied", "scope_violation"):
+            if reason == "scope_violation":
+                notice = f"工具 {name} 超出 capp_t 能力范围（scope_violation），循环终止"
+            else:
+                notice = f"工具 {name} 被策略显式拒绝（{reason}），循环终止"
             self._append_tool_message(state, call, self._denied_message(call, notice))
             self._finish(run_id, "denied", notice=notice, error="capability_denied",
                          state=state)
@@ -960,10 +968,17 @@ class ToolLoopEngine:
         max_steps: int = DEFAULT_MAX_STEPS,
         system_prompt: str = "",
         run_id: Optional[str] = None,
+        capp_t: Any = None,
     ) -> Dict[str, Any]:
         objective = str(objective or "").strip()
         if not objective:
             raise ToolError("bad_objective", "工具循环需要任务目标")
+        scope_expr = ""
+        if capp_t is not None:
+            try:
+                scope_expr = CapabilityScopeEnforcer.parse(capp_t).canonical()
+            except ScopeError as exc:
+                raise ToolError("bad_capp_t", f"capp_t 不合法（{exc.code}）") from exc
         self.sweep_expired()
         steps = max(1, min(int(max_steps), MAX_STEPS_LIMIT))
         messages = [
@@ -976,7 +991,7 @@ class ToolLoopEngine:
             correlation_id=correlation_id,
             max_steps=steps,
             run_id=run_id or new_tool_run_id(),
-            state={"messages": messages, "queue": [], "pending": {}},
+            state={"messages": messages, "queue": [], "pending": {}, "capp_t": scope_expr},
         )
         return await self._advance(run)
 
@@ -1039,7 +1054,9 @@ class ToolLoopEngine:
             self._finish(approval.run_id, "failed", notice="审批的工具已不存在",
                          error="unknown_tool")
             return self._result(approval.run_id)
-        decision = self._authorize(spec, bot_id, args, approved=True)
+        decision = self._authorize(
+            spec, bot_id, args, approved=True, capp_t=state.get("capp_t") or None
+        )
         if decision is None or not decision.allowed:
             reason = getattr(decision, "reason", "dispatcher_unavailable")
             self._finish(

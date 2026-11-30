@@ -40,6 +40,7 @@ from .bot_supervisor import (
 from . import admin_audit
 from . import open_api
 from .capability_dispatcher import CapabilityDispatcher
+from .capability_scope import CapabilityScopeEnforcer, ScopeError
 from .config import DEFAULT_HOST, DEFAULT_PORT, Settings, is_loopback_host, load_settings
 from .database import ADMIN_AUDIT_ACTIONS, Database, LedgerError, connect
 from .security.opaque_invite_codec import OpaqueInviteError
@@ -75,10 +76,10 @@ from .field_crypto import FieldCryptoError, cipher_from_settings
 from .provider_registry import ProviderRegistry, add_provider_routes
 from .session_replay import add_replay_routes
 from .tool_loop import ToolLoopEngine
+from .version import APP_VERSION
 from .ws_protocol import CLICommandError, WebSocketProtocolError
 
 APP_NAME = "popopx-bot-studio"
-APP_VERSION = "1.0.0"
 API_PREFIX = "/api/admin"
 HOOK_PREFIX = "/api/v1/hooks"
 OPEN_API_PREFIX = "/api/v1"
@@ -550,17 +551,23 @@ def _register_routes(app: FastAPI) -> None:
     async def api_i18n_payload() -> Dict[str, Any]:
         return ok(catalog_payload())
 
-    @app.get("/healthz")
-    async def healthz(request: Request) -> Dict[str, Any]:
-        stack = stack_of(request)
-        return ok({
+    def _health_payload(stack: Any) -> Dict[str, Any]:
+        return {
             "app": APP_NAME,
             "version": APP_VERSION,
             "locale": stack.settings.default_locale,
             "bots": len(stack.supervisor.clients),
             "updates": len(stack.gateway.updates),
             "loopback_only": is_loopback_host(stack.settings.host),
-        })
+        }
+
+    @app.get("/healthz")
+    async def healthz(request: Request) -> Dict[str, Any]:
+        return ok(_health_payload(stack_of(request)))
+
+    @app.get("/api/health")
+    async def api_health(request: Request) -> Dict[str, Any]:
+        return ok(_health_payload(stack_of(request)))
 
     @app.get("/", include_in_schema=False)
     async def index() -> Response:
@@ -612,6 +619,20 @@ def _register_routes(app: FastAPI) -> None:
     @app.get(f"{API_PREFIX}/overview")
     async def admin_overview(request: Request, _=Depends(require_admin)) -> Dict[str, Any]:
         return ok(stack_of(request).overview())
+
+    @app.get(f"{API_PREFIX}/status")
+    async def admin_status(request: Request, _=Depends(require_admin)) -> Dict[str, Any]:
+        stack = stack_of(request)
+        dispatcher = getattr(stack, "dispatcher", None)
+        return ok({
+            "app": APP_NAME,
+            "version": APP_VERSION,
+            "python": sys.version.split()[0],
+            "schema_version": stack.db.schema_version(),
+            "loopback_only": is_loopback_host(stack.settings.host),
+            "bots": len(stack.supervisor.clients),
+            "capabilities": dispatcher.health() if dispatcher is not None else {},
+        })
 
     # ---------------------------------------------------------------- bots
     @app.get(f"{API_PREFIX}/bots")
@@ -811,6 +832,47 @@ def _register_routes(app: FastAPI) -> None:
             fields=("bot_token",), detail="revoked",
         )
         return ok({**revoked, "audit_id": audit_id})
+
+    # ---------------------------------------------------- capp_t scope
+    @app.get(f"{API_PREFIX}/bots/{{bot_id}}/scope")
+    async def bot_scope_status(bot_id: str, request: Request, _=Depends(require_admin)) -> Any:
+        stack = stack_of(request)
+        bot = stack.db.get_bot(bot_id)
+        if bot is None:
+            return fail(404, f"Bot {bot_id} 不存在")
+        raw = str(bot.get("capability_scope") or "")
+        grants: List[Dict[str, str]] = []
+        problem = ""
+        try:
+            grants = CapabilityScopeEnforcer.parse(raw).as_list()
+        except ScopeError as exc:
+            problem = exc.code
+        return ok({
+            "bot_id": bot_id,
+            "capp_t": raw,
+            "scoped": bool(raw),
+            "grants": grants,
+            "error": problem,
+        })
+
+    @app.put(f"{API_PREFIX}/bots/{{bot_id}}/scope")
+    async def bot_scope_update(bot_id: str, request: Request, _=Depends(require_admin)) -> Any:
+        stack = stack_of(request)
+        if stack.db.get_bot(bot_id) is None:
+            return fail(404, f"Bot {bot_id} 不存在")
+        payload = await body_of(request)
+        if "capp_t" not in payload and "capability_scope" not in payload:
+            return fail(400, "缺少 capp_t")
+        raw = payload.get("capp_t", payload.get("capability_scope"))
+        try:
+            result = stack.db.set_bot_capability_scope(bot_id, raw)
+        except LedgerError as exc:
+            return fail(400, str(exc))
+        audit_id = admin_audit.record(
+            stack.db, "token.scope.update", bot_id=bot_id, target=bot_id,
+            fields=("capability_scope",), detail="scoped" if result["scoped"] else "cleared",
+        )
+        return ok({**result, "audit_id": audit_id})
 
     # ----------------------------------------------------------- admin audit
     @app.get(f"{API_PREFIX}/audit-logs")

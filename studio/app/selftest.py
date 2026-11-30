@@ -1,12 +1,12 @@
 """``python3 -m app.main --self-test`` 的全量自检运行器。
 
-分组设计（33 组，按运行顺序；权威清单见文件末尾的 ``SELF_TEST_GROUPS``）：
+分组设计（35 组，按运行顺序；权威清单见文件末尾的 ``SELF_TEST_GROUPS``）：
 配置与权限、SQLite 账本、WebSocket 协议帧、进程监督、开通初始化、规则引擎、
 路由引擎、网关管线、插件总线、预设模板与破冰引导、开发者 Open API、Web 后台、
 i18n 完整性、Web 实时链路、隐私邀请链接、跨 Agent 编排、二维码诊断降级、冷备往返、
 生态卡片、.ics、安装脚本与交付物纪律、Mac 节点、A2A、访客门户、替身引擎与替身面板、
 安全边界、工作流画布、双人日程协商、外部 IM 官方桥接、治理闸门与审计、
-工具循环、多 Provider 注册表、版本快照与回放、字段加密。
+工具循环、多 Provider 注册表、版本快照与回放、字段加密、capp_t 能力范围、发行打包。
 
 自检只依赖 ``studio/tests/fake_popopx_cli.py``（一个同样讲真协议的本地替身），
 因此不需要真实的 ``popopx-cli``，也不会连接任何 SMP 服务器。
@@ -4156,8 +4156,8 @@ def group_install(test: SelfTest, h: Harness) -> None:
         t.contains(f"{module} 覆写了 on_message", source, "async def on_message")
         t.contains(f"{module} 声明了 plugin_id", source, "plugin_id")
     shell_files = [p for p in repo_text_files() if p.suffix == ".sh"]
-    t.eq("三个 shell 交付物齐备", sorted(p.name for p in shell_files),
-         ["install_macos.sh", "install_ubuntu22.sh", "start_macos.sh"])
+    t.eq("四个 shell 交付物齐备", sorted(p.name for p in shell_files),
+         ["build-release.sh", "install_macos.sh", "install_ubuntu22.sh", "start_macos.sh"])
     for path in shell_files:
         text = path.read_text(encoding="utf-8")
         t.check(f"{path.name} 没有待办残留", todo_pat.search(text) is None, "")
@@ -4433,7 +4433,7 @@ def group_agent_ledger(test: SelfTest, h: Harness) -> None:
     t = test
     db = h.database("agent_ledger")
 
-    t.eq("账本 schema 版本推进到 11", SCHEMA_VERSION, 11)
+    t.eq("账本 schema 版本推进到 12", SCHEMA_VERSION, 12)
     tables = {row["name"] for row in db.conn.execute(
         "SELECT name FROM sqlite_master WHERE type = 'table'")}
     t.eq("v5 的六张表全部建成", [x for x in AGENT_TABLES if x not in tables], [])
@@ -4443,9 +4443,9 @@ def group_agent_ledger(test: SelfTest, h: Harness) -> None:
         "OR name LIKE 'idx_negot%' OR name LIKE 'idx_cal%')")}
     t.check("v5 建了配套索引", len(indexes) >= 6, str(sorted(indexes)))
     t.eq("重跑迁移不再应用任何版本", db.migrate(target_version=SCHEMA_VERSION), [])
-    t.eq("迁移台账记到 11",
+    t.eq("迁移台账记到 12",
          [r["version"] for r in db.conn.execute(
-             "SELECT version FROM schema_migrations ORDER BY version")], [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11])
+             "SELECT version FROM schema_migrations ORDER BY version")], [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12])
     again = {row["name"] for row in db.conn.execute(
         "SELECT name FROM sqlite_master WHERE type = 'table'")}
     t.eq("重跑迁移不会把表建两遍", sorted(again & set(AGENT_TABLES)), sorted(AGENT_TABLES))
@@ -4481,7 +4481,7 @@ def group_agent_ledger(test: SelfTest, h: Harness) -> None:
             (task_id, "th_legacy000001", status, result_json, error_code),
         )
     applied = legacy.migrate()
-    t.eq("迁移只补 v7..v11 五个版本", applied, [7, 8, 9, 10, 11])
+    t.eq("迁移只补 v7..v12 六个版本", applied, [7, 8, 9, 10, 11, 12])
     t.eq("v8 存量 Bot 迁移后保持商业地址",
          legacy.conn.execute(
              "SELECT business_address FROM bots WHERE id = 'bot_legacy0001'"
@@ -7002,6 +7002,8 @@ SELF_TEST_GROUPS: Dict[str, Callable[[SelfTest, Harness], None]] = {
     "im_bridge": _external_group("selftest_bridge", "im_bridge"),
     "governance": _external_group("selftest_governance", "governance"),
     "agent_tooling": _external_group("selftest_tooling", "agent_tooling"),
+    "capability_scope": _external_group("selftest_release", "capability_scope"),
+    "release_packaging": _external_group("selftest_release", "release_packaging"),
 }
 
 

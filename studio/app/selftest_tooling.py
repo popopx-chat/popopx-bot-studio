@@ -844,7 +844,7 @@ def _routes(test: SelfTest, h: Harness) -> None:
     t = test
     stack = h.stack("tooling_routes")
     db = stack.db
-    t.eq("装配的账本 schema 为 11", db.schema_version(), 11)
+    t.eq("装配的账本 schema 为 12", db.schema_version(), 12)
     t.check("Stack 装配 Provider 注册表",
             getattr(stack, "providers", None) is not None, "")
     t.check("Stack 装配版本账本", getattr(stack, "versions", None) is not None, "")
