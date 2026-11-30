@@ -486,6 +486,8 @@ class AgentRuntime:
         self._peers: Dict[str, Dict[str, Peer]] = {}
         self._loop: Optional[asyncio.AbstractEventLoop] = None
         self._task_orchestrator: Any = None
+        #: 受控多步工具循环；未装配时回执走旧的资源/任务分支。
+        self._tool_loop: Any = None
         #: 统一能力闸门。独立构造（自检/宿主）时为 ``None``，保持旧行为。
         self.dispatcher: Any = None
         #: 推过审批卡的任务 → 卡片 id。任务落定后就地改写同一张卡片，而不是再冒一个新气泡。
@@ -742,6 +744,70 @@ class AgentRuntime:
             pushed = await self._push_resource_approval(bot_id, request)
             outcome["card_pushed"] = pushed
         return outcome
+
+    def attach_tool_loop(self, engine: Any) -> None:
+        """装配受控工具循环；回执路由与审批卡都复用现有 ``::POPOPX_AGENT_RCPT::`` 通道。"""
+        self._tool_loop = engine
+
+    async def push_tool_approval(self, bot_id: str, approval: Mapping[str, Any]) -> bool:
+        """向主人会话推 ``popopx.agent.task.v1`` 审批卡；按钮只是旧客户端兜底。"""
+        request_id = _clean(approval.get("request_id") or approval.get("id"), 64)
+        if not request_id:
+            return False
+        row = self.preferences.load(bot_id)
+        language = normalize_locale(self.locale_for(bot_id, row))
+        tool = _clean(approval.get("tool"), 64)
+        capability = _clean(approval.get("capability"), 96)
+        target = _clean(approval.get("target"), 500) or "-"
+        scope = f"tool={capability or tool} approval=single_use ttl={int(float(approval.get('ttl_seconds') or 1800))}s"
+        title = render_copy("task_approval_title", {"task": tool or capability}, locale=language)
+        body = (
+            f"{render_copy('task_approval_body', {'capability': capability or tool, 'scope': scope}, locale=language)}\n"
+            f"TOOL: {tool or '-'}\n"
+            f"TARGET: {target}\n"
+            f"DIGEST: {_clean(approval.get('digest'), 64) or '-'}\n"
+            f"REQUEST: {request_id}"
+        )
+        fields = [
+            {"k": "TOOL", "v": tool or "-"},
+            {"k": "CAPABILITY", "v": capability or "-"},
+            {"k": "TARGET", "v": target[:240], "mono": True},
+            {"k": "ID", "v": request_id, "mono": True},
+        ]
+        synthetic = {
+            "id": request_id,
+            "status": "awaiting_user",
+            "outcome": "pending",
+            "retention_mode": "user_owned",
+            "capability": capability or tool,
+        }
+        try:
+            card, frame = task_approval_card(
+                synthetic,
+                title=_clean(title, 120),
+                body=_clean(body, 2000),
+                fields=fields,
+                scope=scope,
+                approve_label=translate("admin", language, "orch_approve"),
+                reject_label=translate("admin", language, "orch_cancel"),
+                ttl_seconds=float(approval.get("ttl_seconds") or 1800.0),
+                visible_text=_clean(title, 120),
+            )
+        except Exception as exc:  # noqa: BLE001
+            self._fail("tool_approval_card", exc, bot_id=bot_id)
+            return False
+        target_chat = self.owner_chat(bot_id)
+        if not target_chat:
+            self._audit("card", "tool_card_not_pushed", bot_id=bot_id, level="warn",
+                        detail=f"未配置主人会话，工具请求 {request_id} 无处可发")
+            return False
+        if not await self._send(bot_id, target_chat, frame):
+            return False
+        self._counts["task_cards"] += 1
+        self._audit("card", "tool_approval_pushed", bot_id=bot_id, chat_ref=target_chat,
+                    detail=f"{request_id} {tool}",
+                    data={"request_id": request_id, "tool": tool, "capability": capability})
+        return True
 
     async def consume_resource(self, bot_id: str, request_id: str) -> Dict[str, Any]:
         """显式消费一张已批准通行证；executor 应在真正执行前调用。"""
@@ -1023,15 +1089,37 @@ class AgentRuntime:
             self._audit("card", "resource_receipt_invalid", bot_id=bot_id, level="warn",
                         chat_ref=chat_ref, detail="HMAC 回执形状不合法")
             return ""
+        request_id = parsed["request"]
+        if self.resources.get(request_id) is None and self._tool_loop is not None \
+                and self._tool_loop.has_request(request_id):
+            owner = self.owner_chat(bot_id)
+            if owner and chat_ref and chat_ref != owner:
+                self._audit("card", "tool_receipt_wrong_chat", bot_id=bot_id, level="warn",
+                            chat_ref=chat_ref, detail=f"{request_id} != {owner}")
+                return ""
+            result = await self._tool_loop.resume(bot_id, request_id, text, chat_ref=chat_ref)
+            self._audit(
+                "lifecycle", "tool_hmac_applied" if result.get("ok")
+                else "tool_hmac_rejected",
+                bot_id=bot_id, chat_ref=chat_ref,
+                level="info" if result.get("ok") else "warn",
+                detail=f"{request_id} {result.get('error') or result.get('decision') or ''}"[:200],
+                data={"request_id": request_id, "run_id": result.get("run_id", ""),
+                      "status": result.get("status", "")},
+            )
+            return ""
         return await self._resolve_resource_receipt(
-            bot_id, parsed["request"], text, chat_ref=chat_ref, hmac_receipt=True
+            bot_id, request_id, text, chat_ref=chat_ref, hmac_receipt=True
         )
 
     async def handle_resource_callback(
         self, bot_id: str, kind: str, ref: str, *, chat_ref: str = ""
     ) -> str:
-        """旧式 ``::CB::ppxok_rq_…`` 没有签名，永远不能放行资源请求。"""
+        """旧式 ``::CB::ppxok_rq_…`` 没有签名，永远不能放行资源或工具请求。"""
         if self.resources.get(ref) is None:
+            if self._tool_loop is not None and self._tool_loop.has_request(ref):
+                self._audit("card", "tool_callback_unsigned", bot_id=bot_id, level="warn",
+                            chat_ref=chat_ref, detail=f"{ref} {kind}")
             return ""
         self._audit("card", "resource_callback_unsigned", bot_id=bot_id, level="warn",
                     chat_ref=chat_ref, detail=f"{ref} {kind}")
@@ -1233,6 +1321,10 @@ class AgentRuntime:
         except Exception as exc:  # noqa: BLE001 - 一条消息发不出去不该让整条链路失败
             self._fail("send", exc, bot_id=bot_id)
             return False
+
+    async def send_tool_text(self, bot_id: str, chat_ref: str, text: str) -> bool:
+        """工具循环 ``send_message`` 的执行出口；审批已在循环层完成。"""
+        return await self._send(bot_id, chat_ref, text)
 
     async def _send_peer_frame(self, bot_id: str, peer_identity: str, text: str) -> Dict[str, Any]:
         """:class:`app.a2a.Negotiator` 的 sender 出口：身份 → 会话引用。"""
@@ -2510,11 +2602,30 @@ class AgentRuntime:
             return ""
         task = self.db.get_task(task_id)
         if task is None:
-            # 资源审批复用同一个 Ed25519 信封，只是 task 字段填请求号（rq_…）。
+            # 资源/工具审批复用同一个 Ed25519 信封，只是 task 字段填请求号（rq_…）。
             if self.resources.get(task_id) is not None:
                 return await self._resolve_resource_receipt(
                     bot_id, task_id, text, chat_ref=chat_ref, hmac_receipt=False
                 )
+            if self._tool_loop is not None and self._tool_loop.has_request(task_id):
+                owner = self.owner_chat(bot_id)
+                if owner and chat_ref and chat_ref != owner:
+                    self._audit("card", "tool_receipt_wrong_chat", bot_id=bot_id, level="warn",
+                                chat_ref=chat_ref, detail=f"{task_id} != {owner}")
+                    return ""
+                result = await self._tool_loop.resume(bot_id, task_id, text, chat_ref=chat_ref)
+                self._counts["task_approvals" if result.get("decision") == "approve"
+                             else "task_declines"] += 1
+                self._audit(
+                    "lifecycle", "tool_approval_applied" if result.get("ok")
+                    else "tool_approval_rejected",
+                    bot_id=bot_id, chat_ref=chat_ref,
+                    level="info" if result.get("ok") else "warn",
+                    detail=f"{task_id} {result.get('error') or result.get('decision') or ''}"[:200],
+                    data={"request_id": task_id, "run_id": result.get("run_id", ""),
+                          "status": result.get("status", "")},
+                )
+                return ""
             self._audit("card", "agent_receipt_unknown", bot_id=bot_id, level="warn",
                         chat_ref=chat_ref, detail=f"回执指向未知任务 {task_id}")
             return ""

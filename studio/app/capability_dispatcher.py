@@ -261,6 +261,14 @@ class CapabilityDispatcher:
             decision.allowed = True
             decision.reason = "plugin_enabled" if PLUGIN_PROOF in proofs else "default_tier"
             return self._remember(decision, subject)
+        # 非资源类写能力（日历提案、工作流、外发……）没有路径/域名可查，
+        # 唯一能解除默认拒绝的就是主人对**这一次**调用的签名放行；
+        # 未知能力与画像显式拒绝在上面已经先行返回，签名不能把它们复活。
+        if RESOURCE_PROOF in proofs:
+            decision.allowed = True
+            decision.reason = "owner_approval"
+            decision.proof = RESOURCE_PROOF
+            return self._remember(decision, subject)
 
         decision.reason = DENY_NOT_GRANTED
         return self._remember(decision, subject)

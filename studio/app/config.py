@@ -197,7 +197,10 @@ class Settings:
     guest_default_ttl_hours: int = DEFAULT_GUEST_TTL_HOURS
     agent_a2a_secret: str = ""
     meeting_base_url: str = ""
+    #: 允许模型 Provider 注册/探测的远端域名（逗号分隔）；为空时只允许回环地址。
+    provider_probe_domains: str = ""
     startup_warnings: List[str] = field(default_factory=list)
+    _field_secret: str = field(default="", init=False, repr=False)
 
     @property
     def state_file(self) -> Path:
@@ -210,6 +213,10 @@ class Settings:
     @property
     def a2a_key_file(self) -> Path:
         return self.data_dir / "a2a.key"
+
+    @property
+    def field_key_file(self) -> Path:
+        return self.data_dir / "field.key"
 
     def _read_key(self, path: Path) -> str:
         try:
@@ -256,6 +263,15 @@ class Settings:
         if not self.agent_a2a_secret:
             self.agent_a2a_secret = self._ensure_key(self.a2a_key_file, "A2A 协商")
         return self.agent_a2a_secret
+
+    def ensure_field_secret(self) -> str:
+        """SQLite/IM 凭据字段加密的主密钥，落在独立的 ``field.key``。
+
+        与 A2A、访客密钥分文件：轮换审批签名不会让库里的密文变成乱码，反过来也一样。
+        """
+        if not self._field_secret:
+            self._field_secret = self._ensure_key(self.field_key_file, "字段加密")
+        return self._field_secret
 
     @property
     def db_file(self) -> Path:
@@ -310,6 +326,8 @@ class Settings:
             pairs.append(("访客链接密钥文件", self.guest_key_file))
         if self.a2a_key_file.exists():
             pairs.append(("A2A 协商密钥文件", self.a2a_key_file))
+        if self.field_key_file.exists():
+            pairs.append(("字段加密主密钥", self.field_key_file))
         findings = permission_warnings(pairs)
         if self.bots_dir.is_dir():
             # 目录位是 0710/0700 级别，用 0600 去比对会把 x 位误报成越权。
@@ -441,6 +459,7 @@ def load_settings(
         guest_default_ttl_hours=_int_env(env, "GUEST_DEFAULT_TTL_HOURS", DEFAULT_GUEST_TTL_HOURS),
         agent_a2a_secret=(env.get("AGENT_A2A_SECRET") or "").strip(),
         meeting_base_url=(env.get("AGENT_MEETING_BASE_URL") or "").strip(),
+        provider_probe_domains=(env.get("STUDIO_PROVIDER_PROBE_DOMAINS") or "").strip(),
     )
     if raw_locale and locale != raw_locale:
         settings.startup_warnings.append(

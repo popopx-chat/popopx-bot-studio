@@ -70,6 +70,11 @@ from . import agent_admin
 from . import im_bridge
 from . import workflow_admin
 from .agent_runtime import AgentRuntime, PLUGIN_ID as AGENT_PLUGIN_ID, build_sender
+from .agent_versioning import AgentVersioner, add_version_routes
+from .field_crypto import FieldCryptoError, cipher_from_settings
+from .provider_registry import ProviderRegistry, add_provider_routes
+from .session_replay import add_replay_routes
+from .tool_loop import ToolLoopEngine
 from .ws_protocol import CLICommandError, WebSocketProtocolError
 
 APP_NAME = "popopx-bot-studio"
@@ -213,6 +218,9 @@ class StudioStack:
     agent: Optional[AgentRuntime] = None
     orchestrator: Optional[Orchestrator] = None
     dispatcher: Optional[CapabilityDispatcher] = None
+    providers: Optional[ProviderRegistry] = None
+    versions: Optional[AgentVersioner] = None
+    tool_loop: Optional[ToolLoopEngine] = None
 
     async def start(self, *, spawn: bool = True) -> Dict[str, Any]:
         await self.plugins.load_async()
@@ -282,6 +290,12 @@ def build_stack(
     conf = settings if settings is not None else load_settings()
     conf.ensure_directories()
     ledger = db if db is not None else connect(conf.db_file)
+    cipher = cipher_from_settings(conf)
+    if cipher is not None:
+        try:
+            ledger.attach_field_cipher(cipher)
+        except FieldCryptoError as exc:
+            conf.startup_warnings.append(f"字段加密不可用：{exc}")
     rules = RuleEngine(ledger, bot_name=APP_NAME)
     router = RouterEngine(ledger, bot_name=APP_NAME)
     supervisor = BotSupervisor(conf, ledger)
@@ -316,7 +330,29 @@ def build_stack(
     )
     agent.attach_task_orchestrator(orchestrator)
     stack.orchestrator = orchestrator
+    providers = ProviderRegistry(ledger, settings=conf)
+    versions = AgentVersioner(ledger, providers=providers)
+    tool_loop = ToolLoopEngine(
+        ledger,
+        providers=providers,
+        dispatcher=dispatcher,
+        settings=conf,
+        push=agent.push_tool_approval,
+        send=agent.send_tool_text,
+    )
+    agent.attach_tool_loop(tool_loop)
+    stack.providers = providers
+    stack.versions = versions
+    stack.tool_loop = tool_loop
     return stack
+
+
+def snapshot_agent_version(stack: StudioStack, bot_id: str, note: str) -> None:
+    """配置写入后的旁路快照；版本账本失败不能改变已经提交的业务结果。"""
+    versioner = getattr(stack, "versions", None)
+    if versioner is None or not bot_id:
+        return
+    versioner.snapshot_safely(bot_id, note=note)
 
 
 class _LateServices:
@@ -553,6 +589,10 @@ def _register_routes(app: FastAPI) -> None:
     workflow_admin.add_workflow_routes(app)
     # 外部 IM 官方桥接：管理员配置 + 三平台 Webhook（不新增监听端口）
     im_bridge.add_im_routes(app)
+    # 多 Provider 注册、Agent 版本账本与会话回放（全部只读/管理面，只在回环暴露）
+    add_provider_routes(app)
+    add_version_routes(app)
+    add_replay_routes(app)
 
     # ------------------------------------------------------------- session
     @app.get(f"{API_PREFIX}/session")
@@ -626,6 +666,7 @@ def _register_routes(app: FastAPI) -> None:
                     )
                 except PluginError as exc:
                     return fail(500, f"预设已创建，但插件 {entry['id']} 启用失败：{exc}")
+            snapshot_agent_version(stack, bot_id, "bot.create:preset")
             if bool(payload.get("start", True)):
                 try:
                     await stack.supervisor.start_bot(bot_id)
@@ -658,6 +699,7 @@ def _register_routes(app: FastAPI) -> None:
             stack.db, "bot.create", bot_id=str(bot.get("id") or ""), target=str(bot.get("id") or ""),
             fields=admin_audit.field_names(payload), detail="direct",
         )
+        snapshot_agent_version(stack, str(bot.get("id") or ""), "bot.create")
         return ok({"bot": bot, "i18n": {"welcome": bot.get("welcome_text", ""), "locale": bot.get("default_locale", "")}})
 
     @app.get(f"{API_PREFIX}/bots/{{bot_id}}")
@@ -713,6 +755,7 @@ def _register_routes(app: FastAPI) -> None:
                 stack.db, "bot.update", bot_id=bot_id, target=bot_id,
                 fields=changed, detail="api",
             )
+            snapshot_agent_version(stack, bot_id, "bot.update")
         out: Dict[str, Any] = {"bot": bot}
         if receipt is not None:
             out["greeting"] = receipt
@@ -939,14 +982,18 @@ def _register_routes(app: FastAPI) -> None:
         except (LedgerError, ValueError) as exc:
             return fail(400, str(exc))
         stack.rules.invalidate_cache()
+        snapshot_agent_version(stack, bot_id, "reply_rule.upsert")
         return ok({"rule": rule})
 
     @app.delete(f"{API_PREFIX}/rules/{{rule_id}}")
     async def rules_delete(rule_id: int, request: Request, _=Depends(require_admin)) -> Any:
         stack = stack_of(request)
+        existing = stack.db.get_reply_rule(rule_id)
         if not stack.db.delete_reply_rule(rule_id):
             return fail(404, f"规则 {rule_id} 不存在")
         stack.rules.invalidate_cache()
+        if existing is not None:
+            snapshot_agent_version(stack, str(existing.get("bot_id") or ""), "reply_rule.delete")
         return ok({"deleted": rule_id})
 
     @app.post(f"{API_PREFIX}/rules/preview")
@@ -1008,14 +1055,18 @@ def _register_routes(app: FastAPI) -> None:
         except (LedgerError, ValueError) as exc:
             return fail(400, str(exc))
         stack.router.invalidate_cache()
+        snapshot_agent_version(stack, bot_id, "routing_rule.upsert")
         return ok({"rule": rule})
 
     @app.delete(f"{API_PREFIX}/routing/{{rule_id}}")
     async def routing_delete(rule_id: int, request: Request, _=Depends(require_admin)) -> Any:
         stack = stack_of(request)
+        existing = stack.db.get_routing_rule(rule_id)
         if not stack.db.delete_routing_rule(rule_id):
             return fail(404, f"路由规则 {rule_id} 不存在")
         stack.router.invalidate_cache()
+        if existing is not None:
+            snapshot_agent_version(stack, str(existing.get("bot_id") or ""), "routing_rule.delete")
         return ok({"deleted": rule_id})
 
     @app.post(f"{API_PREFIX}/routing/preview")
@@ -1087,6 +1138,8 @@ def _register_routes(app: FastAPI) -> None:
                 stack.db, "execution_profile.update", bot_id=bot_id, target=plugin_id,
                 fields=diff["profile"], detail="api",
             )
+        if bot_id and (plugin_fields or diff["profile"]):
+            snapshot_agent_version(stack, bot_id, f"plugin.{plugin_id}.update")
         return ok({"plugin": health})
 
     # ------------------------------------------------------ logs & updates

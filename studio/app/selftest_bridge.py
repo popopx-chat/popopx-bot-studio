@@ -273,10 +273,15 @@ def _config(test: SelfTest, h: Harness) -> None:
 
     path = bridge._store.path(bot)  # noqa: SLF001 - 自检要验落盘权限
     test.eq("凭据落盘文件 0600", oct(path.stat().st_mode & 0o777), oct(0o600))
-    stored = json.loads(path.read_text(encoding="utf-8"))
+    raw_text = path.read_text(encoding="utf-8")
+    stored = json.loads(raw_text)
     test.eq("落盘文件带 schema 版本", stored.get("schema_version"), 1)
-    test.eq("落盘保留真实 Token（供发送）",
-            stored["platforms"]["telegram"]["token"], TOKEN_TG)
+    test.eq("落盘 Token 是 AES-GCM 封套",
+            stored["platforms"]["telegram"]["token"].startswith("enc:v1:"), True)
+    test.eq("落盘 Token 无明文", TOKEN_TG in raw_text, False)
+    test.eq("落盘 Secret 无明文", WH_SECRET in raw_text, False)
+    test.eq("透明读取还原真实 Token（供发送）",
+            bridge.config(bot, "telegram").token, TOKEN_TG)
 
     masked = bridge.update_config(bot, "telegram", {"token": tg["token"], "account": "selftest_bot"})
     test.eq("掩码回传不覆盖真实 Token", bridge.config(bot, "telegram").token, TOKEN_TG)

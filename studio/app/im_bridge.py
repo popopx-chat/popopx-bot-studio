@@ -40,6 +40,13 @@ from fastapi import Request
 
 from .agent_task_cards import task_approval_card
 from .agent_copy import render as render_copy
+from .field_crypto import (
+    FieldCipher,
+    FieldCryptoError,
+    cipher_from_settings,
+    open_mapping,
+    seal_mapping,
+)
 from .i18n import normalize_locale
 from .i18n import t as translate
 from .output_guard import sanitize_tool_output
@@ -488,10 +495,16 @@ class BridgeConfig:
 
 
 class ImConfigStore:
-    """凭据只落 Bot 自己的 agent 目录，0600，原子替换。"""
+    """凭据只落 Bot 自己的 agent 目录，0600，原子替换。
 
-    def __init__(self, settings: Any) -> None:
+    落盘前用 :mod:`app.field_crypto` 逐字段 AES-256-GCM 加密（用途标签
+    ``im_bridge.<platform>.<field>``）；历史明文透明读回，下一次保存自动升级。
+    没有主密钥能力（离线夹具）时退回旧行为，而不是把配置写成读不回来的密文。
+    """
+
+    def __init__(self, settings: Any, *, cipher: Optional[FieldCipher] = None) -> None:
         self.settings = settings
+        self.cipher = cipher if cipher is not None else cipher_from_settings(settings)
         self.last_error = ""
 
     def path(self, bot_id: str) -> Path:
@@ -525,8 +538,19 @@ class ImConfigStore:
         for platform in PLATFORMS:
             if platform not in platforms:
                 continue
+            raw_platform = platforms.get(platform)
+            if not isinstance(raw_platform, Mapping):
+                self.last_error = f"{platform} 配置不合法"
+                continue
             try:
-                merged[platform] = BridgeConfig.from_mapping(platform, platforms.get(platform)).to_dict()
+                opened = open_mapping(
+                    self.cipher, platform, dict(raw_platform), SECRET_FIELDS
+                )
+            except FieldCryptoError:
+                self.last_error = f"{platform} 凭据解密失败"
+                continue
+            try:
+                merged[platform] = BridgeConfig.from_mapping(platform, opened).to_dict()
             except ImBridgeError:
                 self.last_error = f"{platform} 配置不合法"
         return merged
@@ -540,10 +564,14 @@ class ImConfigStore:
         config.validate()
         raw = self.load_raw(bot_id)
         raw[platform] = config.to_dict()
+        sealed = {
+            name: seal_mapping(self.cipher, name, values, SECRET_FIELDS)
+            for name, values in raw.items()
+        }
         payload = {
             "schema_version": CONFIG_SCHEMA_VERSION,
             "updated_at": _now_iso(),
-            "platforms": raw,
+            "platforms": sealed,
         }
         path = self.path(bot_id)
         path.parent.mkdir(parents=True, exist_ok=True)

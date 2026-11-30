@@ -15,7 +15,7 @@
   `/usr/local/bin/popopx-cli`，或用 `--no-node-download` 完全跳过。
 - 模型零下载：`needle3.cact`（33.7 MiB，<50 MB）随仓库内置，加载前做 SHA-256 完整性校验，
   部署启动后即刻可用；没有 C 运行时或 SDK 时自动退回本仓自带的确定性抽取器（第 5 节）。
-- 自检门禁：`python3 -m app.main --self-test` → **32 组 / 11775 条真实断言 / 0 失败 / 约 21 秒 / 退出码 0**，
+- 自检门禁：`python3 -m app.main --self-test` → **33 组 / 11988 条真实断言 / 0 失败 / 约 21 秒 / 退出码 0**，
   只依赖 `studio/tests/fake_popopx_cli.py`（同样讲真协议、且把 profile 存在 `bot_chat.db` 里的有状态替身），不联网、不连 SMP。
 
 English document: [`README.en.md`](README.en.md)
@@ -31,7 +31,7 @@ English document: [`README.en.md`](README.en.md)
 │ POPOPX Bot Studio (Python 3.11 + FastAPI, 单进程)                  │
 │  main.py        路由、鉴权、生命周期                                            │
 │  config.py      .env / 环境变量 / 权限校验（0700·0600）                          │
-│  database.py    SQLite(WAL) 账本 + schema_migrations（当前 v10）                 │
+│  database.py    SQLite(WAL) 账本 + schema_migrations（当前 v11）                 │
 │  bot_supervisor.py  每 Bot 独立数据目录 + 回环端口 + 包装脚本 + 重连退避          │
 │  ws_protocol.py 与 popopx-cli 的行协议帧、/_address /_create /_send 等指令       │
 │  gateway.py     入站事件 → 规则/路由/插件 → 出站发送，更新缓冲（≤500 条）         │
@@ -45,6 +45,11 @@ English document: [`README.en.md`](README.en.md)
 │  workflows.py   零代码 DAG 工作流：图谱校验、保存加载、导入导出、离线执行        │
 │  schedule_negotiator.py  双人日程协商 popopx.schedule.negotiate.v1 状态机        │
 │  workflow_admin.py  /api/admin/workflows 与 schedule 管理路由                   │
+│  tool_loop.py   受控多步 ReAct：逐工具验权、审批挂起、输出消毒与步数上限        │
+│  provider_registry.py 多 Provider 注册表：加密 Key、掩码、故障转移与探测         │
+│  agent_versioning.py 不可变版本快照、摘要与一键回滚审计                         │
+│  session_replay.py 按 correlation_id 的零明文回放与 JSON 导出                   │
+│  field_crypto.py AES-256-GCM 字段加密、掩码与旧明文就地迁移                     │
 │ ── 替身机器人 ──────────────────────────────────────────────────────────────  │
 │  agent_runtime.py   编排：意图→偏好过滤→提案→卡片→确认→回执，全程写审计         │
 │  needle3_runtime.py 端侧小引擎（只抽取 5 个工具调用）+ 确定性回退抽取器          │
@@ -456,7 +461,7 @@ cd studio
 | 分组 | 断言 | 覆盖 |
 | --- | --- | --- |
 | `config` | 62 | 环境解析、回环约束、权限告警、Mac Node/话术端点非法值拒绝 |
-| `database` | 110 | 账本 CRUD、v1..v10 迁移、软删除、插件配置、提案/协商/访客表、工作流与日程协商表 |
+| `database` | 110 | 账本 CRUD、v1..v11 迁移、软删除、插件配置、提案/协商/访客表、工作流与日程协商表 |
 | `agent_ledger` | 153 | 提案与协商状态机持久化、审计写入、忙闲缓存、幂等，以及 v7 的 11 态任务行与 v6 旧行逐条映射（含 11 态词表、派生 `outcome`、`timeout` 错误码补齐） |
 | `ws_protocol` | 103 | 行协议帧、指令语法、探活命令与错误帧唤醒、异常与超时 |
 | `supervisor` | 86 | 端口分配、隔离目录、包装脚本与首启名片、重连退避 |
@@ -485,9 +490,10 @@ cd studio
 | `security` | 172 | 工具输出零宽/ANSI/双向覆盖剥离、`::POPOPX_SYS::` / `::POPOPX_AGENT::` / `::CB::` 等伪帧中和、不可信边界与截断预算、结构化递归清洗；文件/命令/域名三级白名单（穿越、符号链接、shell 元字符、URL userinfo 与通配语义）、越界转审批卡、Ed25519/HMAC 验签与单次消费、过期与待审上限、审计只留 SHA-256；成果扫描/暂存/清单复核、结果卡文件元数据与清单哈希、`zero_retention` 投递后清场、哈希不符拒发 |
 | `workflow` | 45 | 图谱校验（环路/自环/悬空/无触发/无输出/不可达）、保存与加载回显、更新连图谱带画像一起落库、`ExecutionProfile` 默认拒绝与白名单放行（保存与执行两处）、审批挂起与恢复、运行轨迹按拓扑序、导出/导入模板摘要一致 |
 | `schedule_negotiate` | 82 | `popopx.schedule.negotiate.v1` 状态机（propose/counter/consensus/confirmed/declined）、冲突重算与交集、脱敏载荷零泄漏（正文/标题/邮箱/地点/篡改重签拒绝）、双方双签回执闭环 |
-| `im_bridge` | 194 | Telegram secret token、WhatsApp `X-Hub-Signature-256`、企业微信 SHA1/AES-CBC 四条入站验签路径与 URL 验证；伪造帧/零宽/边界逃逸消毒；出站未批零发送、`::CB::` 无签名点击不放行、HMAC/Ed25519 单次放行、篡改正文与重放回执拒收；管理员视图/审批卡/审计零明文凭据与 0600 落盘 |
+| `im_bridge` | 197 | Telegram secret token、WhatsApp `X-Hub-Signature-256`、企业微信 SHA1/AES-CBC 四条入站验签路径与 URL 验证；伪造帧/零宽/边界逃逸消毒；出站未批零发送、`::CB::` 无签名点击不放行、HMAC/Ed25519 单次放行、篡改正文与重放回执拒收；管理员视图/审批卡/审计零明文凭据与 0600 落盘 |
 | `governance` | 91 | 统一能力闸门的逐工具分层（未知/写/敏感默认拒绝、拒绝清单优先、资源目标三级白名单、一次性 `resource_gate` 放行、回环网络例外）；插件总线在执行前拦截并计数、拒绝只写空正文日志、普通插件不受连带影响；定时公告与运行时卡片/回执直发同样先验权再外发；Needle 识别意图与 Dispatcher 验权分离（拒绝仍留抽取审计且零外发）；令牌轮换/吊销后旧令牌下一请求即 401；管理员审计覆盖 Bot 创建/更新/删除、插件配置、三级白名单、工作流保存与令牌操作，只落字段名，导出无明文密钥、画像值或聊天正文 |
-| 合计 | **11775** | 32/32 组 0 失败，退出码 0 |
+| `agent_tooling` | 210 | 受控多步循环：只读白名单自动执行、工具输出剥离伪帧/零宽并加不可信边界、写/外发挂起、HMAC 与 Ed25519 一次性放行、公钥 TOFU、拒签/超时/显式红线安全终止、步数上限；多 Provider 注册表：AES-GCM 落库、`****` 末 4 位、5xx 切换与不含密钥的审计、回环/域名探测策略；版本快照递增与回滚审计；correlation 回放聚合与零明文导出；字段加密旧明文就地迁移与坏密文 fail-closed |
+| 合计 | **11988** | 33/33 组 0 失败，退出码 0 |
 
 ## 10. 运维与安全注意
 

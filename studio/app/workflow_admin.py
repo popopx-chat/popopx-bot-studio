@@ -68,6 +68,12 @@ def add_workflow_routes(app: FastAPI) -> None:
             )
         return clean
 
+    def snapshot_version(request: Request, bot_id: Any, note: str) -> None:
+        versioner = getattr(stack_of(request), "versions", None)
+        owner = _clean(bot_id, 64)
+        if versioner is not None and owner:
+            versioner.snapshot_safely(owner, note=note)
+
     def workflow_or_404(request: Request, workflow_id: str) -> Dict[str, Any]:
         record = ledger(request).get_workflow(workflow_id)
         if record is None:
@@ -179,6 +185,7 @@ def add_workflow_routes(app: FastAPI) -> None:
             fields=["name", "graph", "profile", "enabled"],
             detail="api",
         )
+        snapshot_version(request, bot_id, "workflow.import")
         return ok({"workflow": record, "validation": report})
 
     # ----------------------------------------------------------------- CRUD
@@ -230,6 +237,7 @@ def add_workflow_routes(app: FastAPI) -> None:
             fields=["name", "graph", "profile", "enabled"],
             detail="api",
         )
+        snapshot_version(request, bot_id, "workflow.create")
         return ok({"workflow": record, "validation": report})
 
     @app.get(f"{ADMIN_PREFIX}/workflows/runs/{{run_id}}")
@@ -296,6 +304,7 @@ def add_workflow_routes(app: FastAPI) -> None:
                 bot_id=str(record.get("bot_id") or ""), target=workflow_id,
                 fields=changed, detail="api",
             )
+            snapshot_version(request, record.get("bot_id"), "workflow.update")
         return ok({"workflow": updated, "validation": report})
 
     @app.delete(f"{ADMIN_PREFIX}/workflows/{{workflow_id}}")
@@ -308,6 +317,7 @@ def add_workflow_routes(app: FastAPI) -> None:
             bot_id=str(record.get("bot_id") or ""), target=workflow_id,
             detail="api",
         )
+        snapshot_version(request, record.get("bot_id"), "workflow.delete")
         return ok({"deleted": workflow_id})
 
     @app.post(f"{ADMIN_PREFIX}/workflows/{{workflow_id}}/validate")

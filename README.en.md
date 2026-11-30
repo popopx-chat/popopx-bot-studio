@@ -20,7 +20,7 @@ account and no e-mail address.
 - Zero model downloads: `needle3.cact` (33.7 MiB, under 50 MB) ships inside the repository, is
   SHA-256 verified before loading, and is usable the moment the service starts. Without a C
   runtime or SDK the runtime falls back to the deterministic extractor in this repo (section 5).
-- Self-test gate: `python3 -m app.main --self-test` → **32 groups / 11775 real assertions /
+- Self-test gate: `python3 -m app.main --self-test` → **33 groups / 11988 real assertions /
   0 failures / ~21 s / exit code 0**. It only needs `studio/tests/fake_popopx_cli.py`
   (a local stand-in that speaks the same wire protocol and keeps profiles in `bot_chat.db`,
   so it survives a restart like the real CLI) — no network, no SMP server.
@@ -38,7 +38,7 @@ browser console / developer clients
 │ POPOPX Bot Studio (Python 3.11 + FastAPI, single process)          │
 │  main.py           routing, auth, lifecycle                                      │
 │  config.py         .env / environment, permission checks (0700·0600)             │
-│  database.py       SQLite (WAL) ledger + schema_migrations (currently v10)        │
+│  database.py       SQLite (WAL) ledger + schema_migrations (currently v11)        │
 │  bot_supervisor.py per-Bot isolated data dir, loopback port, wrapper, backoff    │
 │  ws_protocol.py    line-protocol frames, /_address /_create /_send commands      │
 │  gateway.py        inbound event → rules/router/plugins → outbound send          │
@@ -55,6 +55,13 @@ browser console / developer clients
 │                    template import/export, offline executor with approval pause  │
 │  schedule_negotiator.py  two-party scheduling, popopx.schedule.negotiate.v1      │
 │  workflow_admin.py /api/admin/workflows and schedule admin routes                │
+│  tool_loop.py      controlled multi-step ReAct: per-tool authorization,          │
+│                    approval parking, output sanitization, step cap              │
+│  provider_registry.py multi-provider registry: encrypted keys, masking,          │
+│                    failover and probing                                         │
+│  agent_versioning.py immutable version snapshots, digests and audited rollback  │
+│  session_replay.py correlation_id replay with zero plaintext and JSON export    │
+│  field_crypto.py   AES-256-GCM field encryption, masking, legacy migration      │
 │  ── stand-in robot ──────────────────────────────────────────────────────────    │
 │  agent_runtime.py      orchestration: intent → preference filter → proposal →    │
 │                        card → approval → receipt, every step audited             │
@@ -537,7 +544,7 @@ cd studio
 | Group | Assertions | Coverage |
 | --- | --- | --- |
 | `config` | 62 | environment parsing, loopback constraint, permission warnings, illegal Mac Node/reasoner endpoints |
-| `database` | 110 | ledger CRUD, migrations v1..v10, soft delete, plugin config, proposal/negotiation/guest tables, workflow and schedule tables |
+| `database` | 110 | ledger CRUD, migrations v1..v11, soft delete, plugin config, proposal/negotiation/guest tables, workflow and schedule tables |
 | `agent_ledger` | 153 | proposal and negotiation state persistence, audit writes, availability cache, idempotency, plus the v7 11-state task rows and the row-by-row v6 mapping (11-state vocabulary, derived `outcome`, `timeout` error-code backfill) |
 | `ws_protocol` | 103 | line-protocol frames, command grammar, probe commands and error-frame wake-ups, errors and timeouts |
 | `supervisor` | 86 | port allocation, isolated dirs, wrapper and first-launch profile name, reconnect backoff |
@@ -566,9 +573,10 @@ cd studio
 | `security` | 172 | tool-output stripping of zero-width/ANSI/bidi layers, neutralization of forged `::POPOPX_SYS::` / `::POPOPX_AGENT::` / `::CB::` frames, untrusted boundaries and truncation budgets, recursive structured cleaning; file/command/domain allowlists (traversal, symlinks, shell metacharacters, URL userinfo and wildcard semantics), out-of-scope requests turned into approval cards, Ed25519/HMAC verification with single-use consumption, expiry and pending caps, SHA-256-only audit; deliverable scan/staging/manifest re-hash, result-card file metadata and manifest hash, post-delivery cleanup under `zero_retention`, and refusal to send hash-mismatched files |
 | `workflow` | 45 | graph validation (cycles, self-loops, dangling nodes, missing trigger/output, unreachable nodes), save and load echo, updates persisting graph and profile together, `ExecutionProfile` default-deny and allowlisted pass (both at save and at run), approval pause and resume, topology-ordered run trace, template export/import with identical digests |
 | `schedule_negotiate` | 82 | the `popopx.schedule.negotiate.v1` state machine (propose/counter/consensus/confirmed/declined), conflict recomputation and intersection, zero-leak masked payloads (title/body/e-mail/venue, re-signed tamper rejection), and the both-party dual-sign closure |
-| `im_bridge` | 194 | inbound verification for Telegram's secret token, WhatsApp `X-Hub-Signature-256`, and WeCom SHA1/AES-CBC plus URL verification; forged-frame/zero-width/boundary-escape sanitization; zero sends without approval, unsigned `::CB::` taps refused, single-use HMAC/Ed25519 release, tampered bodies and replayed receipts rejected; no plaintext credentials in admin views, approval cards or audit logs, and 0600 on-disk config |
+| `im_bridge` | 197 | inbound verification for Telegram's secret token, WhatsApp `X-Hub-Signature-256`, and WeCom SHA1/AES-CBC plus URL verification; forged-frame/zero-width/boundary-escape sanitization; zero sends without approval, unsigned `::CB::` taps refused, single-use HMAC/Ed25519 release, tampered bodies and replayed receipts rejected; no plaintext credentials in admin views, approval cards or audit logs, and 0600 on-disk config |
 | `governance` | 91 | the unified capability gate's per-tool tiers (unknown/write/sensitive denied by default, deny list wins, three-level resource allowlists, single-use `resource_gate` release, loopback network exception); the plugin bus blocks before execution with empty-body denial logs and counters while unrelated plugins keep working; scheduled announcements and runtime cards/receipts are authorized before their direct send as well; Needle intent recognition stays separate from Dispatcher authorization (denials keep the extraction audit and send nothing); rotated/revoked tokens are rejected on the very next request; admin audit covers Bot create/update/delete, plugin config, resource allowlists, workflow saves and token operations, storing field names only and exporting no plaintext secrets, profile values or chat bodies |
-| total | **11775** | 32/32 groups, 0 failures, exit code 0 |
+| `agent_tooling` | 210 | controlled multi-step loop: allowlisted reads run automatically, forged frames/zero-width are stripped and the output is wrapped in an untrusted boundary, writes/external sends park for single-use HMAC or Ed25519 receipts with signer TOFU, denial/timeout/explicit red-line termination and a step cap; multi-provider registry: AES-GCM at rest, `****` + last 4, 5xx failover with secret-free audit, loopback/domain probe policy; incrementing version snapshots with audited rollback; correlation replay with zero plaintext and JSON export; field-encryption legacy migration and fail-closed bad ciphertext |
+| total | **11988** | 33/33 groups, 0 failures, exit code 0 |
 
 ## 10. Operations and security notes
 

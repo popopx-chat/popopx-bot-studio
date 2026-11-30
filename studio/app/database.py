@@ -20,8 +20,9 @@ from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 
 from .config import SECURE_FILE_MODE
+from .field_crypto import FieldCipher, FieldCryptoError
 
-SCHEMA_VERSION = 10
+SCHEMA_VERSION = 11
 
 _ID_RE = re.compile(r"^[a-z0-9_-]{3,64}$")
 TRIGGER_TYPES = ("exact", "prefix", "regex", "default")
@@ -107,13 +108,28 @@ ADMIN_AUDIT_ACTIONS = (
     "token.rotate",
     "token.revoke",
     "im.config.update",
+    "provider.create",
+    "provider.update",
+    "provider.delete",
+    "provider.bind",
+    "provider.switch",
+    "agent.version.rollback",
 )
+#: 模型 Provider 类型。``gateway`` 与 ``openai`` 同为 OpenAI 兼容协议，分开只为审计语义。
+PROVIDER_KINDS = ("openai", "ollama", "gateway")
+#: 工具循环的一次运行状态：挂起后由签名回执续跑。
+TOOL_LOOP_STATUSES = ("running", "awaiting_user", "completed", "denied", "failed", "cancelled")
+#: 工具循环事件类型。``decision`` 记验权结论，``approval`` 记待批/放行/拒签。
+TOOL_LOOP_EVENT_KINDS = ("model", "tool_call", "decision", "tool_result", "approval", "final", "error")
 #: 审计只收字段名，不收值。字段名限定为点分标识符，天然排除聊天正文。
 ADMIN_AUDIT_FIELD_RE = re.compile(r"^[A-Za-z0-9_.\-]{1,64}$")
 ADMIN_AUDIT_FIELD_MAX = 32
 ADMIN_AUDIT_DETAIL_MAX = 200
 #: 已撤销令牌的占位前缀。``get_bot_by_token`` 精确匹配，因此旧令牌在撤销瞬间失效。
 REVOKED_TOKEN_PREFIX = "revoked:"
+#: 字段加密的用途标签：同一主密钥下不同列互换会因 AAD 不匹配而拒绝解密。
+WEBHOOK_SECRET_PURPOSE = "bots.webhook_secret"
+PROVIDER_KEY_PURPOSE = "model_providers.api_key"
 
 
 class LedgerError(RuntimeError):
@@ -700,6 +716,89 @@ _MIGRATIONS: Tuple[Tuple[int, str, Tuple[str, ...]], ...] = (
             "CREATE INDEX IF NOT EXISTS idx_admin_audit_action_ts ON admin_audit_logs (action, ts)",
         ),
     ),
+    (
+        11,
+        "工作台运营：模型 Provider 注册表、Bot 模型绑定、Agent 版本快照、工具循环运行与事件回放",
+        (
+            """
+            CREATE TABLE IF NOT EXISTS model_providers (
+                id TEXT PRIMARY KEY,
+                name TEXT NOT NULL UNIQUE,
+                kind TEXT NOT NULL CHECK (kind IN ('openai','ollama','gateway')),
+                base_url TEXT NOT NULL,
+                model TEXT NOT NULL DEFAULT '',
+                api_key TEXT NOT NULL DEFAULT '',
+                enabled INTEGER NOT NULL DEFAULT 1,
+                note TEXT NOT NULL DEFAULT '',
+                last_probe_at REAL NOT NULL DEFAULT 0,
+                last_probe_status TEXT NOT NULL DEFAULT '',
+                created_at REAL NOT NULL,
+                updated_at REAL NOT NULL
+            )
+            """,
+            """
+            CREATE TABLE IF NOT EXISTS bot_model_bindings (
+                bot_id TEXT PRIMARY KEY,
+                primary_id TEXT NOT NULL DEFAULT '',
+                fallback_id TEXT NOT NULL DEFAULT '',
+                updated_at REAL NOT NULL
+            )
+            """,
+            """
+            CREATE TABLE IF NOT EXISTS agent_versions (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                bot_id TEXT NOT NULL,
+                version INTEGER NOT NULL,
+                digest TEXT NOT NULL,
+                note TEXT NOT NULL DEFAULT '',
+                snapshot TEXT NOT NULL DEFAULT '{}',
+                created_at REAL NOT NULL,
+                UNIQUE (bot_id, version)
+            )
+            """,
+            """
+            CREATE TABLE IF NOT EXISTS tool_loop_runs (
+                id TEXT PRIMARY KEY,
+                bot_id TEXT NOT NULL,
+                correlation_id TEXT NOT NULL DEFAULT '',
+                objective TEXT NOT NULL DEFAULT '',
+                status TEXT NOT NULL CHECK (status IN
+                    ('running','awaiting_user','completed','denied','failed','cancelled')),
+                steps_used INTEGER NOT NULL DEFAULT 0,
+                max_steps INTEGER NOT NULL DEFAULT 6,
+                provider_id TEXT NOT NULL DEFAULT '',
+                model TEXT NOT NULL DEFAULT '',
+                pending_request TEXT NOT NULL DEFAULT '',
+                state TEXT NOT NULL DEFAULT '{}',
+                final_digest TEXT NOT NULL DEFAULT '',
+                error TEXT NOT NULL DEFAULT '',
+                created_at REAL NOT NULL,
+                updated_at REAL NOT NULL
+            )
+            """,
+            """
+            CREATE TABLE IF NOT EXISTS tool_loop_events (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                run_id TEXT NOT NULL,
+                seq INTEGER NOT NULL,
+                kind TEXT NOT NULL CHECK (kind IN
+                    ('model','tool_call','decision','tool_result','approval','final','error')),
+                tool TEXT NOT NULL DEFAULT '',
+                capability TEXT NOT NULL DEFAULT '',
+                reason TEXT NOT NULL DEFAULT '',
+                digest TEXT NOT NULL DEFAULT '',
+                payload TEXT NOT NULL DEFAULT '{}',
+                ts REAL NOT NULL,
+                UNIQUE (run_id, seq)
+            )
+            """,
+            "CREATE INDEX IF NOT EXISTS idx_model_bindings_primary ON bot_model_bindings (primary_id)",
+            "CREATE INDEX IF NOT EXISTS idx_agent_versions_bot_version ON agent_versions (bot_id, version)",
+            "CREATE INDEX IF NOT EXISTS idx_tool_loop_runs_corr ON tool_loop_runs (correlation_id, created_at)",
+            "CREATE INDEX IF NOT EXISTS idx_tool_loop_runs_bot ON tool_loop_runs (bot_id, created_at)",
+            "CREATE INDEX IF NOT EXISTS idx_tool_loop_events_run ON tool_loop_events (run_id, seq)",
+        ),
+    ),
 )
 
 
@@ -764,6 +863,14 @@ def new_schedule_id() -> str:
     return f"sn_{secrets.token_hex(4)}"
 
 
+def new_provider_id() -> str:
+    return f"pv_{secrets.token_hex(5)}"
+
+
+def new_tool_run_id() -> str:
+    return f"tl_{secrets.token_hex(5)}"
+
+
 def _json_dump(value: Any, *, label: str) -> str:
     try:
         return json.dumps(value, ensure_ascii=False, sort_keys=True)
@@ -791,6 +898,7 @@ class Database:
     def __init__(self, path: Path | str, *, busy_timeout_ms: int = 5000):
         self.path = Path(path)
         self._lock = threading.RLock()
+        self._field_cipher: Optional[FieldCipher] = None
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self.conn = sqlite3.connect(
             str(self.path), check_same_thread=False, isolation_level=None
@@ -811,6 +919,64 @@ class Database:
                     os.chmod(candidate, SECURE_FILE_MODE)
             except OSError:
                 pass
+
+    # ------------------------------------------------------- field encryption
+    def attach_field_cipher(self, cipher: Optional[FieldCipher], *, migrate: bool = True) -> int:
+        """装上字段密钥；``migrate`` 把库里残留的明文凭据就地升级为密文。
+
+        读取路径对历史明文是透明的（``decrypt`` 原样返回），所以升级失败不影响启动，
+        只是该行仍是明文，下一次 ``update_bot`` 会重新封上。
+        """
+        self._field_cipher = cipher
+        return self.seal_legacy_secrets() if (cipher is not None and migrate) else 0
+
+    def seal_legacy_secrets(self) -> int:
+        if self._field_cipher is None:
+            return 0
+        sealed = 0
+        with self._lock:
+            rows = self.conn.execute(
+                "SELECT id, webhook_secret FROM bots WHERE webhook_secret != ''"
+            ).fetchall()
+            for row in rows:
+                value = str(row["webhook_secret"] or "")
+                try:
+                    upgraded = self._field_cipher.reencrypt(value, purpose=WEBHOOK_SECRET_PURPOSE)
+                except FieldCryptoError:
+                    continue
+                if upgraded != value:
+                    self.conn.execute(
+                        "UPDATE bots SET webhook_secret = ? WHERE id = ?", (upgraded, row["id"])
+                    )
+                    sealed += 1
+        return sealed
+
+    def _decode_bot(self, row: Any) -> Dict[str, Any]:
+        record = dict(row)
+        if self._field_cipher is not None and record.get("webhook_secret"):
+            try:
+                record["webhook_secret"] = self._field_cipher.decrypt(
+                    record["webhook_secret"], purpose=WEBHOOK_SECRET_PURPOSE
+                )
+            except FieldCryptoError as exc:
+                raise LedgerError(f"Bot {record.get('id')} 的 Webhook Secret 无法解密") from exc
+        return record
+
+    def _seal_secret(self, value: Any, purpose: str) -> Any:
+        if self._field_cipher is None or value in (None, ""):
+            return value
+        try:
+            return self._field_cipher.reencrypt(value, purpose=purpose)
+        except FieldCryptoError as exc:
+            raise LedgerError(f"凭据字段无法加密（{purpose}）") from exc
+
+    def _open_secret(self, value: Any, purpose: str) -> Any:
+        if self._field_cipher is None or value in (None, ""):
+            return value
+        try:
+            return self._field_cipher.decrypt(value, purpose=purpose)
+        except FieldCryptoError as exc:
+            raise LedgerError(f"凭据字段无法解密（{purpose}）") from exc
 
     # ---------------------------------------------------------------- schema
     def schema_version(self) -> int:
@@ -949,36 +1115,37 @@ class Database:
             if not include_deleted:
                 sql += " AND status != 'deleted'"
             row = self.conn.execute(sql, (bot_id,)).fetchone()
-        return dict(row) if row else None
+        return self._decode_bot(row) if row else None
 
     def get_bot_by_name(self, name: str) -> Optional[Dict[str, Any]]:
         with self._lock:
             row = self.conn.execute(
                 "SELECT * FROM bots WHERE name = ? AND status != 'deleted'", (name,)
             ).fetchone()
-        return dict(row) if row else None
+        return self._decode_bot(row) if row else None
 
     def get_bot_by_token(self, token: str) -> Optional[Dict[str, Any]]:
         with self._lock:
             row = self.conn.execute(
                 "SELECT * FROM bots WHERE bot_token = ? AND status != 'deleted'", (token,)
             ).fetchone()
-        return dict(row) if row else None
+        return self._decode_bot(row) if row else None
 
     def get_bot_by_port(self, port: int) -> Optional[Dict[str, Any]]:
         with self._lock:
             row = self.conn.execute(
                 "SELECT * FROM bots WHERE port = ? AND status != 'deleted'", (int(port),)
             ).fetchone()
-        return dict(row) if row else None
+        return self._decode_bot(row) if row else None
 
     def list_bots(self) -> List[Dict[str, Any]]:
         with self._lock:
-            return _rows(
+            rows = _rows(
                 self.conn.execute(
                     "SELECT * FROM bots WHERE status != 'deleted' ORDER BY port"
                 )
             )
+        return [self._decode_bot(row) for row in rows]
 
     def update_bot(self, bot_id: str, **fields: Any) -> Dict[str, Any]:
         unknown = set(fields) - set(BOT_FIELDS)
@@ -991,6 +1158,8 @@ class Database:
             return bot
         if "status" in fields and fields["status"] not in BOT_STATUSES:
             raise LedgerError(f"非法 Bot 状态 {fields['status']!r}")
+        if "webhook_secret" in fields and fields["webhook_secret"] not in (None, ""):
+            fields["webhook_secret"] = self._seal_secret(fields["webhook_secret"], WEBHOOK_SECRET_PURPOSE)
         assignments = ", ".join(f"{key} = ?" for key in fields)
         params = list(fields.values()) + [time.time(), bot_id]
         with self._lock:
@@ -1017,8 +1186,16 @@ class Database:
                     "guest_messages",
                     "negotiation_audit",
                     "calendar_cache",
+                    "bot_model_bindings",
+                    "agent_versions",
                 ):
                     self.conn.execute(f"DELETE FROM {table} WHERE bot_id = ?", (bot_id,))
+                self.conn.execute(
+                    "DELETE FROM tool_loop_events WHERE run_id IN "
+                    "(SELECT id FROM tool_loop_runs WHERE bot_id = ?)",
+                    (bot_id,),
+                )
+                self.conn.execute("DELETE FROM tool_loop_runs WHERE bot_id = ?", (bot_id,))
             else:
                 self.conn.execute(
                     "UPDATE bots SET status = 'deleted', updated_at = ? WHERE id = ?",
@@ -1073,6 +1250,396 @@ class Database:
             "revoked": token.startswith(REVOKED_TOKEN_PREFIX) or not token,
             "updated_at": float(bot.get("updated_at") or 0),
         }
+
+    # -------------------------------------------------- model providers
+    PROVIDER_FIELDS = ("name", "kind", "base_url", "model", "api_key", "enabled", "note",
+                       "last_probe_at", "last_probe_status")
+
+    def _provider_record(self, row: Any) -> Dict[str, Any]:
+        record = dict(row)
+        record["api_key"] = self._open_secret(record.get("api_key"), PROVIDER_KEY_PURPOSE)
+        record["enabled"] = bool(record.get("enabled"))
+        return record
+
+    def create_provider(
+        self,
+        name: str,
+        kind: str,
+        base_url: str,
+        *,
+        model: str = "",
+        api_key: str = "",
+        enabled: bool = True,
+        note: str = "",
+        provider_id: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        identifier = provider_id or new_provider_id()
+        name = str(name or "").strip()[:80]
+        kind = str(kind or "").strip().lower()
+        if not name:
+            raise LedgerError("Provider 必须有名称")
+        if kind not in PROVIDER_KINDS:
+            raise LedgerError(f"非法 Provider 类型 {kind!r}，可选 {PROVIDER_KINDS}")
+        if not str(base_url or "").strip():
+            raise LedgerError("Provider 缺少 base_url")
+        now = time.time()
+        with self._lock:
+            try:
+                self.conn.execute(
+                    """
+                    INSERT INTO model_providers (id, name, kind, base_url, model, api_key,
+                        enabled, note, created_at, updated_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        identifier,
+                        name,
+                        kind,
+                        str(base_url).strip()[:500],
+                        str(model or "").strip()[:120],
+                        self._seal_secret(api_key, PROVIDER_KEY_PURPOSE) or "",
+                        1 if enabled else 0,
+                        str(note or "")[:500],
+                        now,
+                        now,
+                    ),
+                )
+            except sqlite3.IntegrityError as exc:
+                raise LedgerError(f"Provider 名称 {name!r} 已被占用") from exc
+        record = self.get_provider(identifier)
+        assert record is not None
+        return record
+
+    def get_provider(self, provider_id: str) -> Optional[Dict[str, Any]]:
+        with self._lock:
+            row = self.conn.execute(
+                "SELECT * FROM model_providers WHERE id = ?", (str(provider_id or ""),)
+            ).fetchone()
+        return self._provider_record(row) if row else None
+
+    def list_providers(self) -> List[Dict[str, Any]]:
+        with self._lock:
+            rows = _rows(self.conn.execute("SELECT * FROM model_providers ORDER BY created_at, id"))
+        return [self._provider_record(row) for row in rows]
+
+    def update_provider(self, provider_id: str, **fields: Any) -> Dict[str, Any]:
+        unknown = set(fields) - set(self.PROVIDER_FIELDS)
+        if unknown:
+            raise LedgerError(f"model_providers 不接受字段 {sorted(unknown)}")
+        if not fields:
+            record = self.get_provider(provider_id)
+            if record is None:
+                raise LedgerError(f"Provider {provider_id} 不存在")
+            return record
+        if "kind" in fields:
+            fields["kind"] = str(fields["kind"] or "").strip().lower()
+            if fields["kind"] not in PROVIDER_KINDS:
+                raise LedgerError(f"非法 Provider 类型 {fields['kind']!r}")
+        if "enabled" in fields:
+            fields["enabled"] = 1 if fields["enabled"] else 0
+        if "api_key" in fields:
+            fields["api_key"] = self._seal_secret(fields["api_key"], PROVIDER_KEY_PURPOSE) or ""
+        if "name" in fields:
+            fields["name"] = str(fields["name"] or "").strip()[:80]
+            if not fields["name"]:
+                raise LedgerError("Provider 必须有名称")
+        if "base_url" in fields:
+            fields["base_url"] = str(fields["base_url"] or "").strip()[:500]
+            if not fields["base_url"]:
+                raise LedgerError("Provider 缺少 base_url")
+        assignments = ", ".join(f"{key} = ?" for key in fields)
+        params = list(fields.values()) + [time.time(), str(provider_id or "")]
+        with self._lock:
+            try:
+                cursor = self.conn.execute(
+                    f"UPDATE model_providers SET {assignments}, updated_at = ? WHERE id = ?", params
+                )
+            except sqlite3.IntegrityError as exc:
+                raise LedgerError("Provider 名称已被占用") from exc
+            if cursor.rowcount == 0:
+                raise LedgerError(f"Provider {provider_id} 不存在")
+        record = self.get_provider(provider_id)
+        assert record is not None
+        return record
+
+    def delete_provider(self, provider_id: str) -> bool:
+        identifier = str(provider_id or "")
+        now = time.time()
+        with self._lock:
+            self.conn.execute(
+                "UPDATE bot_model_bindings SET primary_id = '', updated_at = ? WHERE primary_id = ?",
+                (now, identifier),
+            )
+            self.conn.execute(
+                "UPDATE bot_model_bindings SET fallback_id = '', updated_at = ? WHERE fallback_id = ?",
+                (now, identifier),
+            )
+            cursor = self.conn.execute("DELETE FROM model_providers WHERE id = ?", (identifier,))
+        return cursor.rowcount > 0
+
+    def get_model_binding(self, bot_id: str) -> Dict[str, Any]:
+        with self._lock:
+            row = self.conn.execute(
+                "SELECT * FROM bot_model_bindings WHERE bot_id = ?", (str(bot_id or ""),)
+            ).fetchone()
+        if row is None:
+            return {"bot_id": str(bot_id or ""), "primary_id": "", "fallback_id": "", "updated_at": 0.0}
+        return dict(row)
+
+    def set_model_binding(
+        self, bot_id: str, *, primary_id: str = "", fallback_id: str = ""
+    ) -> Dict[str, Any]:
+        bot = self.get_bot(bot_id)
+        if bot is None:
+            raise LedgerError(f"Bot {bot_id} 不存在")
+        if primary_id and primary_id == fallback_id:
+            raise LedgerError("主用与备用 Provider 不能是同一个")
+        now = time.time()
+        with self._lock:
+            self.conn.execute(
+                """
+                INSERT INTO bot_model_bindings (bot_id, primary_id, fallback_id, updated_at)
+                VALUES (?, ?, ?, ?)
+                ON CONFLICT (bot_id) DO UPDATE SET
+                    primary_id = excluded.primary_id,
+                    fallback_id = excluded.fallback_id,
+                    updated_at = excluded.updated_at
+                """,
+                (str(bot_id), str(primary_id or ""), str(fallback_id or ""), now),
+            )
+        return self.get_model_binding(bot_id)
+
+    # ------------------------------------------------------ agent versions
+    def add_agent_version(
+        self,
+        bot_id: str,
+        digest: str,
+        snapshot: Dict[str, Any],
+        *,
+        note: str = "",
+    ) -> Dict[str, Any]:
+        """Append one immutable snapshot; ``version`` is per-Bot and strictly increasing."""
+        payload = _json_dump(snapshot, label="Agent 版本快照")
+        wanted_digest = str(digest or "").strip()
+        if not re.fullmatch(r"[0-9a-f]{64}", wanted_digest):
+            raise LedgerError("Agent 版本摘要必须是 sha256")
+        if self.get_bot(bot_id) is None:
+            raise LedgerError(f"Bot {bot_id} 不存在")
+        for _ in range(8):
+            with self._lock:
+                row = self.conn.execute(
+                    "SELECT COALESCE(MAX(version), 0) AS latest FROM agent_versions WHERE bot_id = ?",
+                    (str(bot_id),),
+                ).fetchone()
+                version = int(row["latest"] or 0) + 1
+                try:
+                    self.conn.execute(
+                        """
+                        INSERT INTO agent_versions (bot_id, version, digest, note, snapshot, created_at)
+                        VALUES (?, ?, ?, ?, ?, ?)
+                        """,
+                        (str(bot_id), version, wanted_digest, str(note or "")[:240], payload,
+                         time.time()),
+                    )
+                except sqlite3.IntegrityError:
+                    continue
+            record = self.get_agent_version(bot_id, version)
+            assert record is not None
+            return record
+        raise LedgerError("Agent 版本号并发冲突，请重试")
+
+    @staticmethod
+    def _agent_version_record(row: Any, *, include_snapshot: bool = True) -> Dict[str, Any]:
+        record = dict(row)
+        if include_snapshot:
+            record["snapshot"] = _json_load(record.get("snapshot"), {})
+        else:
+            record.pop("snapshot", None)
+        return record
+
+    def get_agent_version(self, bot_id: str, version: int) -> Optional[Dict[str, Any]]:
+        with self._lock:
+            row = self.conn.execute(
+                "SELECT * FROM agent_versions WHERE bot_id = ? AND version = ?",
+                (str(bot_id), int(version)),
+            ).fetchone()
+        return self._agent_version_record(row) if row else None
+
+    def latest_agent_version(self, bot_id: str) -> Optional[Dict[str, Any]]:
+        with self._lock:
+            row = self.conn.execute(
+                "SELECT * FROM agent_versions WHERE bot_id = ? ORDER BY version DESC LIMIT 1",
+                (str(bot_id),),
+            ).fetchone()
+        return self._agent_version_record(row) if row else None
+
+    def list_agent_versions(self, bot_id: str, *, limit: int = 100) -> List[Dict[str, Any]]:
+        limit = max(1, min(int(limit), 500))
+        with self._lock:
+            rows = _rows(self.conn.execute(
+                "SELECT * FROM agent_versions WHERE bot_id = ? ORDER BY version DESC LIMIT ?",
+                (str(bot_id), limit),
+            ))
+        return [self._agent_version_record(row, include_snapshot=False) for row in rows]
+
+    # -------------------------------------------------------- tool loop runs
+    TOOL_RUN_FIELDS = ("status", "steps_used", "pending_request", "state", "final_digest",
+                       "error", "provider_id", "model")
+
+    @staticmethod
+    def _tool_loop_run_record(row: Any) -> Dict[str, Any]:
+        record = dict(row)
+        record["state"] = _json_load(record.get("state"), {})
+        return record
+
+    def create_tool_loop_run(
+        self,
+        bot_id: str,
+        objective: str,
+        *,
+        correlation_id: str = "",
+        max_steps: int = 6,
+        provider_id: str = "",
+        model: str = "",
+        run_id: Optional[str] = None,
+        state: Optional[Dict[str, Any]] = None,
+    ) -> Dict[str, Any]:
+        if self.get_bot(bot_id) is None:
+            raise LedgerError(f"Bot {bot_id} 不存在")
+        identifier = run_id or new_tool_run_id()
+        now = time.time()
+        with self._lock:
+            self.conn.execute(
+                """
+                INSERT INTO tool_loop_runs (id, bot_id, correlation_id, objective, status,
+                    steps_used, max_steps, provider_id, model, state, created_at, updated_at)
+                VALUES (?, ?, ?, ?, 'running', 0, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    identifier,
+                    str(bot_id),
+                    str(correlation_id or "")[:64],
+                    str(objective or "")[:4000],
+                    max(1, min(int(max_steps), 12)),
+                    str(provider_id or "")[:64],
+                    str(model or "")[:120],
+                    _json_dump(state or {}, label="工具循环状态"),
+                    now,
+                    now,
+                ),
+            )
+        record = self.get_tool_loop_run(identifier)
+        assert record is not None
+        return record
+
+    def get_tool_loop_run(self, run_id: str) -> Optional[Dict[str, Any]]:
+        with self._lock:
+            row = self.conn.execute(
+                "SELECT * FROM tool_loop_runs WHERE id = ?", (str(run_id or ""),)
+            ).fetchone()
+        return self._tool_loop_run_record(row) if row else None
+
+    def update_tool_loop_run(self, run_id: str, **fields: Any) -> Dict[str, Any]:
+        unknown = set(fields) - set(self.TOOL_RUN_FIELDS)
+        if unknown:
+            raise LedgerError(f"tool_loop_runs 不接受字段 {sorted(unknown)}")
+        if not fields:
+            record = self.get_tool_loop_run(run_id)
+            if record is None:
+                raise LedgerError(f"工具循环 {run_id} 不存在")
+            return record
+        if "status" in fields and fields["status"] not in TOOL_LOOP_STATUSES:
+            raise LedgerError(f"非法工具循环状态 {fields['status']!r}")
+        if "state" in fields and not isinstance(fields["state"], str):
+            fields["state"] = _json_dump(fields["state"], label="工具循环状态")
+        if "steps_used" in fields:
+            fields["steps_used"] = max(0, int(fields["steps_used"]))
+        assignments = ", ".join(f"{key} = ?" for key in fields)
+        params = list(fields.values()) + [time.time(), str(run_id or "")]
+        with self._lock:
+            cursor = self.conn.execute(
+                f"UPDATE tool_loop_runs SET {assignments}, updated_at = ? WHERE id = ?", params
+            )
+            if cursor.rowcount == 0:
+                raise LedgerError(f"工具循环 {run_id} 不存在")
+        record = self.get_tool_loop_run(run_id)
+        assert record is not None
+        return record
+
+    def list_tool_loop_runs(
+        self,
+        *,
+        correlation_id: Optional[str] = None,
+        bot_id: Optional[str] = None,
+        limit: int = 100,
+    ) -> List[Dict[str, Any]]:
+        clauses: List[str] = []
+        params: List[Any] = []
+        if correlation_id is not None:
+            clauses.append("correlation_id = ?")
+            params.append(str(correlation_id))
+        if bot_id is not None:
+            clauses.append("bot_id = ?")
+            params.append(str(bot_id))
+        where = (" WHERE " + " AND ".join(clauses)) if clauses else ""
+        limit = max(1, min(int(limit), 500))
+        with self._lock:
+            rows = _rows(self.conn.execute(
+                f"SELECT * FROM tool_loop_runs{where} ORDER BY created_at ASC LIMIT ?",
+                params + [limit],
+            ))
+        return [self._tool_loop_run_record(row) for row in rows]
+
+    def add_tool_loop_event(
+        self,
+        run_id: str,
+        kind: str,
+        *,
+        tool: str = "",
+        capability: str = "",
+        reason: str = "",
+        payload: Optional[Dict[str, Any]] = None,
+        digest: str = "",
+        ts: Optional[float] = None,
+    ) -> Dict[str, Any]:
+        if kind not in TOOL_LOOP_EVENT_KINDS:
+            raise LedgerError(f"非法工具循环事件 {kind!r}")
+        with self._lock:
+            row = self.conn.execute(
+                "SELECT COALESCE(MAX(seq), 0) AS seq FROM tool_loop_events WHERE run_id = ?",
+                (str(run_id),),
+            ).fetchone()
+            seq = int(row["seq"] or 0) + 1
+            self.conn.execute(
+                """
+                INSERT INTO tool_loop_events (run_id, seq, kind, tool, capability, reason,
+                    digest, payload, ts)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    str(run_id),
+                    seq,
+                    kind,
+                    str(tool or "")[:64],
+                    str(capability or "")[:96],
+                    str(reason or "")[:120],
+                    str(digest or "")[:64],
+                    _json_dump(payload or {}, label="工具循环事件"),
+                    float(ts if ts is not None else time.time()),
+                ),
+            )
+        events = self.list_tool_loop_events(run_id)
+        return events[-1]
+
+    def list_tool_loop_events(self, run_id: str) -> List[Dict[str, Any]]:
+        with self._lock:
+            rows = _rows(self.conn.execute(
+                "SELECT * FROM tool_loop_events WHERE run_id = ? ORDER BY seq ASC",
+                (str(run_id),),
+            ))
+        for row in rows:
+            row["payload"] = _json_load(row.get("payload"), {})
+        return rows
 
     # ---------------------------------------------------------- admin audit
     def record_admin_action(
