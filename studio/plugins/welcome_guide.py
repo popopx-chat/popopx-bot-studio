@@ -52,6 +52,7 @@ class WelcomeGuidePlugin(StudioPlugin):
     )
     priority = 20
     scope = "message"
+    capabilities = ("message.read", "message.reply")
     #: 启用时该 Bot 的消息正文只记长度标记（网关据此脱敏）。
     log_retention = "zero_retention"
     config_fields = [

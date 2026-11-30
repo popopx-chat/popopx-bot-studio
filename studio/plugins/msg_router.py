@@ -137,6 +137,7 @@ class MsgRouterPlugin(StudioPlugin):
     description = "插件级跨会话/跨群路由：客户单聊按关键词建工单转群，群内以工单号回帖自动转回客户"
     priority = 65
     scope = "message"
+    capabilities = ("message.read", "message.reply", "message.forward", "ticket.reply")
 
     config_fields = [
         {"key": "enabled", "type": "bool", "label": "启用插件 / Master switch"},

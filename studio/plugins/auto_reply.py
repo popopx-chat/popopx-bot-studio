@@ -128,6 +128,7 @@ class AutoReplyPlugin(StudioPlugin):
     description = "关键词与指令自动回复、多级指令菜单、定时公告群发（规则存插件 config，UI 可编辑）"
     priority = 60
     scope = "message"
+    capabilities = ("message.read", "message.reply")
 
     config_fields = [
         {"key": "enabled", "type": "bool", "label": "启用插件 / Master switch"},
@@ -399,6 +400,13 @@ class AutoReplyPlugin(StudioPlugin):
 
     # ------------------------------------------------------------- announcements
     async def _broadcast(self, text: str, cfg: Dict[str, Any], bot_id: str, context: Any) -> int:
+        dispatcher = getattr(context, "dispatcher", None)
+        if dispatcher is not None:
+            decision = dispatcher.authorize("message.reply", bot_id=bot_id)
+            if not decision.allowed:
+                self.denied += 1
+                log.warning("[auto_reply] %s: announcement denied (%s)", bot_id, decision.reason)
+                return 0
         targets = self._target_rows(as_list(cfg.get("announce_targets")), bot_id, context)
         body = self._announce_body(text, cfg, bot_id, context)[:MAX_TEXT]
         delivered = 0

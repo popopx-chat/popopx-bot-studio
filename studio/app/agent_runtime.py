@@ -98,6 +98,13 @@ PROPOSE_RESCHEDULE = "calendar.propose_reschedule"
 PROPOSE_CANCEL = "calendar.propose_cancel"
 SUMMARIZE_FILE = "workspace.summarize_file"
 TOOL_NAMES = (GET_AVAILABILITY, PROPOSE_CREATE, PROPOSE_RESCHEDULE, PROPOSE_CANCEL, SUMMARIZE_FILE)
+#: 工具意图 → 能力名。文件读取带具体路径，另行在 :meth:`AgentRuntime._summarize` 验权。
+TOOL_CAPABILITIES = {
+    GET_AVAILABILITY: "calendar.read",
+    PROPOSE_CREATE: "calendar.propose",
+    PROPOSE_RESCHEDULE: "calendar.propose",
+    PROPOSE_CANCEL: "calendar.propose",
+}
 
 CARD_TTL_SECONDS = 1800.0
 PEERS_FILE_NAME = "peers.json"
@@ -153,6 +160,8 @@ class ExecutionProfile:
     allowed_paths: List[str] = field(default_factory=list)
     allowed_commands: List[str] = field(default_factory=list)
     allowed_domains: List[str] = field(default_factory=list)
+    allowed_capabilities: List[str] = field(default_factory=list)
+    denied_capabilities: List[str] = field(default_factory=list)
     browser: List[str] = field(default_factory=list)
 
     @property
@@ -180,6 +189,8 @@ class ExecutionProfile:
             allowed_paths=list(permissions["allowed_paths"]),
             allowed_commands=list(permissions["allowed_commands"]),
             allowed_domains=list(permissions["allowed_domains"]),
+            allowed_capabilities=list(permissions["allowed_capabilities"]),
+            denied_capabilities=list(permissions["denied_capabilities"]),
             browser=list(permissions["browser"]),
         )
 
@@ -201,6 +212,8 @@ class ExecutionProfile:
                 "allowed_paths": list(self.allowed_paths),
                 "allowed_commands": list(self.allowed_commands),
                 "allowed_domains": list(self.allowed_domains),
+                "allowed_capabilities": list(self.allowed_capabilities),
+                "denied_capabilities": list(self.denied_capabilities),
             },
         }
 
@@ -473,6 +486,8 @@ class AgentRuntime:
         self._peers: Dict[str, Dict[str, Peer]] = {}
         self._loop: Optional[asyncio.AbstractEventLoop] = None
         self._task_orchestrator: Any = None
+        #: 统一能力闸门。独立构造（自检/宿主）时为 ``None``，保持旧行为。
+        self.dispatcher: Any = None
         #: 推过审批卡的任务 → 卡片 id。任务落定后就地改写同一张卡片，而不是再冒一个新气泡。
         self._task_cards: Dict[str, str] = {}
         #: 任务 id → 首次签名回执绑定的 Ed25519 公钥；同一任务换钥视为冒充。
@@ -496,6 +511,7 @@ class AgentRuntime:
             "task_choices": 0,
             "im_inbound": 0,
             "im_outbound_queued": 0,
+            "capability_denied": 0,
         }
         self.errors: List[Dict[str, Any]] = []
 
@@ -1201,6 +1217,16 @@ class AgentRuntime:
     ) -> bool:
         if self.sender is None or not chat_ref or (not text and content is None):
             return False
+        if self.dispatcher is not None:
+            decision = self.dispatcher.authorize("message.reply", bot_id=bot_id)
+            if not decision.allowed:
+                self._counts["capability_denied"] += 1
+                self._audit(
+                    "orchestrator", "capability_denied", bot_id=bot_id, level="warn",
+                    detail="message.reply",
+                    data={"capability": "message.reply", "reason": decision.reason, "tool": "send"},
+                )
+                return False
         try:
             await self.sender(bot_id, chat_ref, text, content=content, file_path=file_path)
             return True
@@ -1409,6 +1435,11 @@ class AgentRuntime:
         call = self._pick(extraction, cfg["min_confidence"])
         if call is None:
             return None
+        # 抽取层只负责「听懂了要做什么」；能不能做由统一闸门按画像判定。
+        # 拒绝发生在任何日历/文件/外发动作之前，回复留空表示不打扰对方。
+        denial = self._authorize_tool(bot_id, TOOL_CAPABILITIES.get(call.name, ""), call.name)
+        if denial is not None:
+            return denial
         actor = {
             "bot_id": bot_id,
             "chat_ref": chat_ref,
@@ -1442,6 +1473,31 @@ class AgentRuntime:
             if call.name in TOOL_NAMES and float(call.confidence) >= min_confidence:
                 return call
         return None
+
+    def _capability_denied(self, bot_id: str, capability: str, reason: str, *, tool: str = "",
+                           detail: str = "") -> Dict[str, Any]:
+        """统一拒绝出口：计数 + 审计 + 空回复决策（handled 以阻断后续插件代答）。"""
+        self._counts["capability_denied"] += 1
+        self._audit(
+            "orchestrator",
+            "capability_denied",
+            bot_id=bot_id,
+            level="warn",
+            detail=capability or "unknown",
+            data={"capability": capability, "reason": reason, "tool": tool, "detail": detail[:120]},
+        )
+        return _decision(
+            "capability_denied", "", reason=reason or "denied",
+            capability=capability, tool=tool,
+        )
+
+    def _authorize_tool(self, bot_id: str, capability: str, tool: str) -> Optional[Dict[str, Any]]:
+        if self.dispatcher is None or not capability:
+            return None
+        decision = self.dispatcher.authorize(capability, bot_id=bot_id)
+        if decision.allowed:
+            return None
+        return self._capability_denied(bot_id, capability, decision.reason, tool=tool)
 
     def _audit_needle(self, bot_id: str, chat_ref: str, extraction: Extraction) -> None:
         if self.db is None or not extraction.calls:
@@ -1661,6 +1717,12 @@ class AgentRuntime:
         allowed_paths = list((profile.get("permissions") or {}).get("allowed_paths") or ())
         ref = str(args.get("file_ref") or args.get("file_name") or "")
         max_items = int(min(MAX_SUMMARY_ITEMS, max(1, _number(args.get("max_items"), 6))))
+        paths = BotPaths.for_bot(self.settings, bot_id)
+        files_dir = str(paths.files_dir)
+        # 显式拒绝必须在读取磁盘之前生效；资源类默认拒绝走下面的白名单/审批路径。
+        if self.dispatcher is not None and self.dispatcher.denied_in_profile("file.read", bot_id=bot_id):
+            return self._capability_denied(bot_id, "file.read", "explicitly_denied",
+                                           tool=SUMMARIZE_FILE)
         facts = summarize_workspace_file(
             self.settings,
             bot_id,
@@ -1676,9 +1738,18 @@ class AgentRuntime:
                 str(facts.get("path") or ""),
                 operation="read",
                 source="workspace.summarize_file",
-                base_dir=BotPaths.for_bot(self.settings, bot_id).root,
+                base_dir=paths.root,
             )
             if decision.get("allowed"):
+                if self.dispatcher is not None:
+                    granted = self.dispatcher.authorize(
+                        "file.read", bot_id=bot_id, proof=("resource_gate",),
+                        target=str(facts.get("path") or ""), base_dir=files_dir,
+                        implicit_paths=[files_dir],
+                    )
+                    if not granted.allowed:
+                        return self._capability_denied(bot_id, "file.read", granted.reason,
+                                                       tool=SUMMARIZE_FILE)
                 facts = summarize_workspace_file(
                     self.settings,
                     bot_id,
@@ -1707,6 +1778,16 @@ class AgentRuntime:
                 f"{translate('admin', locale, 'agent_file_available', files=files)}"
             )
             return _decision("summarize_empty", reply, reason=_clean(facts.get("reason"), 24))
+        if self.dispatcher is not None:
+            # 策略与闸门各算一次：文件助手认为可读，闸门仍按同一份画像复核最终路径。
+            resolved = str(facts.get("path") or (paths.files_dir / str(facts["file_name"])))
+            checked = self.dispatcher.authorize(
+                "file.read", bot_id=bot_id, target=resolved, base_dir=files_dir,
+                implicit_paths=[files_dir],
+            )
+            if not checked.allowed:
+                return self._capability_denied(bot_id, "file.read", checked.reason,
+                                               tool=SUMMARIZE_FILE)
         return _decision(
             "summarize",
             await self.compose("meeting_summary", facts, locale),
@@ -3262,6 +3343,7 @@ def summarize_workspace_file(
             break
     return {
         "ok": True,
+        "path": str(resolved),
         "file_name": sanitize_untrusted_text(resolved.name, max_chars=120),
         "kind": sanitize_untrusted_text(resolved.suffix.lstrip(".").lower(), max_chars=16) or "text",
         "headline": sanitize_untrusted_text(headline, max_chars=280),

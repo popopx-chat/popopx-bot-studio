@@ -141,6 +141,7 @@ class LLMBridgePlugin(StudioPlugin):
     description = "OpenAI 兼容 /chat/completions 桥接，自定义 Base URL/Key/Model/System Prompt 与会话上下文记忆"
     priority = 80
     scope = "message"
+    capabilities = ("message.read", "message.reply")
 
     config_fields = [
         {"key": "enabled", "type": "bool", "label": "启用插件 / Master switch"},
@@ -231,8 +232,12 @@ class LLMBridgePlugin(StudioPlugin):
         cap = max(2, int(as_number(context.config_value("max_context_messages"), 10.0)))
         limit = max(64, int(as_number(context.config_value("max_input_chars"), 2000.0)))
         key = (bot_id, chat_ref or sender)
-        self._history.turn_cap = cap
         history = self._history.get(key)
+        if not context.authorize("network.request", target=str(context.config_value("base_url", "") or "")):
+            # 出网是敏感工具：没写进 allowed_domains（也不在本机回环）就不发请求，
+            # 更不把用户这一轮留在上下文里。
+            return self._failed(key, history, context, "capability_denied: network.request")
+        self._history.turn_cap = cap
         history.append({"role": "user", "content": text[:limit]})
         history = history[-cap:]
         messages: List[Dict[str, str]] = []

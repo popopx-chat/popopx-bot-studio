@@ -117,6 +117,8 @@ class PluginContext:
     config: Dict[str, Any] = field(default_factory=dict)
     clock: Callable[[], float] = time.time
     bot_id: str = ""
+    #: 统一能力闸门。为 ``None`` 时（独立构造的测试/旧路径）不额外拦截。
+    dispatcher: Any = None
 
     def config_value(self, key: str, default: Any = None) -> Any:
         value = self.config.get(key, default)
@@ -127,6 +129,15 @@ class PluginContext:
         if missing:
             raise PluginError(f"插件配置缺少必填项：{missing}")
         return tuple(str(self.config[key]) for key in keys)
+
+    def authorize(self, capability: str, *, target: str = "", proof: Tuple[str, ...] = ()) -> bool:
+        """调用外部资源前再验一次权。无 dispatcher 时保持旧行为（放行）。"""
+        if self.dispatcher is None:
+            return True
+        decision = self.dispatcher.authorize(
+            capability, bot_id=self.bot_id, target=target, proof=proof
+        )
+        return bool(decision.allowed)
 
 
 class StudioPlugin:
@@ -142,6 +153,9 @@ class StudioPlugin:
     default_config: Dict[str, Any] = {}
     #: ``zero_retention`` 让网关把该 Bot 的消息正文只记长度标记。
     log_retention = "full"
+    #: 该插件真正会调用的工具类。空元组 = 只在总线内做通信，不碰外部资源。
+    #: 分发前由 :class:`app.capability_dispatcher.CapabilityDispatcher` 逐项验权。
+    capabilities: Tuple[str, ...] = ()
 
     def __init__(self) -> None:
         if not self.plugin_id:
@@ -153,6 +167,7 @@ class StudioPlugin:
         self.errors = 0
         self.processed = 0
         self.replied = 0
+        self.denied = 0
         self.loaded_at = 0.0
         self._tick_task: Optional[asyncio.Task] = None
 
@@ -200,10 +215,12 @@ class StudioPlugin:
             "description": self.description,
             "priority": self.priority,
             "scope": self.scope,
+            "capabilities": list(self.capabilities),
             "enabled": self.enabled,
             "loaded": self.loaded,
             "processed": self.processed,
             "replied": self.replied,
+            "denied": self.denied,
             "errors": self.errors,
             "last_error": self.last_error,
             "config_fields": self.config_fields,
@@ -262,6 +279,9 @@ class PluginManager:
         self.module_paths: Dict[str, Path] = {}
         self.failures: Dict[str, str] = {}
         self.dispatches = 0
+        self.denied = 0
+        #: 统一能力闸门；:func:`app.main.build_stack` 注入，未注入时保持旧行为。
+        self.dispatcher: Any = None
         self._tick_task: Optional[asyncio.Task] = None
         self._stopping = False
 
@@ -314,6 +334,7 @@ class PluginManager:
             db=self.db,
             config=plugin.merged_config(merged),
             bot_id=bot_id,
+            dispatcher=self.dispatcher,
         )
 
     def log_retention(self, bot_id: str = "") -> str:
@@ -389,11 +410,41 @@ class PluginManager:
             key=lambda plugin: (plugin.priority, plugin.plugin_id),
         )
 
+    def _deny_plugin(self, plugin: StudioPlugin, bot_id: str, decision: Any,
+                     *, sender: str = "") -> None:
+        """记一次插件级拒绝：只留能力名/原因码，不写正文与目标。"""
+        plugin.denied += 1
+        self.denied += 1
+        capability = getattr(decision, "capability", "") or "unknown"
+        reason = getattr(decision, "reason", "") or "denied"
+        plugin.last_error = f"capability_denied: {capability} ({reason})"
+        try:
+            self.db.log_message(
+                bot_id, "out", plugin_id=plugin.plugin_id, status="denied",
+                text="", error=plugin.last_error, sender=sender,
+            )
+        except Exception:  # noqa: BLE001 - 审计失败不能反过来放行
+            pass
+
+    def _authorize_plugin(self, plugin: StudioPlugin, bot_id: str, *, sender: str = "") -> bool:
+        if self.dispatcher is None:
+            return True
+        allowed, decisions = self.dispatcher.authorize_plugin(plugin, bot_id=bot_id)
+        if allowed:
+            return True
+        denied = next((item for item in decisions if not item.allowed), None)
+        self._deny_plugin(plugin, bot_id, denied, sender=sender)
+        return False
+
     async def handle_message(self, event: Any, *, bot_id: str) -> List[Tuple[str, PluginResult]]:
         """Run every enabled plugin for one message until one handles it."""
         self.dispatches += 1
         outcomes: List[Tuple[str, PluginResult]] = []
+        sender = getattr(event, "sender", "")
         for plugin in self.ordered(bot_id):
+            if not self._authorize_plugin(plugin, bot_id, sender=sender):
+                outcomes.append((plugin.plugin_id, PASS))
+                continue
             try:
                 result = await plugin.on_message(event, self._context(plugin, bot_id))
             except Exception as exc:
@@ -416,6 +467,8 @@ class PluginManager:
 
     async def handle_event(self, frame: Any, *, bot_id: str) -> None:
         for plugin in self.ordered(bot_id):
+            if not self._authorize_plugin(plugin, bot_id):
+                continue
             try:
                 await plugin.on_event(frame, self._context(plugin, bot_id))
             except Exception as exc:
@@ -426,6 +479,8 @@ class PluginManager:
         """Deliver one inbound webhook to whichever plugin claims the secret."""
         for plugin in self.ordered(bot_id):
             if "on_hook" not in type(plugin).__dict__ and not hasattr(plugin, "on_hook"):
+                continue
+            if not self._authorize_plugin(plugin, bot_id):
                 continue
             try:
                 result = await plugin.on_hook(bot_id, secret, payload, self._context(plugin, bot_id))
@@ -490,6 +545,7 @@ class PluginManager:
             ],
             "failures": dict(self.failures),
             "dispatches": self.dispatches,
+            "denied": self.denied,
         }
 
     def _masked_config(self, plugin: StudioPlugin) -> Dict[str, Any]:

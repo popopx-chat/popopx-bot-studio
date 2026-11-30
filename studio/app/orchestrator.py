@@ -82,6 +82,7 @@ REASONS = (
     "no_targets",
     "fanout_limit",
     "not_found",
+    "capability_denied",
 )
 
 #: 单个能力允许声明的入参上限（字符数）。扇出时按最紧的一条算总预算。
@@ -108,6 +109,8 @@ PROFILE_FIELD_MAX = 64
 PROFILE_LIST_MAX = 32
 #: 资源白名单的单项上限：路径/命令/域名比展示字段长，64 字符会截断真实路径。
 PROFILE_RESOURCE_MAX = 512
+#: 能力名的单项上限。和 :data:`app.capability_dispatcher.CAPABILITY_MAX` 对齐。
+PROFILE_CAPABILITY_MAX = 96
 
 #: 内置能力的入参规格。``required`` 缺一项就是 ``bad_args``，多一项未知键也是 ——
 #: 未知键往往意味着调用方拼错了名字，静默吞掉只会让结果看着像"它真的这么回"。
@@ -300,6 +303,14 @@ def normalize_profile(raw: Optional[Mapping[str, Any]]) -> Dict[str, Any]:
         if "allowed_commands" in permissions
         else _profile_list(permissions.get("commands"), item_max=PROFILE_RESOURCE_MAX)
     )
+    # 逐工具能力授权是独立于资源白名单的第二根轴：资源白名单说"能碰哪份文件"，
+    # 这里说"这个插件/工具类整体允不允许"。写与敏感类默认拒绝。
+    allowed_capabilities = _profile_list(
+        permissions.get("allowed_capabilities"), item_max=PROFILE_CAPABILITY_MAX
+    )
+    denied_capabilities = _profile_list(
+        permissions.get("denied_capabilities"), item_max=PROFILE_CAPABILITY_MAX
+    )
     return {
         "compute": {
             "preferred_node": _clean(compute.get("preferred_node"), PROFILE_FIELD_MAX),
@@ -317,6 +328,8 @@ def normalize_profile(raw: Optional[Mapping[str, Any]]) -> Dict[str, Any]:
             "allowed_paths": paths,
             "allowed_commands": commands,
             "allowed_domains": domains,
+            "allowed_capabilities": allowed_capabilities,
+            "denied_capabilities": denied_capabilities,
         },
     }
 
@@ -343,6 +356,8 @@ class Orchestrator:
         self._hook_profile: Optional[Callable[[str], Mapping[str, Any]]] = None
         self._hook_cleanup: Optional[Callable[[Mapping[str, Any]], Mapping[str, Any]]] = None
         self._hook_state: Optional[Callable[[Mapping[str, Any]], Any]] = None
+        #: 统一能力闸门。没有注入时沿用「授权行 + 跳数」这一层既有闸。
+        self.dispatcher: Any = None
         #: 观测计数，只用于面板与自检，不作为权限依据。
         self.stats: Dict[str, int] = {
             "dispatched": 0,
@@ -979,6 +994,12 @@ class Orchestrator:
             grant = self._find_grant(origin, target, capability)
         if grant is None:
             return ("no_grant", f"{origin}→{target}:{capability} 无生效授权")
+        # 「模型/调用方想派活」与「系统允许这位发起 Bot 派活」是两件事：授权行只证明
+        # 目标与能力被允许，发起方画像仍可显式拒绝跨 Bot 调用（默认拒绝的敏感层）。
+        if self.dispatcher is not None:
+            decision = self.dispatcher.authorize("agent.dispatch", bot_id=origin, proof=("grant",))
+            if not decision.allowed:
+                return ("capability_denied", f"{capability}:{decision.reason}")
         if hops > int(grant["max_hops"]):
             return ("hop_budget", f"hops {hops} > {grant['max_hops']}")
         if int(grant["max_hops"]) > MAX_TASK_HOPS:

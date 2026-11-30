@@ -219,6 +219,7 @@ class WebhookRelayPlugin(StudioPlugin):
     description = "外部监控 POST /api/v1/hooks/<bot>/<secret> 告警推送到群组/联系人；入站消息回调 Bot 的 webhook_url"
     priority = 40
     scope = "message"
+    capabilities = ("plugin.hook", "message.forward")
 
     config_fields = [
         {"key": "enabled", "type": "bool", "label": "启用插件 / Master switch"},
@@ -430,6 +431,10 @@ class WebhookRelayPlugin(StudioPlugin):
             "text": message.text[:4000],
             "ts": message.ts or float(context.clock()),
         }, ensure_ascii=False, separators=(",", ":"))
+        if not context.authorize("network.request", target=url):
+            # 外网回调是敏感出网：画像没列这个域名就不发，消息照常交给后续插件。
+            self._dropped += 1
+            return PASS
         timeout = max(1.0, as_number(context.config_value("outbound_timeout_seconds"), 5.0))
         self._notify(message.bot_id, message.chat_ref, url, payload, secret, timeout, context)
         return PASS

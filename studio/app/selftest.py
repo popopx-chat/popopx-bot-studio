@@ -1,11 +1,11 @@
 """``python3 -m app.main --self-test`` 的全量自检运行器。
 
-分组设计（31 组，按运行顺序；权威清单见文件末尾的 ``SELF_TEST_GROUPS``）：
+分组设计（32 组，按运行顺序；权威清单见文件末尾的 ``SELF_TEST_GROUPS``）：
 配置与权限、SQLite 账本、WebSocket 协议帧、进程监督、开通初始化、规则引擎、
 路由引擎、网关管线、插件总线、预设模板与破冰引导、开发者 Open API、Web 后台、
 i18n 完整性、Web 实时链路、隐私邀请链接、跨 Agent 编排、二维码诊断降级、冷备往返、
 生态卡片、.ics、安装脚本与交付物纪律、Mac 节点、A2A、访客门户、替身引擎与替身面板、
-安全边界、工作流画布、双人日程协商、外部 IM 官方桥接。
+安全边界、工作流画布、双人日程协商、外部 IM 官方桥接、治理闸门与审计。
 
 自检只依赖 ``studio/tests/fake_popopx_cli.py``（一个同样讲真协议的本地替身），
 因此不需要真实的 ``popopx-cli``，也不会连接任何 SMP 服务器。
@@ -4422,7 +4422,7 @@ def group_agent_ledger(test: SelfTest, h: Harness) -> None:
     t = test
     db = h.database("agent_ledger")
 
-    t.eq("账本 schema 版本推进到 9", SCHEMA_VERSION, 9)
+    t.eq("账本 schema 版本推进到 10", SCHEMA_VERSION, 10)
     tables = {row["name"] for row in db.conn.execute(
         "SELECT name FROM sqlite_master WHERE type = 'table'")}
     t.eq("v5 的六张表全部建成", [x for x in AGENT_TABLES if x not in tables], [])
@@ -4432,9 +4432,9 @@ def group_agent_ledger(test: SelfTest, h: Harness) -> None:
         "OR name LIKE 'idx_negot%' OR name LIKE 'idx_cal%')")}
     t.check("v5 建了配套索引", len(indexes) >= 6, str(sorted(indexes)))
     t.eq("重跑迁移不再应用任何版本", db.migrate(target_version=SCHEMA_VERSION), [])
-    t.eq("迁移台账记到 9",
+    t.eq("迁移台账记到 10",
          [r["version"] for r in db.conn.execute(
-             "SELECT version FROM schema_migrations ORDER BY version")], [1, 2, 3, 4, 5, 6, 7, 8, 9])
+             "SELECT version FROM schema_migrations ORDER BY version")], [1, 2, 3, 4, 5, 6, 7, 8, 9, 10])
     again = {row["name"] for row in db.conn.execute(
         "SELECT name FROM sqlite_master WHERE type = 'table'")}
     t.eq("重跑迁移不会把表建两遍", sorted(again & set(AGENT_TABLES)), sorted(AGENT_TABLES))
@@ -4470,7 +4470,7 @@ def group_agent_ledger(test: SelfTest, h: Harness) -> None:
             (task_id, "th_legacy000001", status, result_json, error_code),
         )
     applied = legacy.migrate()
-    t.eq("迁移只补 v7/v8/v9 三个版本", applied, [7, 8, 9])
+    t.eq("迁移只补 v7..v10 四个版本", applied, [7, 8, 9, 10])
     t.eq("v8 存量 Bot 迁移后保持商业地址",
          legacy.conn.execute(
              "SELECT business_address FROM bots WHERE id = 'bot_legacy0001'"
@@ -4826,9 +4826,10 @@ def group_agent_console(test: SelfTest, h: Harness) -> None:
     t.eq("运行时点明插件 id", s["runtime"]["plugin_id"], "personal_agent")
     t.eq("运行时八段", sorted(s["runtime"]),
          ["counts", "errors", "im_bridge", "mac_node", "needle", "peers", "plugin_id", "reasoner"])
-    t.eq("运行时给出十二个计数", sorted(s["runtime"]["counts"]),
-         ["a2a", "approvals", "cards", "errors", "handled", "ics", "im_inbound",
-          "im_outbound_queued", "task_approvals", "task_cards", "task_choices", "task_declines"])
+    t.eq("运行时给出十三个计数", sorted(s["runtime"]["counts"]),
+         ["a2a", "approvals", "capability_denied", "cards", "errors", "handled", "ics",
+          "im_inbound", "im_outbound_queued", "task_approvals", "task_cards",
+          "task_choices", "task_declines"])
     t.eq("任务卡四类计数从零起算",
          [s["runtime"]["counts"][k] for k in
           ("task_cards", "task_approvals", "task_choices", "task_declines")], [0, 0, 0, 0])
@@ -4852,7 +4853,8 @@ def group_agent_console(test: SelfTest, h: Harness) -> None:
          {"compute": {"preferred_node": "", "isolation": "process", "max_runtime_seconds": 120.0},
           "privacy": {"retention_mode": "user_owned", "memory_write_approval": False},
           "permissions": {"files": [], "browser": [], "network": [],
-                          "allowed_paths": [], "allowed_commands": [], "allowed_domains": []}})
+                          "allowed_paths": [], "allowed_commands": [], "allowed_domains": [],
+                          "allowed_capabilities": [], "denied_capabilities": []}})
     t.eq("任务账本四段随 Bot 导出", sorted(named["tasks"]),
          ["active_grants", "by_capability", "by_status", "total"])
     t.eq("尚未发卡时卡片表为空", named["task_cards"], [])
@@ -6077,9 +6079,10 @@ def group_orchestration(test: SelfTest, h: Harness) -> None:
           "max_runtime_seconds": DEFAULT_MAX_RUNTIME_SECONDS})
     t.eq("默认隐私两段", defaults["privacy"],
          {"retention_mode": "user_owned", "memory_write_approval": False})
-    t.eq("默认权限六段全空", defaults["permissions"],
+    t.eq("默认权限八段全空", defaults["permissions"],
          {"files": [], "browser": [], "network": [],
-          "allowed_paths": [], "allowed_commands": [], "allowed_domains": []})
+          "allowed_paths": [], "allowed_commands": [], "allowed_domains": [],
+          "allowed_capabilities": [], "denied_capabilities": []})
     t.eq("非映射输入回默认画像", normalize_profile("nope"), defaults)
     clamped = normalize_profile({
         "compute": {"preferred_node": "n" * 80, "isolation": "vm", "max_runtime_seconds": 999},
@@ -6986,6 +6989,7 @@ SELF_TEST_GROUPS: Dict[str, Callable[[SelfTest, Harness], None]] = {
     "workflow": _external_group("selftest_workflow", "workflow"),
     "schedule_negotiate": _external_group("selftest_workflow", "schedule_negotiate"),
     "im_bridge": _external_group("selftest_bridge", "im_bridge"),
+    "governance": _external_group("selftest_governance", "governance"),
 }
 
 

@@ -41,6 +41,7 @@ class PersonalAgentPlugin(StudioPlugin):
     )
     priority = 30
     scope = "message"
+    capabilities = ("message.read", "message.reply")
 
     config_fields = [
         {"key": "enabled", "type": "bool", "label": "启用替身机器人"},

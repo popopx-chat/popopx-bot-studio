@@ -13,6 +13,7 @@ from typing import Any, Dict, List, Mapping, Optional
 
 from fastapi import Depends, FastAPI, HTTPException, Request
 
+from . import admin_audit
 from .database import Database, LedgerError, WORKFLOW_RUN_STATUSES
 from .schedule_negotiator import (
     ScheduleError,
@@ -172,6 +173,12 @@ def add_workflow_routes(app: FastAPI) -> None:
             profile=imported["profile"],
             enabled=bool(payload.get("enabled", True)),
         )
+        admin_audit.record(
+            ledger(request), "workflow.import", bot_id=bot_id,
+            target=str(record.get("workflow_id") or ""),
+            fields=["name", "graph", "profile", "enabled"],
+            detail="api",
+        )
         return ok({"workflow": record, "validation": report})
 
     # ----------------------------------------------------------------- CRUD
@@ -216,6 +223,12 @@ def add_workflow_routes(app: FastAPI) -> None:
             graph=public_graph(canonical),
             profile=profile,
             enabled=bool(payload.get("enabled", True)),
+        )
+        admin_audit.record(
+            ledger(request), "workflow.create", bot_id=bot_id,
+            target=str(record.get("workflow_id") or ""),
+            fields=["name", "graph", "profile", "enabled"],
+            detail="api",
         )
         return ok({"workflow": record, "validation": report})
 
@@ -271,12 +284,30 @@ def add_workflow_routes(app: FastAPI) -> None:
         if "enabled" in payload:
             fields["enabled"] = bool(payload.get("enabled"))
         updated = ledger(request).update_workflow(workflow_id, **fields)
+        # 只记字段路径（含 profile 下的资源白名单键名），不记图节点参数与画像值。
+        watched = ("name", "description", "graph", "profile", "enabled")
+        changed = admin_audit.changed_fields(
+            {key: record.get(key) for key in watched},
+            {key: updated.get(key) for key in watched},
+        )
+        if changed:
+            admin_audit.record(
+                ledger(request), "workflow.update",
+                bot_id=str(record.get("bot_id") or ""), target=workflow_id,
+                fields=changed, detail="api",
+            )
         return ok({"workflow": updated, "validation": report})
 
     @app.delete(f"{ADMIN_PREFIX}/workflows/{{workflow_id}}")
     async def workflow_delete(workflow_id: str, request: Request, _=Depends(require_admin)) -> Any:
+        record = workflow_or_404(request, workflow_id)
         if not ledger(request).delete_workflow(workflow_id):
             return fail(404, f"工作流 {workflow_id} 不存在")
+        admin_audit.record(
+            ledger(request), "workflow.delete",
+            bot_id=str(record.get("bot_id") or ""), target=workflow_id,
+            detail="api",
+        )
         return ok({"deleted": workflow_id})
 
     @app.post(f"{ADMIN_PREFIX}/workflows/{{workflow_id}}/validate")

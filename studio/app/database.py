@@ -21,7 +21,7 @@ from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 
 from .config import SECURE_FILE_MODE
 
-SCHEMA_VERSION = 9
+SCHEMA_VERSION = 10
 
 _ID_RE = re.compile(r"^[a-z0-9_-]{3,64}$")
 TRIGGER_TYPES = ("exact", "prefix", "regex", "default")
@@ -29,7 +29,7 @@ SOURCE_TYPES = ("direct", "group", "any")
 TARGET_TYPES = ("group", "contact", "broadcast")
 BOT_STATUSES = ("draft", "stopped", "running", "error", "deleted")
 DIRECTIONS = ("in", "out")
-LOG_STATUSES = ("ok", "cooldown", "skipped", "error", "forwarded", "no_match")
+LOG_STATUSES = ("ok", "cooldown", "skipped", "error", "forwarded", "no_match", "denied")
 PROPOSAL_ACTIONS = ("create", "reschedule", "cancel")
 PROPOSAL_STATUSES = ("pending", "approved", "declined", "expired", "failed", "superseded")
 PROPOSAL_SOURCES = ("a2a", "guest", "direct", "operator")
@@ -93,6 +93,27 @@ AUDIT_STAGES = (
     "schedule",
 )
 AUDIT_LEVELS = ("info", "warn", "error")
+#: 管理接口审计的动作白名单。新增动作要同时改这里，未知动作一律拒写。
+ADMIN_AUDIT_ACTIONS = (
+    "bot.create",
+    "bot.update",
+    "bot.delete",
+    "plugin.config.update",
+    "execution_profile.update",
+    "workflow.create",
+    "workflow.import",
+    "workflow.update",
+    "workflow.delete",
+    "token.rotate",
+    "token.revoke",
+    "im.config.update",
+)
+#: 审计只收字段名，不收值。字段名限定为点分标识符，天然排除聊天正文。
+ADMIN_AUDIT_FIELD_RE = re.compile(r"^[A-Za-z0-9_.\-]{1,64}$")
+ADMIN_AUDIT_FIELD_MAX = 32
+ADMIN_AUDIT_DETAIL_MAX = 200
+#: 已撤销令牌的占位前缀。``get_bot_by_token`` 精确匹配，因此旧令牌在撤销瞬间失效。
+REVOKED_TOKEN_PREFIX = "revoked:"
 
 
 class LedgerError(RuntimeError):
@@ -659,6 +680,26 @@ _MIGRATIONS: Tuple[Tuple[int, str, Tuple[str, ...]], ...] = (
             "ON negotiation_audit (correlation_id, ts)",
         ),
     ),
+    (
+        10,
+        "管理操作审计：admin_audit_logs 只记动作/目标/字段名/时间，不记明文密钥与聊天正文",
+        (
+            """
+            CREATE TABLE IF NOT EXISTS admin_audit_logs (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                action TEXT NOT NULL,
+                bot_id TEXT NOT NULL DEFAULT '',
+                target TEXT NOT NULL DEFAULT '',
+                fields TEXT NOT NULL DEFAULT '[]',
+                detail TEXT NOT NULL DEFAULT '',
+                ts REAL NOT NULL
+            )
+            """,
+            "CREATE INDEX IF NOT EXISTS idx_admin_audit_ts ON admin_audit_logs (ts)",
+            "CREATE INDEX IF NOT EXISTS idx_admin_audit_bot_ts ON admin_audit_logs (bot_id, ts)",
+            "CREATE INDEX IF NOT EXISTS idx_admin_audit_action_ts ON admin_audit_logs (action, ts)",
+        ),
+    ),
 )
 
 
@@ -674,6 +715,19 @@ def new_bot_id(prefix: str = "bot") -> str:
 def new_bot_token() -> str:
     """Return a developer API token usable as ``/bot<token>/getMe``."""
     return f"{secrets.randbelow(90000000) + 10000000}:{secrets.token_hex(16)}"
+
+
+def mask_token(value: Any) -> str:
+    """只给管理台看的掩码：保留前 4 位与随机段前 4 位，永远不回显完整令牌。"""
+    raw = str(value or "")
+    if not raw:
+        return ""
+    if raw.startswith(REVOKED_TOKEN_PREFIX):
+        return "revoked"
+    prefix, sep, secret = raw.partition(":")
+    if sep:
+        return f"{prefix[:4]}…{secret[:4]}…"
+    return f"{raw[:4]}…"
 
 
 def new_proposal_id() -> str:
@@ -970,6 +1024,129 @@ class Database:
                     "UPDATE bots SET status = 'deleted', updated_at = ? WHERE id = ?",
                     (time.time(), bot_id),
                 )
+
+    # ------------------------------------------------------- admin token ops
+    def rotate_bot_token(self, bot_id: str) -> Dict[str, Any]:
+        """换发新令牌并立即写库；旧值因精确匹配失效，新明文只在本次响应出现。"""
+        bot = self.get_bot(bot_id)
+        if bot is None:
+            raise LedgerError(f"Bot {bot_id} 不存在")
+        now = time.time()
+        for _ in range(8):
+            token = new_bot_token()
+            try:
+                self.update_bot(bot_id, bot_token=token)
+            except sqlite3.IntegrityError:  # 令牌列唯一，极小概率撞车就再抽一次
+                continue
+            return {
+                "bot_id": bot_id,
+                "bot_token": token,
+                "token_masked": mask_token(token),
+                "rotated_at": now,
+            }
+        raise LedgerError("无法生成唯一令牌，请重试")
+
+    def revoke_bot_token(self, bot_id: str) -> Dict[str, Any]:
+        """把令牌改成不可用的占位值；旧令牌在下一次查表时立即 401。"""
+        bot = self.get_bot(bot_id)
+        if bot is None:
+            raise LedgerError(f"Bot {bot_id} 不存在")
+        now = time.time()
+        placeholder = f"{REVOKED_TOKEN_PREFIX}{secrets.token_hex(8)}"
+        self.update_bot(bot_id, bot_token=placeholder)
+        return {
+            "bot_id": bot_id,
+            "status": "revoked",
+            "token_masked": mask_token(placeholder),
+            "revoked_at": now,
+        }
+
+    def bot_token_status(self, bot_id: str) -> Dict[str, Any]:
+        bot = self.get_bot(bot_id)
+        if bot is None:
+            raise LedgerError(f"Bot {bot_id} 不存在")
+        token = str(bot.get("bot_token") or "")
+        return {
+            "bot_id": bot_id,
+            "name": str(bot.get("name") or ""),
+            "token_masked": mask_token(token),
+            "revoked": token.startswith(REVOKED_TOKEN_PREFIX) or not token,
+            "updated_at": float(bot.get("updated_at") or 0),
+        }
+
+    # ---------------------------------------------------------- admin audit
+    def record_admin_action(
+        self,
+        action: str,
+        *,
+        bot_id: str = "",
+        target: str = "",
+        fields: Iterable[Any] = (),
+        detail: str = "",
+    ) -> int:
+        """写一条管理审计。只接受字段名，不接受值；调用方不得把密钥/正文塞进 detail。"""
+        if action not in ADMIN_AUDIT_ACTIONS:
+            raise LedgerError(f"未知管理动作 {action!r}")
+        clean_fields: List[str] = []
+        for item in fields or ():
+            key = str(item or "").strip()
+            if not key or not ADMIN_AUDIT_FIELD_RE.match(key):
+                continue
+            if key not in clean_fields:
+                clean_fields.append(key)
+            if len(clean_fields) >= ADMIN_AUDIT_FIELD_MAX:
+                break
+        payload = _json_dump(clean_fields, label="审计字段")
+        note = str(detail or "").strip()[:ADMIN_AUDIT_DETAIL_MAX]
+        with self._lock:
+            cursor = self.conn.execute(
+                "INSERT INTO admin_audit_logs (action, bot_id, target, fields, detail, ts) "
+                "VALUES (?, ?, ?, ?, ?, ?)",
+                (action, str(bot_id or "")[:64], str(target or "")[:64], payload,
+                 note, time.time()),
+            )
+            return int(cursor.lastrowid or 0)
+
+    def _admin_audit_where(self, bot_id: Optional[str], action: Optional[str]) -> Tuple[str, List[Any]]:
+        clauses: List[str] = []
+        params: List[Any] = []
+        if bot_id:
+            clauses.append("bot_id = ?")
+            params.append(bot_id)
+        if action:
+            clauses.append("action = ?")
+            params.append(action)
+        return (" WHERE " + " AND ".join(clauses)) if clauses else "", params
+
+    def list_admin_audit(
+        self,
+        *,
+        bot_id: Optional[str] = None,
+        action: Optional[str] = None,
+        limit: int = 200,
+        offset: int = 0,
+    ) -> List[Dict[str, Any]]:
+        where, params = self._admin_audit_where(bot_id, action)
+        limit = max(1, min(int(limit), 1000))
+        offset = max(0, int(offset))
+        with self._lock:
+            rows = _rows(self.conn.execute(
+                f"SELECT * FROM admin_audit_logs{where} ORDER BY id DESC LIMIT ? OFFSET ?",
+                params + [limit, offset],
+            ))
+        for row in rows:
+            row["fields"] = _json_load(row.get("fields"), [])
+        return rows
+
+    def admin_audit_count(
+        self, *, bot_id: Optional[str] = None, action: Optional[str] = None
+    ) -> int:
+        where, params = self._admin_audit_where(bot_id, action)
+        with self._lock:
+            row = self.conn.execute(
+                f"SELECT COUNT(*) AS total FROM admin_audit_logs{where}", params
+            ).fetchone()
+        return int(row["total"] if row else 0)
 
     def bot_summary(self) -> Dict[str, int]:
         with self._lock:

@@ -37,9 +37,11 @@ from .bot_supervisor import (
     effective_smp_servers,
     render_wrapper_script,
 )
+from . import admin_audit
 from . import open_api
+from .capability_dispatcher import CapabilityDispatcher
 from .config import DEFAULT_HOST, DEFAULT_PORT, Settings, is_loopback_host, load_settings
-from .database import Database, LedgerError, connect
+from .database import ADMIN_AUDIT_ACTIONS, Database, LedgerError, connect
 from .security.opaque_invite_codec import OpaqueInviteError
 from .gateway import BotGateway
 from .i18n import (
@@ -210,6 +212,7 @@ class StudioStack:
     booted: Dict[str, Any] = field(default_factory=dict)
     agent: Optional[AgentRuntime] = None
     orchestrator: Optional[Orchestrator] = None
+    dispatcher: Optional[CapabilityDispatcher] = None
 
     async def start(self, *, spawn: bool = True) -> Dict[str, Any]:
         await self.plugins.load_async()
@@ -253,6 +256,7 @@ class StudioStack:
             "trend": self.db.message_trend(days=trend_days),
             "routing": self.router.stats(),
             "plugins": self.plugins.health(),
+            "capabilities": self.dispatcher.health() if self.dispatcher is not None else {},
             "gateway": self.gateway.snapshot(),
             "agent": self.agent.status() if self.agent is not None else {},
             "locale": self.settings.default_locale,
@@ -294,7 +298,15 @@ def build_stack(
     agent = AgentRuntime(db=ledger, settings=conf, sender=build_sender(services))
     stack = StudioStack(conf, ledger, supervisor, rules, router, plugins, gateway, services,
                         agent=agent)
+    # 统一能力闸门：插件总线、网关发送、编排器与 Agent 工具调用共用同一实例，
+    # 画像只从账本的 personal_agent.execution 读，调用方传不进来。
+    dispatcher = CapabilityDispatcher(ledger, profile_provider=agent.execution_profile)
+    plugins.dispatcher = dispatcher
+    gateway.dispatcher = dispatcher
+    agent.dispatcher = dispatcher
+    stack.dispatcher = dispatcher
     orchestrator = attach_local_capabilities(Orchestrator(ledger), stack=stack)
+    orchestrator.dispatcher = dispatcher
     # 三个回调都是旁路：画像决定超时/留存/隔离，清理在终态删任务临时目录，状态监听
     # 只负责把「等审批 / 已落定」变成主人会话里的卡片。任何一个失败都不改状态机结果。
     orchestrator.attach_hooks(
@@ -603,6 +615,10 @@ def _register_routes(app: FastAPI) -> None:
             except PresetError as exc:
                 return fail(400, str(exc))
             bot_id = str(applied["bot"]["id"])
+            admin_audit.record(
+                stack.db, "bot.create", bot_id=bot_id, target=preset_id,
+                fields=["preset", *admin_audit.field_names(payload)], detail="preset",
+            )
             for entry in applied["plugins"]:
                 try:
                     await stack.plugins.update_config(
@@ -638,6 +654,10 @@ def _register_routes(app: FastAPI) -> None:
             )
         except SEND_ERRORS as exc:
             return fail(502, f"创建 Bot 失败：{type(exc).__name__}: {exc}")
+        admin_audit.record(
+            stack.db, "bot.create", bot_id=str(bot.get("id") or ""), target=str(bot.get("id") or ""),
+            fields=admin_audit.field_names(payload), detail="direct",
+        )
         return ok({"bot": bot, "i18n": {"welcome": bot.get("welcome_text", ""), "locale": bot.get("default_locale", "")}})
 
     @app.get(f"{API_PREFIX}/bots/{{bot_id}}")
@@ -652,7 +672,8 @@ def _register_routes(app: FastAPI) -> None:
     @app.patch(f"{API_PREFIX}/bots/{{bot_id}}")
     async def bot_update(bot_id: str, request: Request, _=Depends(require_admin)) -> Any:
         stack = stack_of(request)
-        if stack.db.get_bot(bot_id) is None:
+        existing = stack.db.get_bot(bot_id)
+        if existing is None:
             return fail(404, f"Bot {bot_id} 不存在")
         payload = await body_of(request)
         allowed = {
@@ -672,6 +693,7 @@ def _register_routes(app: FastAPI) -> None:
                 fields["webhook_url"] = safe_webhook_url(str(fields["webhook_url"] or ""))
             except ValueError as exc:
                 return fail(400, str(exc))
+        changed = sorted(key for key, value in fields.items() if existing.get(key) != value)
         receipt: Optional[Dict[str, Any]] = None
         if {"welcome_text", "auto_accept", "accept_incognito", "business_address"} & set(fields):
             greeting = {key: fields.pop(key) for key in
@@ -686,6 +708,11 @@ def _register_routes(app: FastAPI) -> None:
                 bot = stack.db.update_bot(bot_id, **fields)
             except LedgerError as exc:
                 return fail(400, str(exc))
+        if changed:
+            admin_audit.record(
+                stack.db, "bot.update", bot_id=bot_id, target=bot_id,
+                fields=changed, detail="api",
+            )
         out: Dict[str, Any] = {"bot": bot}
         if receipt is not None:
             out["greeting"] = receipt
@@ -701,7 +728,96 @@ def _register_routes(app: FastAPI) -> None:
             result = await stack.supervisor.remove_bot(bot_id, purge_files=purge)
         except SEND_ERRORS as exc:
             return fail(502, f"删除 Bot 失败：{type(exc).__name__}: {exc}")
+        admin_audit.record(
+            stack.db, "bot.delete", bot_id=bot_id, target=bot_id,
+            detail="purge" if purge else "soft",
+        )
         return ok({"removed": bot_id, "purged": purge, "detail": result})
+
+    # ------------------------------------------------------- token lifecycle
+    @app.get(f"{API_PREFIX}/tokens/{{bot_id}}")
+    async def token_status(bot_id: str, request: Request, _=Depends(require_admin)) -> Any:
+        try:
+            return ok(stack_of(request).db.bot_token_status(bot_id))
+        except LedgerError as exc:
+            return fail(404, str(exc))
+
+    @app.post(f"{API_PREFIX}/tokens/{{bot_id}}/rotate")
+    async def token_rotate(bot_id: str, request: Request, _=Depends(require_admin)) -> Any:
+        stack = stack_of(request)
+        try:
+            rotated = stack.db.rotate_bot_token(bot_id)
+        except LedgerError as exc:
+            return fail(404, str(exc))
+        audit_id = admin_audit.record(
+            stack.db, "token.rotate", bot_id=bot_id, target=bot_id,
+            fields=("bot_token",), detail="rotated",
+        )
+        # 新明文只在这里出现一次；列表/审计/日志都只有掩码与字段名。
+        return ok({**rotated, "audit_id": audit_id})
+
+    @app.post(f"{API_PREFIX}/tokens/{{bot_id}}/revoke")
+    async def token_revoke(bot_id: str, request: Request, _=Depends(require_admin)) -> Any:
+        stack = stack_of(request)
+        try:
+            revoked = stack.db.revoke_bot_token(bot_id)
+        except LedgerError as exc:
+            return fail(404, str(exc))
+        audit_id = admin_audit.record(
+            stack.db, "token.revoke", bot_id=bot_id, target=bot_id,
+            fields=("bot_token",), detail="revoked",
+        )
+        return ok({**revoked, "audit_id": audit_id})
+
+    # ----------------------------------------------------------- admin audit
+    @app.get(f"{API_PREFIX}/audit-logs")
+    async def audit_logs(request: Request, _=Depends(require_admin)) -> Any:
+        stack = stack_of(request)
+        bot_id = request.query_params.get("bot_id") or None
+        action = request.query_params.get("action") or None
+        if action is not None and not admin_audit.valid_action(action):
+            return fail(400, f"未知审计动作 {action!r}")
+        try:
+            limit = int(request.query_params.get("limit", "200") or 200)
+            offset = int(request.query_params.get("offset", "0") or 0)
+        except ValueError:
+            return fail(400, "limit/offset 必须是整数")
+        rows = stack.db.list_admin_audit(
+            bot_id=bot_id, action=action, limit=max(1, min(limit, 1000)), offset=max(0, offset)
+        )
+        return ok({
+            "logs": rows,
+            "total": stack.db.admin_audit_count(bot_id=bot_id, action=action),
+            "actions": list(ADMIN_AUDIT_ACTIONS),
+        })
+
+    @app.get(f"{API_PREFIX}/audit-logs/export")
+    async def audit_export(request: Request, _=Depends(require_admin)) -> Any:
+        stack = stack_of(request)
+        bot_id = request.query_params.get("bot_id") or None
+        action = request.query_params.get("action") or None
+        if action is not None and not admin_audit.valid_action(action):
+            return fail(400, f"未知审计动作 {action!r}")
+        fmt = str(request.query_params.get("format") or "csv").strip().lower()
+        rows: List[Dict[str, Any]] = []
+        offset = 0
+        while True:
+            page = stack.db.list_admin_audit(
+                bot_id=bot_id, action=action, limit=1000, offset=offset
+            )
+            rows.extend(page)
+            if len(page) < 1000:
+                break
+            offset += 1000
+        if fmt == "json":
+            return ok({"logs": rows, "total": len(rows)})
+        if fmt != "csv":
+            return fail(400, "format 只支持 csv 或 json")
+        return Response(
+            content=admin_audit.export_csv(rows),
+            media_type="text/csv; charset=utf-8",
+            headers={"Content-Disposition": 'attachment; filename="admin-audit.csv"'},
+        )
 
     for verb, action in (("start", "start_bot"), ("stop", "stop_bot"), ("restart", "restart_bot")):
         _lifecycle_route(app, API_PREFIX, verb, action)
@@ -941,6 +1057,9 @@ def _register_routes(app: FastAPI) -> None:
         stack = stack_of(request)
         payload = await body_of(request)
         bot_id = str(payload.get("bot_id") or "")
+        before_row = stack.db.get_plugin_config(plugin_id, bot_id=bot_id)
+        before = dict(before_row["config"]) if before_row else {}
+        before_enabled = bool(before_row["enabled"]) if before_row else None
         try:
             if "enabled" in payload and "config" not in payload:
                 health = await stack.plugins.set_enabled(plugin_id, bool(payload["enabled"]), bot_id=bot_id)
@@ -951,6 +1070,23 @@ def _register_routes(app: FastAPI) -> None:
                 )
         except PluginError as exc:
             return fail(400, str(exc))
+        after_row = stack.db.get_plugin_config(plugin_id, bot_id=bot_id)
+        after = dict(after_row["config"]) if after_row else {}
+        after_enabled = bool(after_row["enabled"]) if after_row else None
+        diff = admin_audit.config_changes(before, after)
+        plugin_fields = list(diff["plugin"])
+        if "enabled" in payload and before_enabled != after_enabled:
+            plugin_fields.append("enabled")
+        if plugin_fields:
+            admin_audit.record(
+                stack.db, "plugin.config.update", bot_id=bot_id, target=plugin_id,
+                fields=plugin_fields, detail="api",
+            )
+        if diff["profile"]:
+            admin_audit.record(
+                stack.db, "execution_profile.update", bot_id=bot_id, target=plugin_id,
+                fields=diff["profile"], detail="api",
+            )
         return ok({"plugin": health})
 
     # ------------------------------------------------------ logs & updates

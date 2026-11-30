@@ -2108,6 +2108,12 @@ def add_im_routes(app: Any) -> None:
             view = bridge.update_config(str(bot_id), platform, payload)
         except ImBridgeError as exc:
             return fail(exc)
+        from .admin_audit import field_names, record
+
+        record(
+            bridge.db, "im.config.update", bot_id=str(bot_id), target=platform,
+            fields=["platform", *field_names(payload)], detail="api",
+        )
         await bridge.sync_poller(str(bot_id))
         return {"ok": True, "platform": platform, "config": view}
 

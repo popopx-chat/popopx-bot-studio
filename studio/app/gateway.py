@@ -102,6 +102,8 @@ class BotGateway:
         self.rules = rules
         self.router = router
         self.plugins = plugins
+        #: 统一能力闸门；:func:`app.main.build_stack` 注入。未注入时保持旧行为。
+        self.dispatcher: Any = None
         self.updates = UpdateBuffer(maxlen=max_updates)
         self.delivered = 0
         self.errors: List[str] = []
@@ -176,7 +178,9 @@ class BotGateway:
                 for forward in outcome.forwards or []:
                     target = str(forward.get("chat_ref") or forward.get("target") or "")
                     body = str(forward.get("text") or "")
-                    if target and body and await self._send(bot_id, target, body):
+                    if target and body and await self._send(
+                        bot_id, target, body, capability="message.forward"
+                    ):
                         result.forwarded += 1
                 result.status = "plugin" if result.replied or result.forwarded else "plugin_handled"
                 return result
@@ -201,7 +205,8 @@ class BotGateway:
             result.plans = [plan.as_dict() for plan in route.plans]
             for plan in route.plans:
                 if await self._send(
-                    bot_id, plan.target_ref, plan.text, quoted_item_id=event.item_id if plan.quote else None
+                    bot_id, plan.target_ref, plan.text, quoted_item_id=event.item_id if plan.quote else None,
+                    capability="message.forward",
                 ):
                     result.forwarded += 1
             if route.reply_to_sender and not result.replied:
@@ -229,9 +234,31 @@ class BotGateway:
         """Public send used by the Open API and by plugins."""
         return await self._send(bot_id, chat_ref, text, quoted_item_id=quoted_item_id)
 
-    async def _send(self, bot_id: str, chat_ref: str, text: str, *, quoted_item_id: Optional[int] = None) -> bool:
+    async def _send(
+        self,
+        bot_id: str,
+        chat_ref: str,
+        text: str,
+        *,
+        quoted_item_id: Optional[int] = None,
+        capability: str = "message.reply",
+    ) -> bool:
         if not chat_ref or not text:
             return False
+        if self.dispatcher is not None:
+            decision = self.dispatcher.authorize(capability, bot_id=bot_id)
+            if not decision.allowed:
+                # 发送被拒时只留能力名与原因码；正文、目标会话都不进日志。
+                note = f"capability_denied: {capability} ({decision.reason})"
+                self.errors.append(note)
+                self.errors[:] = self.errors[-50:]
+                try:
+                    self.db.log_message(
+                        bot_id, "out", chat_ref=chat_ref, text="", status="denied", error=note,
+                    )
+                except Exception:  # noqa: BLE001 - 审计失败不能反过来放行
+                    pass
+                return False
         try:
             await self.supervisor.send_text(bot_id, chat_ref, text, quoted_item_id=quoted_item_id)
         except (BotSupervisorError, WebSocketProtocolError, CLICommandError, OSError, asyncio.TimeoutError) as exc:
@@ -262,7 +289,7 @@ class BotGateway:
         chat_ref = str(record.get("chat_ref") or "")
         if not chat_ref:
             return {"delivered": False, "reason": "工单缺少原始会话"}
-        ok = await self._send(bot_id, chat_ref, body)
+        ok = await self._send(bot_id, chat_ref, body, capability="ticket.reply")
         self.updates.add(
             bot_id,
             {
