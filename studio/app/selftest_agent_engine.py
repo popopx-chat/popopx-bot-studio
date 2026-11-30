@@ -631,8 +631,8 @@ def _pref_roundtrip(test: SelfTest, h: Harness) -> None:
     for label, payload, want_tz, want_recovered in [
         ("时区写成数字", dict(loaded, timezone=42), loaded["timezone"], True),
         ("顶层是数组", [1, 2], loaded["timezone"], True),
-        # 未知顶层键只丢那一个键，文件里其余字段仍然可用；写坏的文件本身仍是上一次保存的
-        # Asia/Shanghai（改动发生在更前面的 save，没有回写这个 loaded 快照）。
+        # 未知顶层键只丢那一个键，文件里其余字段仍然可用；写坏的文件本身仍带首用快照的
+        # 默认时区（改动发生在更前面的 save，没有回写这个 loaded 快照）。
         ("未知顶层键", dict(loaded, unknown_top={"x": 1}), loaded["timezone"], False),
         ("版本号写成字符串", dict(loaded, version="99"), loaded["timezone"], True),
     ]:

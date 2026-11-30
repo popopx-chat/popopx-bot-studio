@@ -540,6 +540,8 @@ class PreferenceStore:
     def _recover(self, bot_id: str, path: Path, reason: str) -> Dict[str, Any]:
         """Corrupt file → defaults, kept readable, with the reason recorded."""
         fresh = defaults()
+        # 与首次使用同源：恢复出的默认时区必须跟随本机，而不是钉死 shipped 值。
+        fresh["timezone"] = self._default_timezone()
         fresh["recovered_from"] = reason[:200]
         fresh["updated_at"] = float(self.clock())
         self.recoveries[bot_id] = reason

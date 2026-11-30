@@ -919,7 +919,7 @@ def group_ws_protocol(test: SelfTest, h: Harness) -> None:
     t.eq("发送人", ev.sender_name, "小明")
     t.eq("as_dict 保真", ev.as_dict()["chat_ref"], "@7")
     t.eq("is_incoming", ev.is_incoming, True)
-    t.eq("时间戳解析为纪元秒", ev.ts, 1795478400.0)
+    t.eq("时间戳解析为纪元秒", ev.ts, 1795507200.0)
     sent = normalize_new_chat_items({
         "type": "newChatItems",
         "chatItems": [{
@@ -3923,7 +3923,17 @@ def group_install(test: SelfTest, h: Harness) -> None:
     t.contains("Ubuntu 干跑承诺不下载二进制", du, "未下载二进制")
     t.contains("Ubuntu 干跑承诺不建用户", du, "未建用户")
     t.contains("Ubuntu 干跑承诺不写单元", du, "未写 /etc/systemd/system/popopx-bot-studio.service")
-    t.contains("Ubuntu 干跑对非 Ubuntu 机器给出提示", du, "本机不是 Ubuntu")
+    os_release = Path("/etc/os-release")
+    os_id = ""
+    if os_release.exists():
+        for line in os_release.read_text(encoding="utf-8", errors="replace").splitlines():
+            if line.startswith("ID="):
+                os_id = line.split("=", 1)[1].strip().strip('"')
+                break
+    if os_id == "ubuntu":
+        t.check("Ubuntu 真机干跑不误报非 Ubuntu", "本机不是 Ubuntu" not in du, du[-200:])
+    else:
+        t.contains("Ubuntu 干跑对非 Ubuntu 机器给出提示", du, "本机不是 Ubuntu")
 
     dry_m = run_bash(["install_macos.sh", "--dry-run"])
     t.eq("macOS --dry-run 退出码 0", dry_m.returncode, 0)

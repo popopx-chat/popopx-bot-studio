@@ -410,9 +410,14 @@ def _parse_ts(value: Any) -> float:
             try:
                 import datetime as _dt
 
-                return _dt.datetime.strptime(value, fmt).timestamp()
+                parsed = _dt.datetime.strptime(value, fmt)
             except ValueError:
                 continue
+            # 末尾 Z 的格式不带 %z，strptime 得到 naive 值；直接 .timestamp() 会按本机时区
+            # 解释，同一帧在上海与 UTC 机器上相差 8 小时。
+            if parsed.tzinfo is None:
+                parsed = parsed.replace(tzinfo=_dt.timezone.utc)
+            return parsed.timestamp()
     return time.time()
 
 
