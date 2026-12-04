@@ -167,6 +167,25 @@ details.cfg[open]>summary::before{content:"− "}
 @media(max-width:560px){.g4,.g2{grid-template-columns:1fr}.tools{padding:0 10px}.metric .n{font-size:26px}}
 @media(prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important;scroll-behavior:auto!important}}
 </style>
+<style id="lg-boot-style">
+html[data-lg-console] body{overflow:hidden}
+html[data-lg-console] .wrap,
+html[data-lg-console] body>dialog,
+html[data-lg-console] #toasts{display:none!important}
+</style>
+<script id="lg-boot">
+(function () {
+  "use strict";
+  try {
+    if (new URLSearchParams(location.search).get("classic") === "1") return;
+    window.__LG_CONSOLE__ = 1;
+    document.documentElement.setAttribute("data-lg-console", "");
+    setTimeout(function () {
+      if (!window.__LG_MOUNTED__) location.replace("?classic=1");
+    }, 6000);
+  } catch (err) {}
+})();
+</script>
 </head>
 <body>
 <div class="wrap">
@@ -2817,6 +2836,7 @@ details.cfg[open]>summary::before{content:"− "}
     fillSelect(get("e-locale"), cur);
   }
   function boot() {
+    if (window.__LG_CONSOLE__) return;
     loadEmbedded();
     cur = normalize(detect()) || CAT.fallback || "en";   /* boot never persists: only set() does */
     document.documentElement.lang = cur;
@@ -2855,5 +2875,6 @@ details.cfg[open]>summary::before{content:"− "}
   boot();
 })();
 </script>
+<script type="module" src="/static/liquid/lg-console.js"></script>
 </body>
 </html>

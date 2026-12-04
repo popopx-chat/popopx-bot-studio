@@ -48,6 +48,11 @@ cli.pid
 /popopx-bot-studio.service
 im.popopx.botstudio.plist
 
+# --- 前端控制台源码（console/）-----------------------------------------------
+# node_modules 永不入库；构建产物 studio/static/liquid/ 由 Python 直接托管，需提交
+console/node_modules/
+console/dist/
+
 # --- 操作系统 / 编辑器噪音 ---------------------------------------------------
 .DS_Store
 Thumbs.db
