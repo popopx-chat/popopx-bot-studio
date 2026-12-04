@@ -1,138 +1,155 @@
 # POPOPX Bot Studio
 
-自托管的 POPOPX Bot 工厂 + 零代码自动回复 + 消息路由 + 开发者 Open API + 插件网关。
-一个进程管理任意多个 `popopx-cli` Bot 实例，全部通过本机回环 WebSocket 控制，
-配套 Web 控制台（21 语种，含阿拉伯语 RTL）与离线冷备工具。
+English | [简体中文](./README.zh-CN.md)
 
-从这一版起，每个 Bot 还能开一个 **24 小时全天候替身**：端侧小模型抽意图、大模型只写话术、
-日历永远等主人点确认；两个替身之间走**只交换掩码时段**的端到端加密 A2A 协商，
-外部访客则用一条零安装、零注册、不留邮箱的一次性网页链接约时间。
+A self-hosted Bot factory, zero-code auto-reply engine, message router, developer Open API
+and plugin gateway for the POPOPX network. One process supervises any number of
+`popopx-cli` Bot instances over loopback WebSockets, with a web console (21 locales,
+including Arabic RTL) and an offline cold-backup tool.
 
-- 许可：代码 AGPL-3.0-only（见 `LICENSE`）；内置的 Needle 3 权重是第三方 Apache-2.0 资产，
-  许可原文与署名见 `studio/assets/models/`（第 12 节）。
-- 零二进制捆绑：本仓库不包含、不下载分发任何 `popopx-chat` 编译产物；运行期只通过
-  `ws://127.0.0.1:<port>` 驱动外部 `popopx-cli` 进程，二进制由安装脚本按需拉取到
-  `/usr/local/bin/popopx-cli`，或用 `--no-node-download` 完全跳过。
-- 模型零下载：`needle3.cact`（33.7 MiB，<50 MB）随仓库内置，加载前做 SHA-256 完整性校验，
-  部署启动后即刻可用；没有 C 运行时或 SDK 时自动退回本仓自带的确定性抽取器（第 5 节）。
-- 自检门禁：`python3 -m app.main --self-test` → **35 组 / 12164 条真实断言 / 0 失败 / 约 23 秒 / 退出码 0**，
-  只依赖 `studio/tests/fake_popopx_cli.py`（同样讲真协议、且把 profile 存在 `bot_chat.db` 里的有状态替身），不联网、不连 SMP。
+As of this version every Bot can also run a **24/7 stand-in**: a small on-device model extracts
+intent, a large model only writes the wording, and the calendar is never touched until the owner
+taps confirm. Two stand-ins negotiate over end-to-end-encrypted SMP **exchanging masked candidate
+slots only**, while external visitors book through a one-time web link that needs no install, no
+account and no e-mail address.
 
-English document: [`README.en.md`](README.en.md)
+- Licence: code is AGPL-3.0-only (see `LICENSE`); the bundled Needle 3 weights are a third-party
+  Apache-2.0 asset — text and attribution live in `studio/assets/models/` (section 12).
+- Zero binary bundling: this repository never contains or ships a compiled `popopx-chat`
+  binary. At runtime it only drives external `popopx-cli` processes over
+  `ws://127.0.0.1:<port>`; the installer can fetch the binary on demand into
+  `/usr/local/bin/popopx-cli`, and `--no-node-download` skips that entirely.
+- Zero model downloads: `needle3.cact` (33.7 MiB, under 50 MB) ships inside the repository, is
+  SHA-256 verified before loading, and is usable the moment the service starts. Without a C
+  runtime or SDK the runtime falls back to the deterministic extractor in this repo (section 5).
+- Self-test gate: `python3 -m app.main --self-test` → **35 groups / 12164 real assertions /
+  0 failures / ~23 s / exit code 0**. It only needs `studio/tests/fake_popopx_cli.py`
+  (a local stand-in that speaks the same wire protocol and keeps profiles in `bot_chat.db`,
+  so it survives a restart like the real CLI) — no network, no SMP server.
 
 ---
 
-## 1. 架构
+## 1. Architecture
 
 ```
-浏览器控制台 / 开发者客户端
-        │  http://127.0.0.1:8090        X-Studio-Token / Cookie
+browser console / developer clients
+        │  http://127.0.0.1:8090        X-Studio-Token / cookie
 ┌───────▼────────────────────────────────────────────────────────────┐
-│ POPOPX Bot Studio (Python 3.11 + FastAPI, 单进程)                  │
-│  main.py        路由、鉴权、生命周期                                            │
-│  config.py      .env / 环境变量 / 权限校验（0700·0600）                          │
-│  database.py    SQLite(WAL) 账本 + schema_migrations（当前 v12）                 │
-│  bot_supervisor.py  每 Bot 独立数据目录 + 回环端口 + 包装脚本 + 重连退避          │
-│  ws_protocol.py 与 popopx-cli 的行协议帧、/_address /_create /_send 等指令       │
-│  gateway.py     入站事件 → 规则/路由/插件 → 出站发送，更新缓冲（≤500 条）         │
-│  rule_engine.py 自动回复（exact / prefix / regex / default）                    │
-│  router_engine.py 关键词路由与工单转接                                          │
-│  orchestrator.py 11 态任务生命周期、审批闸、执行画像、扇出聚合、审计回放         │
-│  orchestrator_local.py 只读能力投影（回复/路由/忙闲/摘要/画像），按目标 Bot 隔离 │
-│  plugin_manager.py 插件总线：发现、生命周期、隔离派发、脱敏配置                   │
-│  open_api.py    Telegram 风格开发者 API（/getMe /sendMessage …）                │
-│  i18n.py        21 语种词条、协商、欢迎语模板与完整性断言                        │
-│  workflows.py   零代码 DAG 工作流：图谱校验、保存加载、导入导出、离线执行        │
-│  schedule_negotiator.py  双人日程协商 popopx.schedule.negotiate.v1 状态机        │
-│  workflow_admin.py  /api/admin/workflows 与 schedule 管理路由                   │
-│  tool_loop.py   受控多步 ReAct：逐工具验权、审批挂起、输出消毒与步数上限        │
-│  provider_registry.py 多 Provider 注册表：加密 Key、掩码、故障转移与探测         │
-│  agent_versioning.py 不可变版本快照、摘要与一键回滚审计                         │
-│  session_replay.py 按 correlation_id 的零明文回放与 JSON 导出                   │
-│  field_crypto.py AES-256-GCM 字段加密、掩码与旧明文就地迁移                     │
-│  capability_scope.py capp_t 范围词表、规范化匹配与 fail-closed 校验             │
-│  version.py     VERSION 读取、语义版本校验与内置回退                            │
-│ ── 替身机器人 ──────────────────────────────────────────────────────────────  │
-│  agent_runtime.py   编排：意图→偏好过滤→提案→卡片→确认→回执，全程写审计         │
-│  needle3_runtime.py 端侧小引擎（只抽取 5 个工具调用）+ 确定性回退抽取器          │
-│  needle_assets.py   内置权重的发现与 SHA-256 门禁，运行期零下载                 │
-│  agent_preferences.py 每 Bot 的偏好规则：工作时间/缓冲/屏蔽段/关键词/协商策略   │
-│  agent_copy.py      22 类话术 × 21 语种目录 + 占位符/文字族完整性门禁           │
-│  reasoner_bridge.py 大模型只写话术（Ollama / OpenAI 兼容，严格回环或 https）     │
-│  mac_node_bridge.py 本机 Mac Node 桥：状态、忙闲读取、approve 落库              │
-│  eco_cards.py       ::POPOPX_ECO:: 确认卡片与 ::CB:: 回执的编解码               │
-│  a2a.py             通道 A：两个替身之间的掩码时段协商帧                        │
-│  guest_portal.py    通道 B：HMAC 一次性链接、脱敏空档、.ics 领取                │
-│  ics.py             RFC 5545 日历条目生成（转义、UTC 时刻、 METHOD/UID）        │
-│  agent_admin.py     /api/agent 管理路由 + /book/<token> 访客页                  │
+│ POPOPX Bot Studio (Python 3.11 + FastAPI, single process)          │
+│  main.py           routing, auth, lifecycle                                      │
+│  config.py         .env / environment, permission checks (0700·0600)             │
+│  database.py       SQLite (WAL) ledger + schema_migrations (currently v12)        │
+│  bot_supervisor.py per-Bot isolated data dir, loopback port, wrapper, backoff    │
+│  ws_protocol.py    line-protocol frames, /_address /_create /_send commands      │
+│  gateway.py        inbound event → rules/router/plugins → outbound send          │
+│  rule_engine.py    auto-reply (exact / prefix / regex / default)                 │
+│  router_engine.py  keyword routing and ticket hand-off                           │
+│  orchestrator.py   11-state task lifecycle, approval gate, execution profiles,   │
+│                    hop/concurrency guards, timeout, fan-out, audit replay        │
+│  orchestrator_local.py  five read-only capability projections, isolated per      │
+│                    target Bot                                                    │
+│  plugin_manager.py plugin bus: discovery, lifecycle, isolated dispatch, masking  │
+│  open_api.py       Telegram-style developer API                                   │
+│  i18n.py           21 locales, negotiation, welcome templates, parity asserts     │
+│  workflows.py      no-code DAG workflows: graph validation, persistence,         │
+│                    template import/export, offline executor with approval pause  │
+│  schedule_negotiator.py  two-party scheduling, popopx.schedule.negotiate.v1      │
+│  workflow_admin.py /api/admin/workflows and schedule admin routes                │
+│  tool_loop.py      controlled multi-step ReAct: per-tool authorization,          │
+│                    approval parking, output sanitization, step cap              │
+│  provider_registry.py multi-provider registry: encrypted keys, masking,          │
+│                    failover and probing                                         │
+│  agent_versioning.py immutable version snapshots, digests and audited rollback  │
+│  session_replay.py correlation_id replay with zero plaintext and JSON export    │
+│  field_crypto.py   AES-256-GCM field encryption, masking, legacy migration      │
+│  capability_scope.py capp_t scope grammar, canonical matching, fail-closed     │
+│  version.py        VERSION reader, semver validation and built-in fallback     │
+│  ── stand-in robot ──────────────────────────────────────────────────────────    │
+│  agent_runtime.py      orchestration: intent → preference filter → proposal →    │
+│                        card → approval → receipt, every step audited             │
+│  needle3_runtime.py    on-device small engine (extracts the 5 tool calls only)   │
+│                        plus the deterministic fallback extractor                 │
+│  needle_assets.py      bundled weight discovery and the SHA-256 gate             │
+│  agent_preferences.py  per-Bot rules: working hours, buffers, blocked periods,   │
+│                        keywords, negotiation policy                              │
+│  agent_copy.py         22 copy kinds × 21 locales, placeholder/script gates      │
+│  reasoner_bridge.py    the large model writes wording only (loopback/https only) │
+│  mac_node_bridge.py    local Mac Node bridge: status, availability, approve      │
+│  eco_cards.py          ::POPOPX_ECO:: card and ::CB:: receipt codec              │
+│  a2a.py                channel A: masked-slot negotiation frames                 │
+│  guest_portal.py       channel B: HMAC one-time link, masked slots, .ics         │
+│  ics.py                RFC 5545 event generation (escaping, UTC instants)         │
+│  agent_admin.py        /api/agent admin routes plus the /book/<token> portal     │
 └───────┬───────────────────────┬─────────────────────────────────────┘
-        │  ws://127.0.0.1:5230..5299（严禁监听 0.0.0.0）
-   popopx-cli ×N   每个 Bot 一个进程，数据目录 <data_dir>/bots/<bot_id>/cli-data
+        │  ws://127.0.0.1:5230..5299 (never 0.0.0.0)
+   popopx-cli ×N   one process per Bot, data in <data_dir>/bots/<bot_id>/cli-data
         │
-   smp1..8.popopx.im（二进制内置双栈集群，可用 BOT_SMP_SERVERS 覆写）
-        ▲ 通道 A：::POPOPX_A2A:: 帧（对端会话密钥签名，只带掩码时段）
+   built-in dual-stack SMP cluster (example hosts: smp1..8.example.invalid; BOT_SMP_SERVERS overrides)
+        ▲ channel A: ::POPOPX_A2A:: frames, signed with the peer session key, masked slots only
         │
-   http://127.0.0.1:18920   Mac Node（通道本机侧）：X-PPX-Token、只此回环、非回环直接拒
-   http(s)://<studio>/book/<one_time_token>   通道 B：访客页，无会话、无 Cookie、无外链
+   http://127.0.0.1:18920  Mac Node: X-PPX-Token, loopback only, non-loopback refused outright
+   http(s)://<studio>/book/<one_time_token>  channel B: no session, no cookie, no external assets
 ```
 
-隔离契约（由 `supervisor` / `config` / `install` / `mac_node` / `guest_portal` / `a2a` 分组断言把关）：
+Isolation contract (guarded by the `supervisor`, `config`, `install`, `mac_node`,
+`guest_portal` and `a2a` groups):
 
-| 项目 | 取值 |
+| Aspect | Value |
 | --- | --- |
-| 控制台监听 | 默认 `127.0.0.1:8090`，`STUDIO_ALLOW_LAN=1` 或显式 `--lan` 才允许非回环 |
-| Bot 控制端口 | `BOT_WS_PORT_BASE` 起（默认 5230，上限 5299），只绑回环 |
-| Bot 数据目录 | `<STUDIO_DATA_DIR>/bots/<bot_id>/cli-data`，目录 `0700`、文件 `0600` |
-| 替身偏好目录 | `<STUDIO_DATA_DIR>/bots/<bot_id>/agent/preferences.json`，同 `0700`/`0600`，每 Bot 一份互不可见 |
-| Mac Node 桥 | 只允许 `http://127.0.0.1:18920` 或 `http://localhost:18920`，非回环在 `load_settings()` 阶段直接拒绝（防 SSRF），请求带 `X-PPX-Token` |
-| 大模型话术端点 | 明文 `http` 只允许回环；远端必须 `https`；URL 里不许内嵌用户名/密码；密钥只从 `.env` 读并以 `********` 掩码回显 |
-| 访客链接 | `<base>/book/<token>`，令牌是自校验 HMAC 签名（`{v,lid,iat,exp,mus,dur}`），服务端不建会话、不发 Cookie |
-| 启动包装 | `run-cli.sh`（`#!/bin/sh` + 逐 token `shlex.quote`，防 systemd/launchd 剥引号拆词），保留 `0755`；仅当 cli-data 为空库时额外带 `--user-display-name <名片>`，避免无 TTY 卡在交互提问 |
-| Bot 名片 | 开通与重启都先 `/user` → `/users` → `/_user <id>` 复用既有 profile，绝不重复 `/_create user` |
-| SMP 集群 | 继承二进制内置 `smp1..8.popopx.im`，`BOT_SMP_SERVERS` 可覆写 |
-| 凭据 | `STUDIO_ADMIN_TOKEN` 只从 `.env`（0600）或环境读取，绝不写进 plist/unit 明文 |
+| Console bind | `127.0.0.1:8090` by default; a non-loopback bind requires `STUDIO_ALLOW_LAN=1` or an explicit `--lan` |
+| Bot control ports | from `BOT_WS_PORT_BASE` (default 5230, ceiling 5299), loopback only |
+| Bot data directory | `<STUDIO_DATA_DIR>/bots/<bot_id>/cli-data`, dirs `0700`, files `0600` |
+| Stand-in preference dir | `<STUDIO_DATA_DIR>/bots/<bot_id>/agent/preferences.json`, same `0700`/`0600`, one file per Bot and never shared |
+| Mac Node bridge | only `http://127.0.0.1:18920` or `http://localhost:18920`; any other host is rejected inside `load_settings()` (anti-SSRF), requests carry `X-PPX-Token` |
+| Reasoner endpoint | plaintext `http` is loopback-only, anything remote must be `https`, and userinfo in the URL is refused; the key is read from `.env` and echoed back masked |
+| Guest link | `<base>/book/<token>`; the token is a self-verifying HMAC signature (`{v,lid,iat,exp,mus,dur}`), the server creates no session and sets no cookie |
+| Launch wrapper | `run-cli.sh` (`#!/bin/sh` with per-token `shlex.quote`, so quote-stripping supervisors cannot split it), keeps `0755`; carries `--user-display-name <profile>` only while cli-data is still empty, so a headless start never blocks on the interactive prompt |
+| Bot profile | provisioning and restarts reuse the stored profile via `/user` → `/users` → `/_user <id>`; `/_create user` is never sent twice |
+| SMP cluster | inherits the binary's built-in dual-stack cluster (example hosts `smp1..8.example.invalid`); override with `BOT_SMP_SERVERS` |
+| Credentials | `STUDIO_ADMIN_TOKEN` is read from `.env` (0600) or the environment only — never inlined into the plist or unit file |
 
-## 2. 目录
+## 2. Layout
 
 ```
-install_ubuntu22.sh        Ubuntu 22.04 安装器（native=系统用户+/opt+systemd / dev=只建 venv）
-install_macos.sh           macOS 安装器（LaunchDaemon im.popopx.botstudio）
-start_macos.sh             macOS 日常启动器（自动 venv + 随机令牌 + --check/--self-test）
-docker-compose.yml         容器编排（只发布 127.0.0.1，cap_drop + no-new-privileges）
-VERSION                    唯一版本号来源（/api/health、--version、发行包共用）
-scripts/build-release.sh   离线发行包构建（只收 git 跟踪文件 + 清单 + SHA256SUMS）
-.github/workflows/         CI 全量自检门禁与 v* 标签发行流水线
-.env.example               26 个键的配置模板（含替身机器人、Mac Node、访客门户、大模型话术端点）
+install_ubuntu22.sh        Ubuntu 22.04 installer (native = service user + /opt + systemd / dev = venv only)
+install_macos.sh           macOS installer (LaunchDaemon im.popopx.botstudio)
+start_macos.sh             everyday macOS launcher (venv, random token, --check/--self-test)
+docker-compose.yml         orchestration (loopback publish only, cap_drop + no-new-privileges)
+VERSION                    single version source (health, --version, release archive)
+scripts/build-release.sh   offline release build (tracked files + manifest + SHA256SUMS)
+.github/workflows/         CI self-test gate and v* tag release pipeline
+site/index.html            product site and tutorial
+.env.example               configuration template, 30 keys (stand-in, Mac Node, guest portal, reasoner)
 official_tools/
-  export_bot_bundle.py     离线冷备：export / list / verify / restore / invite（明文与 AES-256-GCM 包）
-  verify_needle_assets.py  内置 Needle 3 权重的 SHA-256 清单校验器（安装与 --check 都会跑）
+  export_bot_bundle.py     offline cold backup: export / list / verify / restore / invite (plain and AES-256-GCM)
+  verify_needle_assets.py  SHA-256 manifest checker for the bundled Needle 3 weights
 studio/
-  app/                     引擎源码（见上图模块分工）
-  assets/models/           内置模型资产：needle3.cact + 清单 + config + 许可原文 + 说明
-  plugins/                 六个内置插件
-  presets/                 内置 Bot 预设（welcome_guide_bot：21 语种破冰引导）
-  static/index.html        Web 控制台（零构建单页，21 语种）
-  site → 顶层 site/        产品站与教程
-  tests/fake_popopx_cli.py 自检用的协议替身
-  requirements.txt         依赖锁定
+  app/                     engine sources (see the diagram above)
+  assets/models/           bundled model assets: needle3.cact, manifest, config, licence text, notes
+  plugins/                 the six built-in plugins
+  presets/                 bundled Bot presets (welcome_guide_bot: 21-locale onboarding)
+  static/index.html        web console (zero-build single page, 21 locales)
+  tests/fake_popopx_cli.py protocol stand-in used by the self-test
+  requirements.txt         pinned dependencies
 ```
 
-## 3. 安装
+## 3. Installation
 
 ### macOS
 
 ```bash
-./install_macos.sh --check          # 只诊断，不改动
-./install_macos.sh --dry-run        # 打印计划动作与 plist 全文（plutil -lint 已验证）
-sudo ./install_macos.sh             # 安装到 /opt/popopx-bot-studio 并注册 LaunchDaemon
+./install_macos.sh --check          # diagnostics only, nothing changes
+./install_macos.sh --dry-run        # prints every planned action plus the plist
+sudo ./install_macos.sh             # installs to /opt/popopx-bot-studio, registers LaunchDaemon
 ```
 
-日常开发可直接用启动器（免 root，自动建 `.venv`、按需装依赖、生成随机令牌写入 `.env` 0600）：
+For day-to-day work use the launcher (no root; it creates `.venv`, installs
+dependencies on demand and writes a random token into `.env` with mode 0600):
 
 ```bash
 ./start_macos.sh                    # 127.0.0.1:8090
-./start_macos.sh --check            # 配置/权限/依赖校验
-./start_macos.sh --self-test        # 全量自检门禁
+./start_macos.sh --check
+./start_macos.sh --self-test
 ```
 
 ### Ubuntu 22.04
@@ -144,448 +161,539 @@ sudo ./install_ubuntu22.sh --mode native
 systemctl status popopx-bot-studio
 ```
 
-`native` 模式创建 `popopx-studio` 专用系统用户、Python 3.11 venv 与
-`/etc/systemd/system/popopx-bot-studio.service`（`Environment=STUDIO_HOST=127.0.0.1`）。
-服务用户的主组一律取 `--group`（默认与 `--user` 同名）：`groupadd --system --force` 预建组，
-`useradd --system --gid <group>` 建用户；用户已存在但主组不符时用 `usermod -g` 纠正，
-一致时不动。这里不用 `useradd -U/--user-group`——它会另建一个与用户名同名的组做主组，
-`--group` 被绕开后，单元的 `Group=` 与数据目录属组就成了该用户不属于的组，
-而 systemd 只要组存在就不报错，错配完全是静默的。`--check` 会复核主组、`/etc/group`
-里的组存在性以及 `STUDIO_DATA_DIR` 属组，并在不符时给出纠正命令。
-`dev` 模式只做 venv + `.env`，非 root 可跑。两个安装器都支持：
+`native` creates the `popopx-studio` system user, a Python 3.11 venv and
+`/etc/systemd/system/popopx-bot-studio.service` (`Environment=STUDIO_HOST=127.0.0.1`).
+The service user's primary group always comes from `--group` (defaulting to `--user`):
+`groupadd --system --force` pre-creates it, `useradd --system --gid <group>` uses it, and an
+existing user whose primary group differs is converged with `usermod -g` — a matching user is
+left alone. `useradd -U/--user-group` is deliberately not used: it creates a group named after
+the user and silently bypasses `--group`, after which `Group=` in the unit and the ownership of
+the data directory point at a group the service user is not a member of. systemd only checks
+that the group exists, so the mismatch produces no error at all. `--check` re-verifies the
+primary group, that the group exists in the group database, and the owning group of
+`STUDIO_DATA_DIR`, printing the correcting command when they diverge.
+`dev` only builds the venv plus `.env` and can run unprivileged. Both installers accept:
 
-| 旗标 | 作用 |
+| Flag | Effect |
 | --- | --- |
-| `--dry-run` / `-n` | 打印全部计划动作，不写文件、不联网下载 |
-| `--check` | 只诊断布局、python、依赖、`.env` 权限、CLI、监听地址、服务单元，以及服务用户主组与数据目录属组是否与 `--group` 一致 |
-| `--uninstall` | 摘除服务（保留 `.env`、数据目录与 CLI） |
-| `--no-node-download` | 不下载 `popopx-cli`；缺二进制时 Studio 离线降级运行 |
-| `--lan`（macOS） | 显式绑定 `0.0.0.0` 并置 `STUDIO_ALLOW_LAN=1` |
+| `--dry-run` / `-n` | print all planned actions; no writes, no downloads |
+| `--check` | diagnose layout, python, dependencies, `.env` mode, CLI, bind address, service unit, and whether the service user's primary group and the data directory's owning group match `--group` |
+| `--uninstall` | remove the service (keeps `.env`, data directory and CLI) |
+| `--no-node-download` | do not download `popopx-cli`; Studio then runs in offline-degraded mode |
+| `--lan` (macOS) | explicitly bind `0.0.0.0` and set `STUDIO_ALLOW_LAN=1` |
 
-按需下载逻辑：本机没有 `/usr/local/bin/popopx-cli` 且未传 `--no-node-download` 时，
-探测 OS 与 CPU 架构，从 `popopx-chat/popopx-chat` 的 GitHub Releases 取最新资产，
-校验 SHA-256 后安装到 `/usr/local/bin/popopx-cli` 并 `chmod 755`。
+On-demand download: when `/usr/local/bin/popopx-cli` is absent and `--no-node-download`
+was not passed, the installer detects OS and CPU architecture, pulls the latest asset
+from the `popopx-chat/popopx-chat` GitHub Releases, verifies its SHA-256 and installs it
+as `/usr/local/bin/popopx-cli` with mode 755.
 
-模型权重不参与下载：两个安装器都会用 `official_tools/verify_needle_assets.py` 复核仓库内置的
-`studio/assets/models/needle3.*`（清单、字节数、逐文件 SHA-256、许可文本齐全）。`--check` 只报
-问题不中断，正式安装时校验不过直接终止——手改清单或权重被截断，比没有端侧模型更糟。
+Model weights are never part of that download: both installers run
+`official_tools/verify_needle_assets.py` against the bundled `studio/assets/models/needle3.*`
+(manifest, byte counts, per-file SHA-256, licence text present). `--check` only reports the
+problem, while a real install aborts when the check fails — a hand-edited manifest or a truncated
+weight file is worse than having no on-device model at all.
 
 ### Docker
 
 ```bash
-cp .env.example .env && chmod 600 .env      # 填入 STUDIO_ADMIN_TOKEN
+cp .env.example .env && chmod 600 .env      # set STUDIO_ADMIN_TOKEN
 docker compose up -d
 ```
 
-Compose 只在宿主机回环发布端口（`127.0.0.1:${STUDIO_HOST_PORT:-8090}:8090`），
-Bot 控制端口不对外发布，源码卷只读挂载，状态存命名卷 `studio-data`。
+Compose publishes on the host loopback only
+(`127.0.0.1:${STUDIO_HOST_PORT:-8090}:8090`), never publishes the Bot control ports,
+mounts the sources read-only and keeps state in the named volume `studio-data`.
 
-## 4. Web 控制台与 API
+## 4. Console and APIs
 
-控制台 `http://127.0.0.1:8090/`：Bot 工厂（创建/启停/冷备）、自动回复规则、消息路由、
-插件配置、消息日志、Open API 文档页，外加三块新面板——**替身机器人**（抽取引擎与端侧权重状态、
-「试一句」抽取器、五个工具槽位、每 Bot 偏好规则编辑器、对端配对、待确认提案、协商启动、
-全流程审计日志）、**访客链接**（一次性链接生成与列表、撤销、按需取回完整链接、访问/领取计数）
-与**工作流画布**（六类节点拖拽连线、节点设置、资源白名单、校验/运行/审批/导入导出，无需写代码）。
-管理令牌来自 `STUDIO_ADMIN_TOKEN`，
-浏览器侧走 Cookie（`studio_token`）或 `X-Studio-Token` 头。
+Console at `http://127.0.0.1:8090/`: Bot factory (create/start/stop/cold backup),
+auto-reply rules, message routing, plugin configuration, message log and the Open API
+reference, plus three new panels — **Stand-in robot** (extraction engine and on-device weight
+state, a try-a-sentence box, the five tool slots, the per-Bot preference rule editor, peer
+pairing, pending proposals, negotiation start, and the full-lifecycle audit trail),
+**Guest links** (issue and list one-time links, revoke, fetch the full link on demand,
+visit/claim counters) and the **Workflow canvas** (drag-and-connect six node kinds, node
+settings, resource allowlist, validate/run/approve and template import/export — no code
+required). The admin token comes from `STUDIO_ADMIN_TOKEN`; browsers use the
+`studio_token` cookie or the `X-Studio-Token` header.
 
-管理 API 前缀 `/api/admin`：`session` `overview` `bots` `bots/{id}`（含 `qrcode` `qr.png`
-`send` `contacts` `groups` `rules` `routing` `start` `stop` `restart`）`rules/{id}`
-`rules/preview` `routing/{id}` `routing/preview` `plugins` `plugins/{id}` `presets` `logs` `updates`
-`backup/export` `backup/import` `backups` `config` `i18n/parity`。
-`qrcode` 与 `qr.png` 默认返回 `https://popopx.chat/i/v1/<Base64URL密文>` 隐私封装邀请链接
-（HKDF-SHA256 + ChaCha20-Poly1305，隐藏 `smpN.popopx.im` 节点域名；密钥参数
-IKM/salt/info/AAD 与 `popopx-service-suite` 的 `opaque_invite_codec.py @ a6c1632`
-逐字节一致，客户端只维护一套解密密钥；封装入参的协议白名单同为
-`popopx:/`、`popopx://`、`https://`，`smp://` 与旧封装向量只作为拒绝用例保留），二维码面板底部的
-折叠区与 `qr.png?raw=1` 才用于原始 `smp://` 地址的高级诊断。两个接口的失败口径是分开的：
-Bot 不存在是 404，存在但还没有永久联系地址是 409，封装被白名单或字节上限拒绝也是 409；
-控制台据此在取不到图时照样打开对话框，把失败原因写进「原始诊断地址」抽屉，而不是留一片空白。
-另有一条实测边界：编解码器收 2048 字节明文（与服务套件一致），而二维码 version 40 + 纠错 Q
-的字节容量只有 1663 字符，所以这条带里的地址「能封装、画不出图」——接口回 409 说明容量不足，
-绝不回 500。
+Admin API, prefix `/api/admin`: `session` `overview` `bots` `bots/{id}` (plus
+`qrcode` `qr.png` `send` `contacts` `groups` `rules` `routing` `start` `stop` `restart`)
+`rules/{id}` `rules/preview` `routing/{id}` `routing/preview` `plugins` `plugins/{id}`
+`presets` `logs` `updates` `backup/export` `backup/import` `backups` `config` `i18n/parity`.
+`qrcode` and `qr.png` return an opaque `https://popopx.chat/i/v1/<Base64URL ciphertext>` invite
+link by default (HKDF-SHA256 + ChaCha20-Poly1305, hiding the real SMP node hostnames;
+the IKM/salt/info/AAD parameters match `popopx-service-suite`'s
+`opaque_invite_codec.py @ a6c1632` byte-for-byte, so clients carry one decryption key; the
+codec accepts the same URI-scheme allowlist of `popopx:/`, `popopx://` and `https://`, with
+the legacy `smp://` vector kept only as a rejected case); only the collapsed diagnostics block
+in the QR dialog and `qr.png?raw=1` reveal the raw `smp://` address.
+Failures are separated: an unknown Bot is 404, a Bot without a permanent address is 409, and a
+link rejected by the scheme allowlist or the byte cap is 409 as well — the console therefore
+still opens the dialog when no image comes back and writes the reason into the raw-diagnostics
+drawer instead of showing a blank panel. One measured boundary matters: the codec accepts 2048
+bytes of plaintext (aligned with the service suite) while a QR code at version 40 with error
+correction Q holds only 1663 bytes, so links in that band "seal but cannot be drawn" — the API
+answers 409 with a capacity message, never a 500.
 
-替身机器人管理 API 前缀 `/api/agent`（同样要 `require_admin`）：
-`summary` `engine`（GET 读状态 / POST 切换引擎）、`extract`（试一句）、
-`prefs/{bot_id}`（GET/POST）与 `prefs/{bot_id}/reset`、`peers`（GET/POST）与 `peers/remove`、
-`proposals` 与 `proposals/{id}/decision`、`negotiations` 与 `negotiate`、`audit`、
-`guest/links`（GET/POST）、`guest/links/{id}/revoke`、`guest/links/{id}/url`（一次性取回完整链接，
-带 nonce 防重放）、`node`（GET）与 `node/probe`（POST）。
+Stand-in admin API, prefix `/api/agent` (same `require_admin` guard): `summary`,
+`engine` (GET state / POST switch), `extract` (try a sentence), `prefs/{bot_id}` (GET/POST)
+and `prefs/{bot_id}/reset`, `peers` (GET/POST) and `peers/remove`, `proposals` and
+`proposals/{id}/decision`, `negotiations` and `negotiate`, `audit`, `guest/links` (GET/POST),
+`guest/links/{id}/revoke`, `guest/links/{id}/url` (returns the full link once, nonce-guarded
+against replay), `node` (GET) and `node/probe` (POST).
 
-跨 Agent 编排管理 API 同样挂在 `/api/agent`（同样 `require_admin`）：
-`orch`（策略与任务快照）、`orch/grants`（GET/POST）、`orch/grants/{id}/toggle`、
-`orch/grants/{id}/delete`、`orch/dispatch`、`orch/fanout`、`orch/tasks`、
-`orch/tasks/{id}`、`orch/tasks/{id}/cancel`、`orch/replay?correlation_id=`。
+Cross-agent orchestration shares the `/api/agent` prefix (same `require_admin` guard):
+`orch` (policy and task snapshot), `orch/grants` (GET/POST), `orch/grants/{id}/toggle`,
+`orch/grants/{id}/delete`, `orch/dispatch`, `orch/fanout`, `orch/tasks`, `orch/tasks/{id}`,
+`orch/tasks/{id}/cancel` and `orch/replay?correlation_id=`.
 
-工作流画布管理 API 前缀 `/api/admin`：`workflows`（GET 列表 / POST 新建）、`workflows/template`
-（示例模板）、`workflows/import`、`workflows/{id}`（GET/POST/DELETE）、`workflows/{id}/validate`、
-`workflows/{id}/export`、`workflows/{id}/run`、`workflows/{id}/runs`、
-`workflows/{id}/runs/{run_id}/decision`。图谱是标准 JSON（`popopx.workflow.v1`：六类节点、
-有向边、画布坐标），保存前做环路/自环/悬空/可达性校验，工具节点在保存与执行两处都要过
-`ExecutionProfile` 三级白名单（默认拒绝），执行结果经 `output_guard` 清洗后才进交付物。
-日程协商管理 API：`schedule`（列表）、`schedule/start`、`schedule/{id}`、`schedule/{id}/approve`、
-`schedule/{id}/decline`、`schedule/{id}/handle`、`schedule/tick`。
+Workflow canvas admin API, prefix `/api/admin`: `workflows` (GET list / POST create),
+`workflows/template` (sample template), `workflows/import`, `workflows/{id}`
+(GET/POST/DELETE), `workflows/{id}/validate`, `workflows/{id}/export`, `workflows/{id}/run`,
+`workflows/{id}/runs` and `workflows/{id}/runs/{run_id}/decision`. The graph is plain JSON
+(`popopx.workflow.v1`: six node kinds, directed edges, canvas coordinates); saving runs
+cycle/self-loop/dangling/reachability validation, tool nodes must clear the
+`ExecutionProfile` three-tier allowlist both at save time and at execution time
+(default deny), and deliverables only receive `output_guard`-sanitised output.
+Schedule negotiation admin API: `schedule` (list), `schedule/start`, `schedule/{id}`,
+`schedule/{id}/approve`, `schedule/{id}/decline`, `schedule/{id}/handle` and `schedule/tick`.
 
-访客通道（无需管理令牌，令牌自身即凭据）：`GET /book`、`GET /book/<token>`、
-`POST /book/<token>`（提交时间偏好）、`GET /book/<token>/invite.ics`（主人确认后才发得出 .ics）。
+Guest channel (no admin token — the token *is* the credential): `GET /book`,
+`GET /book/<token>`, `POST /book/<token>` (submit a time preference) and
+`GET /book/<token>/invite.ics` (only serves an .ics once the owner has approved).
 
-开发者 API（Telegram 风格，前缀 `/api/v1`，裸路径与 `/bot<TOKEN>/` 两种挂载各一份）：
+Developer API (Telegram-style, prefix `/api/v1`, each method mounted twice: bare path and
+`/bot<TOKEN>/…`):
 
-| 方法 | 路径 | 说明 |
+| Method | Path | Purpose |
 | --- | --- | --- |
-| GET | `/getMe` | Bot 身份、地址、在线状态 |
-| POST | `/sendMessage` | 单聊/群聊发送，支持引用回复与幂等 `message_id` |
-| POST | `/broadcastGroup` | 多群广播，带节流与失败清单 |
-| POST | `/setWebhook` | 注册入站消息回调（仅 https 或回环 http） |
-| GET | `/getUpdates` | 长轮询读取缓冲更新（`offset` `limit≤500` `timeout≤30s`） |
+| GET | `/getMe` | Bot identity, address, online state |
+| POST | `/sendMessage` | direct or group send, quote reply, idempotent `message_id` |
+| POST | `/broadcastGroup` | multi-group broadcast with throttling and a failure list |
+| POST | `/setWebhook` | register the inbound message callback (https or loopback http only) |
+| GET | `/getUpdates` | long-poll the buffered updates (`offset`, `limit≤500`, `timeout≤30s`) |
 
-入站 Webhook 派发：`POST /api/v1/hooks/<bot_id>/<secret>`，由声明该 `secret` 的插件认领。
+Inbound webhook delivery: `POST /api/v1/hooks/<bot_id>/<secret>`, claimed by whichever
+enabled plugin owns that `secret`.
 
-## 5. 替身机器人（24 小时全天候）
+## 5. The stand-in robot (24/7)
 
-一条消息进来分成两半：**端侧小模型只抽意图，大模型只写话术**，日历改动一律等主人点确认。
+Each inbound message is split in two halves: **the small on-device model only extracts intent,
+the large model only writes wording**, and no calendar change happens until the owner approves.
 
-### 5.1 抽取引擎与双引擎路由
+### 5.1 Extraction engine and dual-engine routing
 
-- `needle3_runtime.py` 加载 `Cactus-Compute/needle3`（`needle3.cact`，33.7 MiB，1.21 亿参数，
-  engine 3.1.0）在毫秒内产出五个工具调用之一：`calendar.get_availability`、
-  `calendar.propose_create`、`calendar.propose_reschedule`、`calendar.propose_cancel`、
-  `workspace.summarize_file`。五个工具函数全是**只读回声桩**（`TOOL_STUBS`）：只记参数，
-  绝不写日历、绝不读文件正文。
-- 权重经 `needle_assets.ensure_weights()` 做 SHA-256 门禁后从仓库内置路径加载，**运行期不下载任何模型**；
-  清单与重抓步骤在 `studio/assets/models/needle3.manifest.json`，独立校验：
-  `python3 official_tools/verify_needle_assets.py`（`--check` 与两个安装器都会跑，安装时不通过即终止）。
-- 没有 C 运行时 / SDK 未装 / 校验失败 / 加载抛错，一律降级到本模块自带的**确定性抽取器**：
-  中英双语的约会议、问空档、改期、取消、看纪要句式，加相对日期（明天、周四、next week）、
-  钟点（下午三点、3pm、15:00）、时长（半小时、45 min）与时区提示，都解析成结构化参数；
-  时钟通过 `hints={"now": …}` 注入，因此自检结果与运行当天无关。降级原因、引擎真身、抽取计数
-  都在 `status()` 里，后台一眼能看出这台机器到底有没有在用端侧模型。抽取永不向调用方抛异常。
-  本机口径（回退路径、2400 条混合句子连测）中位数 0.05 ms/条，即 `extract()` 返回的 `latency_ms`。
-- `reasoner_bridge.py` 负责话术：Ollama 原生（`/api/generate`、`/api/chat`）与 OpenAI 兼容
-  （`/v1/chat/completions`）两种方言按 URL 自动归一。系统提示词写死“不得新增、修改或猜测任何
-  时间、日期、时区、时长、人名或地点；不得声称已经写入日历”。任何失败（开关未开、地址非法、
-  超时、非 200、响应没有话术字段）都退回 `agent_copy` 模板并记下原因，非 200 同样计入 `errors`；
-  外发的错误串一律过 `redact()`——键名形态（`Authorization: Bearer …`、`"api_key": "…"`、
-  `REASONER_API_KEY='…'`、裸 `key=…`）与令牌本体形态（`sk-`/`ghp_`/`xoxb-` 等）都洗。
-  明文 `http` 只允许回环，远端必须 `https`，URL 内嵌用户名/密码直接拒绝。
-- 忙闲与落库结果来自 Mac Node；Node 不可用时读本地掩码缓存 `calendar_cache`，缓存只存时段，不存标题。
+- `needle3_runtime.py` loads `Cactus-Compute/needle3` (`needle3.cact`, 33.7 MiB, 121 M parameters,
+  engine 3.1.0) and produces one of five tool calls in milliseconds: `calendar.get_availability`,
+  `calendar.propose_create`, `calendar.propose_reschedule`, `calendar.propose_cancel`,
+  `workspace.summarize_file`. All five tool functions are **read-only echo stubs** (`TOOL_STUBS`):
+  they record arguments for the layer above, never write a calendar and never read file contents.
+- Weights are loaded from the in-repo path only after `needle_assets.ensure_weights()` passes the
+  SHA-256 gate — **no model is ever downloaded at runtime**. The manifest and the re-fetch recipe are
+  in `studio/assets/models/needle3.manifest.json`; verify independently with
+  `python3 official_tools/verify_needle_assets.py` (both installers and `--check` run it, and an
+  install aborts if it fails).
+- No C runtime, missing SDK, a failed checksum or a load error all degrade to the built-in
+  **deterministic extractor**: Chinese and English patterns for booking, asking availability,
+  rescheduling, cancelling and summarising, plus relative dates (tomorrow, Thursday, next week),
+  clock times (3 pm, 15:00), durations (half an hour, 45 min) and timezone hints. The clock comes
+  in through `hints={"now": …}`, so self-test results never depend on the day they run. The engine
+  identity, the degradation reason and the call counters are all exposed via `status()`; extraction
+  never raises into the caller. Measured here on the fallback path, 2400 mixed sentences: median
+  0.05 ms per message — the same figure `extract()` reports as `latency_ms`.
+- `reasoner_bridge.py` writes the copy: Ollama native (`/api/generate`, `/api/chat`) and
+  OpenAI-compatible (`/v1/chat/completions`) dialects are normalised from the URL. The system prompt
+  forbids adding, changing or guessing any time, date, timezone, duration, name or place, and
+  forbids claiming the calendar was written. Every failure (disabled, illegal address, timeout,
+  non-200, no copy field) falls back to an `agent_copy` template with the reason recorded, non-200
+  counts as an error too, and outbound error text always goes through `redact()` — both key-name
+  shapes (`Authorization: Bearer …`, `"api_key": "…"`, `REASONER_API_KEY='…'`, bare `key=…`) and
+  token shapes (`sk-`, `ghp_`, `xoxb-`, …). Plaintext `http` is loopback-only, remote endpoints must
+  be `https`, and userinfo in the URL is refused.
+- Availability and persistence come from the Mac Node; when it is unreachable the runtime reads the
+  masked local `calendar_cache`, which stores slots only — never titles.
 
-### 5.2 每 Bot 偏好规则引擎
+### 5.2 Per-Bot preference rules
 
-规则存在 `<STUDIO_DATA_DIR>/bots/<bot_id>/agent/preferences.json`（目录 `0700`、文件 `0600`，
-每 Bot 一份、互不可见），`version` 与代码不一致即拒绝并回退默认，回退会留一条恢复记录。
-可编辑段落：`working_hours`（工作日与上下班，`end` 允许 `24:00`）、`buffers`（会前/会后缓冲，
-缓冲只用于夹工作时间边界）、`blocked_periods`（固定屏蔽段，按候选时段本身判定）、
-`keywords.boost/block` 与 `match_fields`、`meeting`（默认时长、最大时长、最小间隔）、
-`negotiation`、`copy`。硬约束与上限：`require_owner_approval` 必须为 `true`——日程最终确认
-只能由主人亲自点，规则改不了；关键词每侧最多 40 条，屏蔽段 id 最长 24 字符，时长与缓冲有上下界。
-每条被筛掉的候选都带回可读理由（「周四不是工作日」「含缓冲后超出工作时间 09:00-18:00
-（需 10:00-11:00±15/10 分钟）」「命中固定屏蔽时段「午休」」「时段已过去」「跨天的候选时段需要主人另行确认」），
-理由进审计日志而不是被吞掉。
+Rules live in `<STUDIO_DATA_DIR>/bots/<bot_id>/agent/preferences.json` (dir `0700`, file `0600`,
+one per Bot, never shared). A `version` that disagrees with the code is refused and replaced by the
+defaults, and that rescue is recorded. Editable sections: `working_hours` (weekdays and
+start/end, where `end` may be `24:00`), `buffers` (pre/post meeting buffers, which only clamp
+against the working-hours bounds), `blocked_periods` (fixed blocks, judged against the raw
+candidate span), `keywords.boost/block` with `match_fields`, `meeting` (default duration, maximum
+duration, minimum gap), `negotiation` and `copy`. Hard limits: `require_owner_approval` must stay
+`true` — only the owner taps the final confirmation and no rule can override that; at most 40
+keywords per list, blocked-period ids up to 24 characters, durations and buffers bounded. Every
+rejected candidate returns a readable reason ("Thursday is not a working day", "with buffers this
+falls outside 09:00-18:00 (needs 10:00-11:00 ±15/10 min)", "hits the blocked period \"lunch\"",
+"that slot is in the past", "a slot spanning days needs the owner's own confirmation"), and those
+reasons go to the audit log instead of being swallowed.
 
-### 5.3 确认卡片与本机落库
+### 5.3 Confirmation card and local persistence
 
-移动/桌面端渲染 `::POPOPX_ECO::` 动态确认卡片（编码与回执规则见 `eco_cards.py`，
-与 `::CB::` 上行帧同一套客户端约束）→ 主人点「确认」→ 编排层调用
-`mac_node_bridge.MacNodeBridge.approve`（严格回环 `http://127.0.0.1:18920` 或
-`http://localhost:18920`，携带 `X-PPX-Token`，非回环地址在 `load_settings()` 阶段就拒）→
-提案转 `approved` 落库 → 双方各得一份 `ics.py` 生成的 RFC 5545 邀请。复启与冷备复活都是幂等的。
+Mobile and desktop render the `::POPOPX_ECO::` dynamic confirmation card (codec rules in
+`eco_cards.py`, sharing the client constraints of the `::CB::` inbound frame). The owner taps
+confirm → the orchestration layer calls `mac_node_bridge.MacNodeBridge.approve` (strict loopback
+`http://127.0.0.1:18920` or `http://localhost:18920`, carrying `X-PPX-Token`; non-loopback hosts
+are rejected in `load_settings()`) → the proposal becomes `approved` in the ledger → both sides get
+an RFC 5545 invite generated by `ics.py`. Restart and cold-restore revival are idempotent.
 
-### 5.4 通道 A：双边加密 A2A 协商
+### 5.4 Channel A: encrypted A2A negotiation
 
-帧格式 `::POPOPX_A2A::<base64url(json)>.<base64url(hmac-sha256)>`，签名用**对端会话密钥**
-（SMP 通道本来就有），校验走 `hmac.compare_digest`，再叠版本号、时间窗与 nonce 重放防护。
-「只交换掩码候选时段」不靠约定，靠三道独立的闸：`mask_slots` 白名单投影重建时段对象
-（只可能留下 `start/end/tz/free/ref`，上游塞进来的 `title` 活不过这一行）；`encode_frame`
-在签名之前递归检查帧体，命中 `FORBIDDEN_KEYS` 任何键名直接拒发；`intersect_slots` 收发都是
-绝对 epoch，墙上时间只作为文本呈现，跨时区与夏令时因此不可能算错。状态机
-`open → converged/rejected/expired/aborted` 落在 `a2a_negotiations`，每次迁移写一条审计，
-detail 只允许出现 id、计数和原因码；`converged` 之后**只产出一条 `pending` 提案，日历一个字节都不写**，
-改期是显式 `counter` 重开（旧提案置 `superseded`），`expired/rejected/aborted` 一律拒绝复活。
+Frame format `::POPOPX_A2A::<base64url(json)>.<base64url(hmac-sha256)>`, signed with the **peer
+session key** (the SMP channel already has one), verified with `hmac.compare_digest` plus a version,
+a time window and nonce replay protection. "Masked candidate slots only" is enforced structurally by
+three independent gates: `mask_slots` rebuilds each slot through a whitelist projection (only
+`start/end/tz/free/ref` can survive; a `title` pushed from upstream does not), `encode_frame` walks
+the payload before signing and refuses to send if any `FORBIDDEN_KEYS` name appears, and
+`intersect_slots` works purely in absolute epochs — wall-clock text never enters the arithmetic, so
+timezone and DST errors are not representable. The state machine `open → converged/rejected/expired/
+aborted` lives on `a2a_negotiations`, every transition writes one audit row whose detail may contain
+only ids, counters and reason codes, and `converged` produces **one `pending` proposal and writes not
+a single byte to the calendar**. Rescheduling is an explicit `counter` re-open (the old proposal
+becomes `superseded`); `expired/rejected/aborted` rows can never be revived.
 
-同一套隐私纪律还有一份独立的 Bot 侧双人日程协商引擎（`schedule_negotiator.py`，开放协议
-`popopx.schedule.negotiate.v1`，与手机端及 Mac Node 完全互通）：状态机
-`propose_slots → counter_slots → consensus_reached → confirmed / declined` 全部落
-`schedule_negotiations` 与 `schedule_events`，nonce 单次消费防重放；代表主人接待预约时
-按配置的空闲规则自动比对候选时段、冲突就回 `counter_slots` 重算交集。对外载荷只有脱敏后的
-UTC 起始/结束时间戳与时区标签（帧体键白名单 + 禁键闸 + 自检里的正文/标题/邮箱/地点零泄漏断言），
-达成共识后推一张 Approval Card，**双方各签一次回执才算 `confirmed`**，单边确认不落日历。
+The same privacy discipline ships in a standalone Bot-side two-party scheduling engine
+(`schedule_negotiator.py`, open protocol `popopx.schedule.negotiate.v1`, fully interoperable
+with the phone app and the Mac Node): the state machine
+`propose_slots → counter_slots → consensus_reached → confirmed / declined` persists to
+`schedule_negotiations` and `schedule_events`, with single-use nonces against replay. Representing
+its owner it auto-answers bookings, comparing the configured free rules and re-countering with a
+recomputed intersection on conflict. Outbound payloads carry only masked UTC start/end timestamps
+and timezone labels (frame-body key whitelist, forbidden-key gate, plus zero-leak assertions on
+titles, bodies, e-mails and venues in the self-test); once consensus is reached it pushes an
+Approval Card, and **both parties must sign a receipt before `confirmed`** — a one-sided approval
+never touches the calendar.
 
-### 5.5 通道 B：零安装访客预约门户
+### 5.5 Channel B: zero-install guest booking
 
-主人铸造 `<base>/book/<one_time_token>`：令牌是自校验 HMAC 签名，内容只有
-`{v,lid,iat,exp,mus,dur}`——主人身份与日历内容一个字节都不进令牌。访客打开时按
-「签名 → 版本 → 过期 → 撤销 → 次数 → 领取」顺序校验，访问计数在 `threading.Lock` 内
-一次性 check-and-set（否则两个并发协程会同时穿过预算判断）；预算取
-`min(令牌 mus, 库里 max_uses)`，事后把库里的次数改大不能让已用完的单次令牌复活，管理员收紧立即生效。
-访客写下时间偏好后，门户向注入的空档来源要**脱敏后的空闲时段**（拿不到就诚实说
-「暂时无法确认空档」，绝不编造），收敛到唯一时段即写 `source="guest"` 的 `pending` 提案并把
-`::POPOPX_ECO::` 卡片推给主人；主人确认之前，`GET /book/<token>/invite.ics` 拿不到 .ics。
-`VEVENT` 只带会议房间链接或「POPOPX Chat 通话」说明，绝不含主人真实地址、真名、邮箱或完整日程。
-页面是自包含 HTML：不建会话、不发 Cookie、无 `<script>`、无外链、表单 `action=""`、访客输入一律
-HTML 转义，21 语种文案齐全且占位符完全一致，阿拉伯语页面自动带 `dir="rtl"`。
+The owner mints `<base>/book/<one_time_token>`: a self-verifying HMAC token carrying only
+`{v,lid,iat,exp,mus,dur}` — the owner's identity and calendar never enter the token. Opening it runs
+signature → version → expiry → revocation → visit budget → claim, and the visit counter is a
+one-shot check-and-set inside a `threading.Lock` (two concurrent coroutines would otherwise both
+pass the budget check). The budget is `min(token mus, max_uses in the ledger)`: raising the stored
+number afterwards cannot revive a spent single-use token, and tightening it takes effect immediately,
+as does revocation (status is re-read on every request, no authorisation is cached). The visitor
+writes a time preference, the portal asks the injected availability source for **masked** free slots
+(if it returns nothing it says so honestly rather than inventing slots), and once a single slot
+converges it stores a `pending` proposal with `source="guest"` and pushes the `::POPOPX_ECO::` card
+to the owner. Before that approval, `GET /book/<token>/invite.ics` serves nothing. The `VEVENT`
+contains only a meeting-room link or a "POPOPX Chat call" note — never the owner's real address,
+name, e-mail or full schedule. The page is self-contained HTML: no session, no cookie, no
+`<script>`, no external reference, visitor input HTML-escaped, the form posts to `action=""`, and
+all 21 locales ship with identical placeholders, and the Arabic page is rendered with `dir="rtl"`.
 
-### 5.6 通道 C：本机多 Agent 任务编排
+### 5.6 Channel C: in-process multi-agent task orchestration
 
-一个 Bot 的能力可以按策略借给另一个 Bot，但只在 Studio 进程内、只走五个只读投影
-（`orchestrator_local.py`：`reply.compose` `router.plan` `calendar.availability`
-`workspace.summarize` `ledger.profile`）——不新开端口，不直连 SMP，也不碰别人的账本行。
+One Bot's capabilities can be lent to another under an explicit policy, but only inside the
+Studio process and only through the five read-only projections in `orchestrator_local.py`
+(`reply.compose`, `router.plan`, `calendar.availability`, `workspace.summarize`,
+`ledger.profile`) — no extra listening port, no direct SMP connection, no other Bot's ledger rows.
 
-* **默认拒绝**：`agent_task_grants` 里必须存在 `(origin, target, capability)` 授权，
-  否则派发判 `no_grant`；`target` 允许 `*` 通配，但通配同样要显式建条，可随时停用与删除。
-* **边界**：跳数上限 3（沿 `parent_id` 回溯，成环即拒）、并发上限 32、单任务超时
-  0.5–300 秒（`asyncio.wait_for` 熔断），扇出目标先去重、最多 8 个，用
-  `shield(gather(...))` 保证部分成功照常聚合、不因一个失败丢掉其余结果。
-* **11 态生命周期**：`created → authorized → scheduled → allocated → running →
-  awaiting_user → completed → workspace_cleanup`，另有失败侧 `failed` / `cancelled` /
-  `refused` 三个终态。存储状态只回答「卡在哪一步」，派生 `outcome` 才回答「最后成没成」
-  （`succeeded` / `failed` / `cancelled` / `pending`）：成功终态统一收在 `workspace_cleanup`，
-  无论从哪条终态收口都同步触发一次工作区清理回调，摘要落 `cleanup_detail`，清理失败只记录、
-  绝不改判结果；真实装配栈把它接到 Mac Node 的 `task-scratch/<task_id>` 目录。
-* **执行画像**：每个 Bot 一份 `ExecutionProfile`（`agent_runtime.py`，由
-  `orchestrator.normalize_profile` 统一收敛）：算力（偏好节点、`process|sandbox` 隔离、
-  0.5–300 秒运行上限）、隐私（`zero_retention|ephemeral|user_owned` 留存模式、写记忆是否
-  需审批）、权限白名单（文件/浏览器/网络）。画像只收紧不放宽：运行上限与授权超时取更小者；
-  `zero_retention` 在落库前就把结果换成 `{"redacted": true}`，`ephemeral` 在清理时抹除结果
-  正文并留 `;result_purged` 痕迹；未知枚举、越界数字、伪布尔一律夹回保守默认。
-* **审批闸**：授权行 `require_approval` 或目标 Bot 画像的 `memory_write_approval` 任一为真，
-  任务在 `running` 之后停在 `awaiting_user` 并继续占用并发额度；主人批准则原地续跑，
-  拒绝落 `cancelled/declined`，挂起中也可直接取消。审批只是**额外的**人工闸，绝不绕过授权：
-  没有授权行的任务连挂起的机会都没有，直接 `refused/no_grant`。
-* **任务卡片**：`agent_task_cards.py` 一条消息同时给两层 —— 第一行是标准 `::POPOPX_ECO::`
-  `sc` 卡片（JSON 顶层带 `task` 扩展，完整本地化的 `fields/actions` 兜底），第二行是客户端
-  原生 `::POPOPX_AGENT::v1::` 帧（`popopx.agent.task.v1`），进度/审批/选择/结果四种 `kind`
-  由新客户端直接渲染；老客户端找不到第二行，照旧渲染第一行。新客户端点批准/拒绝/选项时
-  发 `::POPOPX_AGENT_RCPT::v1::` Ed25519 签名回执（`popopx.agent.receipt.v1`），Studio
-  验签后走同一道审批闸；老客户端的 `::CB::ppxok_<task_id>` / `::CB::ppxno_<task_id>` /
-  `::CB::ppxalt_<task_id>.<option>` 仍然兼容。状态更新帧只带 `m:"u"`，不重复可见正文。
-* **任务 API**：控制台与客户端共用四个稳定端点 —— `POST /api/v1/tasks`、
-  `GET /api/v1/tasks/{task_id}`（行 + 子任务）、`POST /api/v1/tasks/{task_id}/approve`、
-  `POST /api/v1/tasks/{task_id}/cancel`，全部走同一圈鉴权与同一本账，被策略拒绝是
-  `200 + refused 行`，不是 HTTP 错误。
-* **审计与回放**：每次派发都在 `agent_tasks` 落一行，带 `correlation_id`、耗时、
-  结果摘要与拒绝原因；子任务沿用父任务的关联号，所以 `orch/replay` 能拼出整棵任务树，
-  控制台「多 Agent 编排」面板据此画时间线与树。硬删除 Bot 时授权与任务一并失效，投影立刻报
-  `unknown_target`。
-* **脱敏**：任何进入 `agent_tasks.detail` 或审计文本的值都先过形状脱敏（`sk-…`、
-  `Bearer …`、`key: …`、URL、多段域名），执行器异常文本同样处理，节点域名不会被日志带走。
+* **Default deny**: a dispatch needs an `(origin, target, capability)` row in
+  `agent_task_grants`, otherwise it is refused with `no_grant`. `target` accepts a `*` wildcard,
+  but the wildcard still has to be created explicitly and can be disabled or deleted at any time.
+* **Budgets**: 3 hops (the `parent_id` ancestry walk refuses cycles), 32 concurrent tasks,
+  a 0.5–300 s per-task timeout enforced by `asyncio.wait_for`, and fan-out targets deduplicated
+  to at most 8, run under `shield(gather(...))` so one failure never discards the other results.
+* **11-state lifecycle**: `created → authorized → scheduled → allocated → running →
+  awaiting_user → completed → workspace_cleanup`, plus the failure-side terminals `failed`,
+  `cancelled` and `refused`. The stored status only says *where* a task stopped; the derived
+  `outcome` answers *how it ended* (`succeeded` / `failed` / `cancelled` / `pending`). Every
+  success settles on `workspace_cleanup`, every terminal state runs the workspace-cleanup
+  callback synchronously, and the outcome is `cleanup_detail` — a failing cleanup is recorded
+  but never re-judges the result. The wired stack points it at the Mac Node
+  `task-scratch/<task_id>` directory.
+* **Execution profile**: each Bot carries an `ExecutionProfile` (`agent_runtime.py`, normalised
+  by `orchestrator.normalize_profile`): compute (preferred node, `process|sandbox` isolation,
+  0.5–300 s runtime cap), privacy (`zero_retention|ephemeral|user_owned` retention plus whether
+  memory writes need approval) and permission allow-lists (files/browser/network). A profile can
+  only tighten, never loosen: effective timeout is the smaller of grant and profile;
+  `zero_retention` replaces the result with `{"redacted": true}` before persistence and
+  `ephemeral` purges the result body at cleanup with a `;result_purged` marker. Unknown enums,
+  out-of-range numbers and truthy strings fall back to the conservative defaults.
+* **Approval gate**: when a grant sets `require_approval` or the target profile sets
+  `memory_write_approval`, the task stops at `awaiting_user` after `running` and keeps holding
+  its concurrency budget. The owner's approval resumes it in place; a decline lands on
+  `cancelled/declined`, and a parked task can also be cancelled outright. Approval is an *extra*
+  human gate, never a bypass: a task without a grant row is refused with `no_grant` before it can
+  ever wait.
+* **Task cards**: every task message carries two layers. The first line is the standard
+  `::POPOPX_ECO::` `sc` card with a top-level `task` extension (protocol
+  `popopx.agent.task.v1`) and fully localised `fields/actions` as the fallback — progress bar,
+  approval with its permission scope (approve/reject), multi-select choice card and result
+  summary carrying the `retention_mode` label. The second line is the native
+  `::POPOPX_AGENT::v1::` frame (`popopx.agent.task.v1`), whose four kinds — progress,
+  approval, choice and result — new clients render directly; old clients never see the second
+  line and keep rendering the first exactly as before. Approve/reject/option taps from new
+  clients send a `::POPOPX_AGENT_RCPT::v1::` Ed25519-signed receipt
+  (`popopx.agent.receipt.v1`); Studio verifies the signature and passes through the same
+  approval gate, while the legacy `::CB::ppxok_<task_id>` / `::CB::ppxno_<task_id>` /
+  `::CB::ppxalt_<task_id>.<option>` callbacks stay supported. Update frames carry only
+  `m:"u"` and never repeat the visible body.
+* **Task API**: the console and clients share four stable endpoints — `POST /api/v1/tasks`,
+  `GET /api/v1/tasks/{task_id}` (row plus children), `POST /api/v1/tasks/{task_id}/approve` and
+  `POST /api/v1/tasks/{task_id}/cancel`. They all use the same auth and the same ledger, and a
+  policy refusal is `200 + refused row`, not an HTTP error.
+* **Audit and replay**: every dispatch writes a row into `agent_tasks` with a `correlation_id`,
+  elapsed time, a result summary and the refusal reason. Children inherit the parent's
+  correlation id, so `orch/replay` rebuilds the whole tree and the console's orchestration panel
+  draws it. Hard deleting a Bot retires its grants and tasks, and the projections immediately
+  report `unknown_target`.
+* **Scrubbing**: anything reaching `agent_tasks.detail` or the audit text passes shape-based
+  redaction first (`sk-…`, `Bearer …`, `key: …`, URLs, multi-label hostnames), including executor
+  exception text, so node hostnames never leak into logs.
 
-### 5.7 新增配置键
+### 5.7 New configuration keys
 
-| 键 | 默认 | 作用 |
+| Key | Default | Purpose |
 | --- | --- | --- |
-| `AGENT_ENABLED` | `1` | 替身机器人总开关（关闭后消息只走原有规则/路由/插件链） |
-| `REASONER_ENABLED` | `0` | 是否让大模型写话术；关闭即全部走 `agent_copy` 模板 |
-| `REASONER_BASE_URL` | 空 | 推理端点；明文 http 只允许回环，远端必须 https |
-| `REASONER_MODEL` | 空 | 模型名（Ollama 方言取 `model`，OpenAI 方言同） |
-| `REASONER_API_KEY` | 空 | 只进请求头，读写两侧掩码，绝不进日志与提示词 |
-| `REASONER_TIMEOUT_SECONDS` | `20.0` | 单次话术请求超时 |
-| `MAC_NODE_ENABLED` | `0` | 是否启用 Mac Node 桥（忙闲读取与确认落库） |
-| `MAC_NODE_URL` | `http://127.0.0.1:18920` | 只接受 `127.0.0.1` / `localhost` 回环 |
-| `MAC_NODE_TOKEN` | 空 | 以 `X-PPX-Token` 头携带 |
-| `MAC_NODE_TIMEOUT_SECONDS` | `8.0` | 桥接超时 |
-| `GUEST_ENABLED` | `1` | 访客门户开关 |
-| `GUEST_SECRET` | 空 | 令牌 HMAC 密钥；缺失时无法铸造新链接 |
-| `GUEST_PUBLIC_BASE_URL` | 空 | 对外可访问的基址（反代场景必填） |
-| `GUEST_DEFAULT_TTL_HOURS` | `72` | 一次性链接默认有效期 |
-| `AGENT_MEETING_BASE_URL` | 空 | 写进 .ics 的会议房间链接基址 |
+| `AGENT_ENABLED` | `1` | master switch for the stand-in (off = messages keep using the existing rules/router/plugin chain) |
+| `REASONER_ENABLED` | `0` | let the large model write the copy; off means everything comes from `agent_copy` templates |
+| `REASONER_BASE_URL` | empty | reasoner endpoint; plaintext http only for loopback, https required remotely |
+| `REASONER_MODEL` | empty | model name (same field in both dialects) |
+| `REASONER_API_KEY` | empty | request header only, masked on read and write, never logged or prompted |
+| `REASONER_TIMEOUT_SECONDS` | `20.0` | per-request timeout |
+| `MAC_NODE_ENABLED` | `0` | enable the Mac Node bridge (availability reads and approval persistence) |
+| `MAC_NODE_URL` | `http://127.0.0.1:18920` | only `127.0.0.1` / `localhost` are accepted |
+| `MAC_NODE_TOKEN` | empty | sent as the `X-PPX-Token` header |
+| `MAC_NODE_TIMEOUT_SECONDS` | `8.0` | bridge timeout |
+| `GUEST_ENABLED` | `1` | guest portal switch |
+| `GUEST_SECRET` | empty | HMAC key for the links; without it no link can be minted |
+| `GUEST_PUBLIC_BASE_URL` | empty | externally reachable base URL (required behind a reverse proxy) |
+| `GUEST_DEFAULT_TTL_HOURS` | `72` | default lifetime of a one-time link |
+| `AGENT_MEETING_BASE_URL` | empty | base of the meeting-room link written into the .ics |
 
-## 6. 内置插件
+## 6. Built-in plugins
 
-| plugin_id | 优先级 | 作用域 | 功能 |
+| plugin_id | Priority | Scope | Function |
 | --- | --- | --- | --- |
-| `welcome_guide` | 20 | message | 官方破冰引导（`welcome_guide_bot` 预设）：首触推 `popopx.agent.task.v1` 三选一卡片，离线给出专属邀请码、10 秒阅后即焚演示与无手机号隐私图解；零 LLM Key、零正文落库，仅预设 Bot 启用 |
-| `personal_agent` | 30 | message | 24 小时替身：把入站消息交给 Needle 3 抽取意图，按每 Bot 偏好规则筛时段，产提案与 `::POPOPX_ECO::` 确认卡片（详见第 5 节） |
-| `webhook_relay` | 40 | message | 外部监控 `POST /api/v1/hooks/<bot>/<secret>` 告警推送到群/联系人；入站消息回调 Bot 的 `webhook_url` |
-| `auto_reply` | 60 | message | 关键词与指令自动回复、多级指令菜单、定时公告群发（规则存插件 config，UI 可编辑） |
-| `msg_router` | 65 | message | 跨会话/跨群路由：客户单聊按关键词建工单转群，群内以工单号回帖自动转回客户 |
-| `llm_bridge` | 80 | message | OpenAI 兼容 `/chat/completions` 桥接，自定义 Base URL / Key / Model / System Prompt 与会话上下文记忆 |
+| `welcome_guide` | 20 | message | official onboarding guide (the `welcome_guide_bot` preset): pushes a `popopx.agent.task.v1` three-way choice card on first contact and answers offline with a personal invite code, a 10-second burn-after-reading demo, and a no-phone-number privacy card; zero LLM key, no message body stored, enabled only on the preset Bot |
+| `personal_agent` | 30 | message | the 24/7 stand-in: hands inbound messages to Needle 3 for intent extraction, filters slots through the per-Bot preference rules, and produces proposals plus the `::POPOPX_ECO::` card (see section 5) |
+| `webhook_relay` | 40 | message | pushes external monitoring alerts from `POST /api/v1/hooks/<bot>/<secret>` to groups/contacts, and relays inbound messages to the Bot's `webhook_url` |
+| `auto_reply` | 60 | message | keyword and command auto-reply, nested command menus, scheduled announcements (rules live in the plugin config, editable in the UI) |
+| `msg_router` | 65 | message | cross-chat routing: opens a ticket from a customer's direct chat into a group, replies in the group with the ticket number to hand it back |
+| `llm_bridge` | 80 | message | OpenAI-compatible `/chat/completions` bridge with custom base URL, key, model, system prompt and per-session context memory |
 
-插件总线纪律：一个模块一个目录（`studio/plugins/*.py`）暴露 `StudioPlugin` 子类；
-每个生命周期调用与派发都被包裹、计数、记录，插件抛异常只累加 `errors` 并写一条
-`status="error"` 日志，绝不让网关崩掉；按 `priority` 升序派发，第一个
-`handled=True` 的结果终止链路；密钥字段（`password`）在读写两侧都以 `********` 掩码。
+Bus discipline: one module in `studio/plugins/` exposes `StudioPlugin` subclasses. Every
+lifecycle call and dispatch is wrapped, counted and logged — a raising plugin only
+increments `errors` and writes one `status="error"` log line, it can never take the gateway
+down. Plugins run in ascending `priority` order and the first `handled=True` result stops
+the chain. `password` fields are masked as `********` on both read and write paths.
 
-## 7. 国际化
+## 7. Internationalisation
 
-- 21 个语种：iOS 对齐的 18 个（`en, zh-Hans, zh-Hant, ja, bg, cs, de, es, fi, fr, hu, it, nl,
-  pl, ru, th, tr, uk`）加 Web 扩展的巴西葡萄牙语 `pt-BR`、韩语 `ko`、阿拉伯语 `ar`；`pt` /
-  `pt-PT` 归一到 `pt-BR`，`ko-KR`、`ar-EG` 等按主语言收敛，缺失词条一律回退 `en`。
-- 阿拉伯语是唯一 RTL 语种：根节点写 `dir="rtl"` 与 `lang="ar"`，切回其余 20 种语言恢复
-  `dir="ltr"`；侧栏、抽屉、徽标、表格间距全部走 `margin-inline` / `padding-inline` /
-  `inset-inline` 等逻辑属性，方向翻转由浏览器镜像完成。
-- 技术字段强制 LTR 隔离：`127.0.0.1:8090`、控制端口 `5230–5299`、`/api/agent/orch*` 路由、
-  SQLite 状态字段、SHA-256 哈希和终端代码块都以 `dir="ltr"` + `unicode-bidi:isolate`
-  （或 `direction:ltr`）固定从左向右阅读，RTL 语种下不会被双向算法重排。
-- 零构建：结构化 JSON 目录在渲染时内联进页面（`__I18N_CATALOG_JSON__`），前端字典引擎
-  结合 `localStorage` 与 `navigator.languages` 检测语种，顶部切换器免刷新换语言并持久化选择。
-- 后端按 Bot 的 `default_locale` 填充默认欢迎语模板（FastAPI 渲染），
-  占位符 `{bot_name}` 等在此展开。
-- `--self-test` 的 `i18n` 分组断言每个语种与 `en` 的键集合 100% 对齐、占位符无漂移、
-  无空词条，并提供 `/api/admin/i18n/parity` 在线自检。
-- 替身机器人另有一套独立话术目录：`agent_copy.py` 的 22 类话术 × 21 语种，键集、占位符集合、
-  数字（时间窗/天数/时长都来自事实而非译文）与文字族（拉丁句里蹦出汉字即判定串语种）四项
-  全部由 `agent_copy.assert_catalog()` 把门；访客页文案同样要求 21 语种齐全且占位符完全一致。
-- 窄屏与 RTL 另有一份可跳过的浏览器实测：`node studio/tests/narrow_layout_check.mjs`，
-  在 320px 下逐语种切换控制台与官网，校验无横向溢出、`dir`/`lang`、本地存储持久化，以及
-  技术字段的 `direction:ltr` + `unicode-bidi:isolate`。
+- 21 locales: the 18 iOS-aligned ones (`en, zh-Hans, zh-Hant, ja, bg, cs, de, es, fi, fr, hu,
+  it, nl, pl, ru, th, tr, uk`) plus the web-only Brazilian Portuguese `pt-BR`, Korean `ko` and
+  Arabic `ar`; `pt` / `pt-PT` resolve to `pt-BR`, `ko-KR` / `ar-EG` collapse to their base
+  language, and any missing entry falls back to `en`.
+- Arabic is the only RTL locale: the root element gets `dir="rtl"` and `lang="ar"`, and the
+  other 20 locales restore `dir="ltr"`. Sidebar, drawer, badge and table spacing use logical
+  properties (`margin-inline`, `padding-inline`, `inset-inline`) so the browser mirrors the
+  layout without hard-coded left/right overrides.
+- Technical values stay LTR: `127.0.0.1:8090`, control ports `5230–5299`, `/api/agent/orch*`
+  routes, SQLite status fields, SHA-256 hashes and terminal blocks carry `dir="ltr"` plus
+  `unicode-bidi:isolate` (or `direction:ltr`), so the bidi algorithm cannot reorder them under
+  Arabic.
+- Zero build: the structured JSON catalog is inlined at render time
+  (`__I18N_CATALOG_JSON__`); the front-end dictionary engine combines `localStorage` with
+  `navigator.languages`, and the top switcher changes language without a reload and persists
+  the choice.
+- FastAPI fills each Bot's default welcome template according to its `default_locale`,
+  expanding placeholders such as `{bot_name}`.
+- The `i18n` self-test group asserts that every locale's key set matches `en` exactly, that
+  placeholders never drift and that no entry is empty; `/api/admin/i18n/parity` exposes the
+  same check at runtime.
+- The stand-in keeps its own catalog: 22 kinds × 21 locales in `agent_copy.py`, gated by
+  `agent_copy.assert_catalog()` on four invariants — identical key sets, identical placeholder
+  sets, numbers that come from facts rather than from the translation, and script families (a
+  Han character inside a Hungarian sentence is a copy-paste accident the placeholder check cannot
+  see). The guest page requires the same 21-locale parity with matching placeholders.
+- A skippable browser check covers narrow screens and RTL:
+  `node studio/tests/narrow_layout_check.mjs` walks all 21 locales on the console and the site at
+  320px, asserting no horizontal overflow, correct `dir`/`lang`, persisted choice, and
+  `direction:ltr` + `unicode-bidi:isolate` on technical fields.
 
-## 8. 离线冷备
+## 8. Offline cold backup
 
 ```bash
-cd studio && ../.venv/bin/python ../official_tools/export_bot_bundle.py list
+cd studio
+../.venv/bin/python ../official_tools/export_bot_bundle.py list
 ../.venv/bin/python ../official_tools/export_bot_bundle.py invite --bot <id> --qr /secure/invite.png
 ../.venv/bin/python ../official_tools/export_bot_bundle.py export --bot <id> --out /secure/backups
 ../.venv/bin/python ../official_tools/export_bot_bundle.py verify /secure/backups/<name>.botbundle
-../.venv/bin/python ../official_tools/export_bot_bundle.py restore --bundle <包> --data-dir <新目录>
+../.venv/bin/python ../official_tools/export_bot_bundle.py restore --bundle <file> --data-dir <new-dir>
 ```
 
-`list` 与 `invite` 默认只输出 `https://popopx.chat/i/v1/<Base64URL密文>` 隐私封装邀请链接，
-另有 `--raw` / `--raw-links` 供管理员查看原始 `smp://` 地址与 SMP 节点列表。
+`list` and `invite` only emit the opaque `https://popopx.chat/i/v1/<Base64URL ciphertext>`
+invite link by default; `--raw` / `--raw-links` expose the raw `smp://` address and SMP
+server list for advanced diagnostics.
 
-产物 `.botbundle`（gzip tar）+ 边车 `<name>.botbundle.json`；加 `--passphrase`（或
-`--passphrase-stdin`）得到 AES-256-GCM 加密包（魔数 `PBSB`）。manifest 的逐成员
-SHA-256 是自指的，只有边车的 `payload_sha256` 能锚定它，因此**缺少边车即校验失败**。
-还原是幂等的：回复规则按 `(bot_id, trigger_type, pattern)` upsert，路由规则按内容签名去重，
-同址 Bot 复用既有行；`--replace-rules` 表示“清掉目标多余规则”。还原后的 `cli-data`
-文件一律收紧到 `0600`（`run-cli.sh` 保留可执行位）。
+Artifacts are `.botbundle` (gzip tar) plus the sidecar `<name>.botbundle.json`; with
+`--passphrase` (or `--passphrase-stdin`) you get an AES-256-GCM package (magic `PBSB`).
+The per-member SHA-256 list inside the manifest is self-referential — only the sidecar's
+`payload_sha256` can anchor it, so **a missing sidecar fails verification**.
+Restore is idempotent: reply rules upsert on `(bot_id, trigger_type, pattern)`, routing
+rules are deduplicated by content signature, and a Bot at the same address reuses the
+existing ledger row; `--replace-rules` means "wipe the target's extra rules". Restored
+`cli-data` files are clamped to `0600` (`run-cli.sh` keeps its executable bit).
 
-退出码：`0` 成功 / `1` 运行期错误 / `2` 用法错误 / `3` Bot 不存在 / `4` Bot 已删除 /
-`5` 目标目录不可写 / `6` 包损坏或校验失败 / `7` 口令问题 / `8` 账本写入失败。
+Exit codes: `0` ok / `1` runtime error / `2` usage error / `3` Bot not found /
+`4` Bot deleted / `5` destination not writable / `6` corrupt or failed verification /
+`7` passphrase problem / `8` ledger write failure.
 
-## 9. 能力范围（capp_t）与离线发行包
+## 9. Capability scopes (capp_t) and offline releases
 
-### 9.1 capp_t：把委派令牌收窄成显式范围
+### 9.1 capp_t — narrowing a delegated token to an explicit scope
 
-`capp_t` 是逗号分隔的 `domain:action:target_pattern` 授权清单（≤ 2048 字符、≤ 32 条）：
+`capp_t` is a comma-separated allowlist of `domain:action:target_pattern` grants
+(≤ 2048 chars, ≤ 32 grants):
 
 ```
-file:read:/workspace/*            # 只读工作区
-net:https:api.telegram.org        # 只准 https 到该主机（支持 *.telegram.org）
-im:send:telegram                  # 只通过 Telegram 外发
-command:exec:git *                # 只准 git 子命令
-calendar:write:*                  # 粗粒度动作通配
-*:*:*                             # 显式全权（等于不设范围）
+file:read:/workspace/*            # read-only workspace
+net:https:api.telegram.org        # https to that host only (*.telegram.org works)
+im:send:telegram                  # external sends via Telegram only
+command:exec:git *                # git subcommands only
+calendar:write:*                  # coarse action wildcard
+*:*:*                             # explicit full authority (same as no scope)
 ```
 
-- 域与动作：`file:read|write`、`net:http|https`、`im:read|send`、`command:exec`、
-  `plugin:event|hook`、`calendar:read|write`、`workflow:run`、`config:write`、
-  `memory:write`、`agent:dispatch`。目标按规范化后的 realpath / 小写 host / IM 平台前缀
-  匹配，`net` 的动作必须与 URL scheme 一致。
-- **范围是天花板，不是增量拒绝**：先按画像与三级白名单判定，放行后再与范围取交集。
-  画像白名单、`resource_gate` 一次性签名、插件优先级都不能复活范围外调用；被阻断的
-  调用返回 `scope_violation`，工具循环直接终止，不会生成审批卡。
-- 非法声明 fail closed：未知域/动作、相对路径、`..`、shell 元字符、超长或超条数一律
-  拒绝；运行时遇到坏声明记 `invalid:<code>` 并按拒绝处理，不当作“没设范围”。
-- 令牌级范围存 `bots.capability_scope`，管理员用
-  `GET|PUT /api/admin/bots/{bot_id}/scope` 读写（写操作审计 `token.scope.update`）；
-  工具循环的 `run(..., capp_t=...)` 可再附一层会话级范围，两者取交集。
-- 越界审计动作 `capability.scope_violation` 只写能力名、`domain:action` 与 Bot id，
-  不落路径、命令或聊天正文。没有携带 `capp_t` 的部署行为完全不变。
+- Domains and actions: `file:read|write`, `net:http|https`, `im:read|send`,
+  `command:exec`, `plugin:event|hook`, `calendar:read|write`, `workflow:run`,
+  `config:write`, `memory:write`, `agent:dispatch`. Targets are matched after
+  canonicalisation (realpath, lowercase host, IM platform prefix); a `net` grant's action
+  must equal the URL scheme.
+- **The scope is a ceiling, not an incremental deny list**: the profile and the three-level
+  resource allowlists decide first, then the scope intersects. Profile allowlists, a one-time
+  `resource_gate` signature and plugin priority can never revive an out-of-scope call; blocked
+  calls return `scope_violation`, and the tool loop terminates without creating an approval card.
+- Invalid declarations fail closed (unknown domain/action, relative paths, `..`, shell
+  metacharacters, length and grant caps). At runtime a broken declaration becomes
+  `invalid:<code>` and is treated as a denial, never as “no scope”.
+- The token scope lives in `bots.capability_scope` and is managed through
+  `GET|PUT /api/admin/bots/{bot_id}/scope` (writes audited as `token.scope.update`).
+  `run(..., capp_t=...)` adds a session scope; both are intersected.
+- Violation audits (`capability.scope_violation`) carry only the capability, `domain:action`
+  and Bot id — never paths, commands or chat bodies. Deployments without `capp_t` are unchanged.
 
-### 9.2 版本号与自动发行包
+### 9.2 Version and automated release archive
 
-- 根 `VERSION`（语义版本，初始 `1.0.0`）是唯一来源：`/api/health`、`/healthz`、
-  `/api/admin/status` 与 `python3 -m app.main --version` 都读它。
-- `scripts/build-release.sh [--out DIR]` 只从 `git ls-files` 收集跟踪文件，排除 `.git/`、
-  Python 缓存、`.venv`、`node_modules`、`.env`、密钥、SQLite 运行态与全部未跟踪文件；
-  产物为 `popopx-bot-studio-<VERSION>.tar.gz`、`BUILD-MANIFEST.json`
-  （`popopx.release.manifest.v1`：版本 / commit / describe / dirty / 文件数 / 字节数）与
-  `SHA256SUMS.txt`。脚本自检必需文件、禁止条目与归档内 `VERSION` 一致性。
-- `.github/workflows/release.yml`：推送 `v*` 标签触发；先跑全量自检（计数门禁），
-  再校验标签等于 `v$(cat VERSION)` 与 `GITHUB_SHA`，构建后 `sha256sum -c`，最后用
-  `gh release create/upload` 发布三个产物。
-- 发版流程：改 `VERSION` → 提交 → `git tag v1.2.3` → `git push origin main --tags`。
+- The root `VERSION` (semver, starting at `1.0.0`) is the single source: `/api/health`,
+  `/healthz`, `/api/admin/status` and `python3 -m app.main --version` all read it.
+- `scripts/build-release.sh [--out DIR]` collects tracked files through `git ls-files` only,
+  excluding `.git/`, Python caches, `.venv`, `node_modules`, `.env`, keys, live SQLite files
+  and every untracked file. It emits `popopx-bot-studio-<VERSION>.tar.gz`,
+  `BUILD-MANIFEST.json` (`popopx.release.manifest.v1`: version / commit / describe / dirty /
+  file count / bytes) and `SHA256SUMS.txt`, then self-checks required files, forbidden
+  entries and the archived `VERSION`.
+- `.github/workflows/release.yml` runs on `v*` tags: full self-test with count gates, then
+  tag == `v$(cat VERSION)` and `GITHUB_SHA` checks, the build plus `sha256sum -c`, and finally
+  `gh release create/upload` for the three artifacts.
+- Release flow: bump `VERSION` → commit → `git tag v1.2.3` → `git push origin main --tags`.
 
 ```bash
 scripts/build-release.sh --out /tmp/release
 ls -l /tmp/release   # tar.gz + BUILD-MANIFEST.json + SHA256SUMS.txt
 ```
 
-## 10. 自检
+## 10. Self-test
 
 ```bash
 cd studio
-../.venv/bin/python -m app.main --self-test                 # 全量
-../.venv/bin/python -m app.main --self-test --group bundle  # 单组
-../.venv/bin/python -m app.main --check                     # 只看配置/权限/依赖
+../.venv/bin/python -m app.main --self-test                 # everything
+../.venv/bin/python -m app.main --self-test --group bundle  # one group
+../.venv/bin/python -m app.main --check                     # config/permissions/deps only
 ```
 
-| 分组 | 断言 | 覆盖 |
+| Group | Assertions | Coverage |
 | --- | --- | --- |
-| `config` | 62 | 环境解析、回环约束、权限告警、Mac Node/话术端点非法值拒绝 |
-| `database` | 110 | 账本 CRUD、v1..v12 迁移、软删除、插件配置、提案/协商/访客表、工作流与日程协商表 |
-| `agent_ledger` | 153 | 提案与协商状态机持久化、审计写入、忙闲缓存、幂等，以及 v7 的 11 态任务行与 v6 旧行逐条映射（含 11 态词表、派生 `outcome`、`timeout` 错误码补齐） |
-| `ws_protocol` | 103 | 行协议帧、指令语法、探活命令与错误帧唤醒、异常与超时 |
-| `supervisor` | 86 | 端口分配、隔离目录、包装脚本与首启名片、重连退避 |
-| `provisioning` | 76 | 建 Bot、`/_address`、名称与头像保留、复启与冷备复活幂等 |
-| `rules` | 60 | exact/prefix/regex/default 匹配与优先级 |
-| `router` | 78 | 关键词路由、工单号、模板与冷却 |
-| `gateway` | 94 | 入站管线、插件派发、更新缓冲 |
-| `plugins` | 114 | 发现、生命周期、掩码、隔离与计数（含 `personal_agent`、`welcome_guide`） |
-| `presets` | 594 | `welcome_guide_bot` 预设白名单（策略逐字、21 语种占位符/外语检查、篡改拒绝）、落地 Bot 与每 Bot 插件配置、三选一原生卡片、`::CB::ppxalt` 与 Ed25519 签名回执（篡改/换钥/跨会话拒绝）、`demo_burn` 的 ttl 贯通，以及零留存按 Bot 脱敏（同网关普通 Bot 原文入库作对照） |
-| `open_api` | 119 | 五个方法、鉴权、幂等、长轮询、webhook |
-| `web_admin` | 146 | 控制台路由、CSRF/Cookie、越权与审计 |
-| `i18n` | 444 | 21 语种完整性、RTL 元数据、协商、欢迎语、页面注入 |
-| `web_live` | 60 | 真实 ASGI 生命周期、WebSocket、冷备往返、隐私二维码 |
-| `invite_codec` | 121 | HKDF/ChaCha20 标准向量、service-suite 密钥与两条标准向量逐字节对齐、`URI_SCHEMES` 白名单（旧 `smp://` 向量拒绝解码/编码）、`/i/v1/` 路径主机校验、随机 nonce、明文不泄漏、篡改拒绝 |
-| `orchestration` | 406 | 进程内跨 Agent 派发的策略闸（默认拒绝、跳数、成环、并发）、11 态生命周期与派生 `outcome`、审批闸（批准续跑/拒绝/挂起取消）、执行画像（夹取、零留存/`ephemeral`、三级资源白名单与旧键兼容、画像源故障降级）、工作区清理回调（映射/抛错/非映射、拒绝侧同样触发）、超时熔断、异常脱敏、子 Agent 结果落库前清洗、结果聚合与部分成功、取消、回放与任务树、`task_stats`、四个 `/api/v1/tasks` 端点，以及五个投影（profile/reply.compose/router/calendar mask/workspace.summarize）在真实装配栈上的非桩验证 |
-| `qrcode_diag` | 129 | `/qrcode` 与 `/qr.png` 的 404/409/401 封套分家、2048 字节封装上限与 1663 字节二维码容量上限的边界、nonce 每次不同、`contact_address` 回落、`box` 参数夹住、落盘权限 0700/0600，以及控制台降级抽屉的装配顺序（先清残留→请求→409 仍开抽屉） |
-| `bundle` | 281 | 冷备导出/校验/篡改/跨账本迁移/幂等、CLI `invite` 与 `--raw-links` |
-| `eco_cards` | 89 | `::POPOPX_ECO::` 卡片与 `::CB::` 回执编解码、越界字段拒绝 |
-| `ics` | 65 | RFC 5545 转义、UTC 时刻、UID/DUMPSTAMP、时长与跨天 |
-| `install` | 280 | 脚本语法与旗标、干跑、服务用户主组与 `--group` 一致性（含真跑 `create_service_user` 的无桩探针）、回环与零二进制捆绑、内置权重清单校验、无桩残留 |
-| `mac_node` | 201 | 严格回环与 SSRF 阻断、`X-PPX-Token`、状态/忙闲/approve、超时与降级 |
-| `a2a` | 220 | 掩码投影、`FORBIDDEN_KEYS` 闸、HMAC 签名与重放、时区求交、状态机 |
-| `guest_portal` | 598 | 令牌签发/验签/过期/撤销/次数预算、并发领取、脱敏空档、.ics 门槛、页面转义与 RTL |
-| `agent_engine` | 6108 | Needle 3 抽取与确定性回退、权重 SHA-256 门禁、偏好规则、22 类 × 21 语种话术、任务卡四型载荷与去重/回调、推理桥降级、密钥卫生 |
-| `agent_console` | 396 | `/api/agent/*` 与 `/book/*` 路由、鉴权、面板数据结构（含执行画像与任务段）、21 语种词条 |
-| `security` | 172 | 工具输出零宽/ANSI/双向覆盖剥离、`::POPOPX_SYS::` / `::POPOPX_AGENT::` / `::CB::` 等伪帧中和、不可信边界与截断预算、结构化递归清洗；文件/命令/域名三级白名单（穿越、符号链接、shell 元字符、URL userinfo 与通配语义）、越界转审批卡、Ed25519/HMAC 验签与单次消费、过期与待审上限、审计只留 SHA-256；成果扫描/暂存/清单复核、结果卡文件元数据与清单哈希、`zero_retention` 投递后清场、哈希不符拒发 |
-| `workflow` | 45 | 图谱校验（环路/自环/悬空/无触发/无输出/不可达）、保存与加载回显、更新连图谱带画像一起落库、`ExecutionProfile` 默认拒绝与白名单放行（保存与执行两处）、审批挂起与恢复、运行轨迹按拓扑序、导出/导入模板摘要一致 |
-| `schedule_negotiate` | 82 | `popopx.schedule.negotiate.v1` 状态机（propose/counter/consensus/confirmed/declined）、冲突重算与交集、脱敏载荷零泄漏（正文/标题/邮箱/地点/篡改重签拒绝）、双方双签回执闭环 |
-| `im_bridge` | 197 | Telegram secret token、WhatsApp `X-Hub-Signature-256`、企业微信 SHA1/AES-CBC 四条入站验签路径与 URL 验证；伪造帧/零宽/边界逃逸消毒；出站未批零发送、`::CB::` 无签名点击不放行、HMAC/Ed25519 单次放行、篡改正文与重放回执拒收；管理员视图/审批卡/审计零明文凭据与 0600 落盘 |
-| `governance` | 91 | 统一能力闸门的逐工具分层（未知/写/敏感默认拒绝、拒绝清单优先、资源目标三级白名单、一次性 `resource_gate` 放行、回环网络例外）；插件总线在执行前拦截并计数、拒绝只写空正文日志、普通插件不受连带影响；定时公告与运行时卡片/回执直发同样先验权再外发；Needle 识别意图与 Dispatcher 验权分离（拒绝仍留抽取审计且零外发）；令牌轮换/吊销后旧令牌下一请求即 401；管理员审计覆盖 Bot 创建/更新/删除、插件配置、三级白名单、工作流保存与令牌操作，只落字段名，导出无明文密钥、画像值或聊天正文 |
-| `agent_tooling` | 210 | 受控多步循环：只读白名单自动执行、工具输出剥离伪帧/零宽并加不可信边界、写/外发挂起、HMAC 与 Ed25519 一次性放行、公钥 TOFU、拒签/超时/显式红线安全终止、步数上限；多 Provider 注册表：AES-GCM 落库、`****` 末 4 位、5xx 切换与不含密钥的审计、回环/域名探测策略；版本快照递增与回滚审计；correlation 回放聚合与零明文导出；字段加密旧明文就地迁移与坏密文 fail-closed |
-| `capability_scope` | 102 | capp_t 词法与规范化、非法声明 fail closed（未知域/动作、相对路径、`..`、shell 元字符、超长/超条数）、Dispatcher 交集语义（画像白名单与 `resource_gate` 都不能复活范围外调用）、工具循环硬阻断且不推审批卡、会话级范围与库内范围取交集、审批期间收窄范围后恢复被拒、非法 `capp_t` 拒绝启动、越界审计只落能力名与 `domain:action` |
-| `release_packaging` | 72 | `VERSION` 语义校验与回退、`/api/health` `/healthz` `/api/admin/status` 版本一致与 schema 12、scope 管理路由（401/404/400、规范化、清空、审计字段名）、发行脚本语法与可执行位、只收 git 跟踪文件（未跟踪哨兵/`prompt.md`/缓存/密钥/库文件不进包）、清单计数等于归档文件数、`SHA256SUMS` 用 hashlib 二次复核、归档内版本一致 |
-| 合计 | **12164** | 35/35 组 0 失败，退出码 0 |
+| `config` | 62 | environment parsing, loopback constraint, permission warnings, illegal Mac Node/reasoner endpoints |
+| `database` | 110 | ledger CRUD, migrations v1..v12, soft delete, plugin config, proposal/negotiation/guest tables, workflow and schedule tables |
+| `agent_ledger` | 153 | proposal and negotiation state persistence, audit writes, availability cache, idempotency, plus the v7 11-state task rows and the row-by-row v6 mapping (11-state vocabulary, derived `outcome`, `timeout` error-code backfill) |
+| `ws_protocol` | 103 | line-protocol frames, command grammar, probe commands and error-frame wake-ups, errors and timeouts |
+| `supervisor` | 86 | port allocation, isolated dirs, wrapper and first-launch profile name, reconnect backoff |
+| `provisioning` | 76 | Bot creation, `/_address`, name and avatar retention, restart and cold-restore idempotency |
+| `rules` | 60 | exact/prefix/regex/default matching and priority |
+| `router` | 78 | keyword routing, ticket ids, templates and cooldown |
+| `gateway` | 94 | inbound pipeline, plugin dispatch, update buffer |
+| `plugins` | 114 | discovery, lifecycle, masking, isolation and counters (including `personal_agent` and the preset-only `welcome_guide`) |
+| `presets` | 594 | `welcome_guide_bot` preset strict validation (policy red lines, 21 locales × 23 copy keys, placeholder parity), offline choice cards for all 21 locales, the three `::CB::` callbacks and Ed25519 signed receipts, `zero_retention` gateway redaction with a full-retention control Bot, `/_send ttl` pass-through, and the `GET /api/admin/presets` + preset-branch `POST /api/admin/bots` flow |
+| `open_api` | 119 | five methods, auth, idempotency, long polling, webhook |
+| `web_admin` | 146 | console routes, CSRF/cookie, authorisation and audit |
+| `i18n` | 444 | 21-locale completeness, RTL metadata, negotiation, welcome text, page injection |
+| `web_live` | 60 | real ASGI lifecycle, WebSocket, cold-backup round trip, privacy QR |
+| `invite_codec` | 121 | HKDF/ChaCha20 standard vectors, the service-suite key and codec parameters matched byte-for-byte, the two cross-repo vectors re-sealed over sanitised example hosts, the `URI_SCHEMES` allowlist (the legacy `smp://` vector is rejected on both decode and encode), `/i/v1/` path-host checks, random nonce, no plaintext leak, tamper rejection |
+| `orchestration` | 406 | in-process cross-agent dispatch gates (default-deny, hop budget, cycle guard, concurrency), the 11-state lifecycle and derived `outcome`, the approval gate (approve-resume/decline/parked cancel), execution profiles (clamping, zero-retention/`ephemeral`, the three-level resource allowlists with legacy-key compatibility, profile-source degradation), workspace-cleanup callbacks (mapping/raising/non-mapping, refusal side included), timeout circuit-breaker, exception scrubbing, sub-agent result sanitization before persistence, result aggregation and partial success, cancellation, replay and task tree, `task_stats`, the four `/api/v1/tasks` endpoints, plus the five projections (profile/reply.compose/router/calendar mask/workspace.summarize) exercised on a real assembled stack rather than stubs |
+| `qrcode_diag` | 129 | `/qrcode` and `/qr.png` envelope separation for 404/409/401, the 2048-byte codec cap against the 1663-byte QR capacity boundary, per-call nonce, `contact_address` fallback, `box` clamping, 0700/0600 on-disk modes, and the console drawer's assembly order (clear stale state -> request -> 409 still opens the drawer) |
+| `bundle` | 281 | export/verify/tamper/cross-ledger migration/idempotency, CLI `invite` and `--raw-links` |
+| `eco_cards` | 89 | `::POPOPX_ECO::` card and `::CB::` receipt codec, rejection of out-of-contract fields |
+| `ics` | 65 | RFC 5545 escaping, UTC instants, UID/DUMPSTAMP, durations and day-spanning events |
+| `install` | 280 | script syntax and flags, dry runs, service-user primary group vs `--group` (including a stubbed real run of `create_service_user`), loopback and zero-bundling, bundled-weight manifest check, no stubs |
+| `mac_node` | 201 | strict loopback and SSRF blocking, `X-PPX-Token`, status/availability/approve, timeouts and degradation |
+| `a2a` | 220 | masked projection, the `FORBIDDEN_KEYS` gate, HMAC signing and replay, timezone intersection, state machine |
+| `guest_portal` | 598 | token issue/verify/expiry/revocation/visit budget, concurrent claims, masked availability, the .ics gate, page escaping and RTL |
+| `agent_engine` | 6108 | Needle 3 extraction and the deterministic fallback, the weight SHA-256 gate, preference rules, 22 kinds × 21 locales of copy, the four task-card payloads with dedupe/callbacks, reasoner degradation, secret hygiene |
+| `agent_console` | 396 | `/api/agent/*` and `/book/*` routes, auth, panel data shapes (execution profile and task sections included), 21-locale strings |
+| `security` | 172 | tool-output stripping of zero-width/ANSI/bidi layers, neutralization of forged `::POPOPX_SYS::` / `::POPOPX_AGENT::` / `::CB::` frames, untrusted boundaries and truncation budgets, recursive structured cleaning; file/command/domain allowlists (traversal, symlinks, shell metacharacters, URL userinfo and wildcard semantics), out-of-scope requests turned into approval cards, Ed25519/HMAC verification with single-use consumption, expiry and pending caps, SHA-256-only audit; deliverable scan/staging/manifest re-hash, result-card file metadata and manifest hash, post-delivery cleanup under `zero_retention`, and refusal to send hash-mismatched files |
+| `workflow` | 45 | graph validation (cycles, self-loops, dangling nodes, missing trigger/output, unreachable nodes), save and load echo, updates persisting graph and profile together, `ExecutionProfile` default-deny and allowlisted pass (both at save and at run), approval pause and resume, topology-ordered run trace, template export/import with identical digests |
+| `schedule_negotiate` | 82 | the `popopx.schedule.negotiate.v1` state machine (propose/counter/consensus/confirmed/declined), conflict recomputation and intersection, zero-leak masked payloads (title/body/e-mail/venue, re-signed tamper rejection), and the both-party dual-sign closure |
+| `im_bridge` | 197 | inbound verification for Telegram's secret token, WhatsApp `X-Hub-Signature-256`, and WeCom SHA1/AES-CBC plus URL verification; forged-frame/zero-width/boundary-escape sanitization; zero sends without approval, unsigned `::CB::` taps refused, single-use HMAC/Ed25519 release, tampered bodies and replayed receipts rejected; no plaintext credentials in admin views, approval cards or audit logs, and 0600 on-disk config |
+| `governance` | 91 | the unified capability gate's per-tool tiers (unknown/write/sensitive denied by default, deny list wins, three-level resource allowlists, single-use `resource_gate` release, loopback network exception); the plugin bus blocks before execution with empty-body denial logs and counters while unrelated plugins keep working; scheduled announcements and runtime cards/receipts are authorized before their direct send as well; Needle intent recognition stays separate from Dispatcher authorization (denials keep the extraction audit and send nothing); rotated/revoked tokens are rejected on the very next request; admin audit covers Bot create/update/delete, plugin config, resource allowlists, workflow saves and token operations, storing field names only and exporting no plaintext secrets, profile values or chat bodies |
+| `agent_tooling` | 210 | controlled multi-step loop: allowlisted reads run automatically, forged frames/zero-width are stripped and the output is wrapped in an untrusted boundary, writes/external sends park for single-use HMAC or Ed25519 receipts with signer TOFU, denial/timeout/explicit red-line termination and a step cap; multi-provider registry: AES-GCM at rest, `****` + last 4, 5xx failover with secret-free audit, loopback/domain probe policy; incrementing version snapshots with audited rollback; correlation replay with zero plaintext and JSON export; field-encryption legacy migration and fail-closed bad ciphertext |
+| `capability_scope` | 102 | capp_t grammar and canonicalisation, fail-closed validation (unknown domain/action, relative paths, `..`, shell metacharacters, length and grant caps), Dispatcher intersection semantics (profile allowlists and `resource_gate` can never revive an out-of-scope call), hard block in the tool loop with no approval card, session scope intersected with the stored scope, resume rejected after the scope was tightened while parked, invalid `capp_t` refused before a run starts, and violation audits carrying only capability and `domain:action` |
+| `release_packaging` | 72 | `VERSION` semver validation and fallback, matching versions from `/api/health` `/healthz` `/api/admin/status` with schema 12, the scope admin routes (401/404/400, canonicalisation, clearing, audit field names), release-script syntax and exec bit, tracked-files-only archive (untracked sentinel, `prompt.md`, caches, keys and database files excluded), manifest file count equal to the archived file count, `SHA256SUMS` re-checked with hashlib, archived VERSION matching the root |
+| total | **12164** | 35/35 groups, 0 failures, exit code 0 |
 
-## 11. 运维与安全注意
+## 11. Operations and security notes
 
-- 控制台口令是唯一门槛，请始终只绑回环或用反代加 TLS；`--lan` 是可显式审计的决定。
-- `.env` 必须 `0600`，`STUDIO_DATA_DIR` 必须 `0700`；`--check` 与启动时都会告警。
-- 软删除的 Bot 仍占用其名称与控制端口，详情接口返回 `status:"deleted"` 而非 404。
-- 备份目录请自行加密与限权；冷备包内含 Bot 身份材料。
-- 严禁使用不存在的 `/address`、`/auto_accept` 指令；地址与接受隐身一律走
-  `/_address 1`、`/_address_settings 1 {...}`，且 `acceptIncognito` 保持 `false`
-  以保留 Bot 自身名称与头像。
-- 名片归属只以 `/users` 列表裁定，不采信错误文案：`/user` 在无活动 profile 时可能回
-  `noActiveUser` 错误帧，也可能回 `activeUser` 且 `user: null`，两种形态都必须退到
-  `/users` + `/_user <id>` 复用既有名片。库里已有 profile 时绝不发 `/_create user`
-  （`CreateActiveUser` 会回 `userExists`），改名也不会静默覆盖既有名片。
-- 冷备还原后的 cli-data 带的是原 profile，Studio 重启（`boot()`）与 Web 端重启同一个 Bot
-  都必须直接复用；`--user-display-name` 只在空库首启注入，常驻会让「改名」变成「CLI 起不来」。
-- 替身数据不在冷备包里：`export_bot_bundle.py` 只打包 `cli-data/` 与账本里的规则/路由，
-  每 Bot 的 `agent/preferences.json` 要单独备份——它和 `cli-data` 一样是 `0700/0600`，
-  但丢了只能重配。
-- **访客链接本身就是凭据**：谁拿到 `/book/<token>` 谁就能占一次名额。只走私信或加密渠道分发，
-  按需 `revoke`；轮换 `GUEST_SECRET` 会让全部已发出的链接立刻失效（这是预期行为，不是 bug）。
-- 轮换 `MAC_NODE_TOKEN` 后必须同步 `.env`，否则 `approve` 全部失败；桥的失败只会退回模板话术
-  并在审计里记 `approve_failed`，日历不会被悄悄改坏，但提案会停在 `pending`。
-- A2A 不引入新的信任根：能在 SMP 队列里写出那帧的，本来就只有已配对的对方，因此签名密钥
-  就是对端会话密钥。协商审计只写 id、计数和原因码，正文与标题不落审计。
-- 想让替身彻底离线：`REASONER_ENABLED=0` 即可（话术全走 21 语种模板，链路不联网）；
-  `MAC_NODE_ENABLED=0` 时确认落库与忙闲读取都退到本地掩码缓存，卡片流程仍然完整。
+- The admin token is the only gate: keep the bind on loopback, or put a TLS reverse proxy
+  in front. `--lan` is an explicitly auditable decision.
+- `.env` must be `0600` and `STUDIO_DATA_DIR` must be `0700`; both `--check` and startup warn.
+- Soft-deleted Bots keep their name and control port; the detail endpoint returns
+  `status:"deleted"` rather than 404.
+- Protect backup directories yourself — a cold bundle contains Bot identity material.
+- Never use the non-existent `/address` or `/auto_accept` commands; addresses and incognito
+  handling go through `/_address 1` and `/_address_settings 1 {...}`, keeping
+  `acceptIncognito` at `false` so the Bot retains its own name and avatar.
+- Profile ownership is decided by the `/users` list, never by error wording: `/user` may answer
+  with a `noActiveUser` error frame *or* an `activeUser` frame carrying `user: null`, and both
+  shapes must fall back to `/users` plus `/_user <id>` to reactivate the stored profile. While a
+  profile exists, `/_create user` is never sent (`CreateActiveUser` answers `userExists`), and
+  renaming a Bot never silently overwrites the existing card.
+- A restored cold backup brings its own profile, so `boot()` after a Studio restart and a
+  Web-side restart of the same Bot must both reuse it. `--user-display-name` is injected on the
+  first launch of an empty cli-data only: keeping it resident would turn "rename this Bot" into
+  "the CLI never starts again".
+- Stand-in data is not in the cold bundle: `export_bot_bundle.py` packs `cli-data/` plus the rules
+  in the ledger, so `agent/preferences.json` needs its own backup. It is `0700`/`0600` like
+  cli-data, but losing it means reconfiguring.
+- **A guest link is the credential**: whoever holds `/book/<token>` can spend one visit slot. Share
+  it over a private or encrypted channel and revoke it when done. Rotating `GUEST_SECRET`
+  invalidates every outstanding link immediately — that is the intent, not a bug.
+- After rotating `MAC_NODE_TOKEN`, update `.env` too, or every `approve` fails; a failing bridge
+  only degrades to template copy and logs `approve_failed`, so the calendar is never silently
+  corrupted, but the proposal stays `pending`.
+- A2A adds no new root of trust: only an already-paired peer can write into that SMP queue, so the
+  signing key is the peer session key. Negotiation audit rows carry ids, counters and reason codes
+  only — never copy or titles.
+- To keep the stand-in fully offline: `REASONER_ENABLED=0` makes all copy come from the 21-locale
+  templates and the chain touches no network. With `MAC_NODE_ENABLED=0` the persistence and
+  availability reads fall back to the masked local cache, and the card flow still works.
 
-## 12. 许可
+## 12. Licence
 
-AGPL-3.0-only，详见 `LICENSE`。本仓库不分发任何 `popopx-chat` 二进制。
+AGPL-3.0-only, see `LICENSE`. No `popopx-chat` binary is distributed from this repository.
 
-内置的第三方模型资产：`studio/assets/models/needle3.cact` 及其 `config-needle3.json`，来自
-Cactus-Compute 的 Needle 3 权重，SHA-256 `c9d915eca282ed42d1a09b143b592adb4cc6744ffe2d294adf5cfc5548170c38`
-（35,335,380 字节），许可为 **Apache-2.0**，原文 `studio/assets/models/LICENSE-needle3.txt`
-（SHA-256 `cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30`）。署名沿用清单原文：
-*Needle 3 weights (c) Cactus Compute, Apache License 2.0. Not authored or endorsed by the POPOPX project.*
-本仓库随附该权重与清单、不下载分发；删掉 `studio/assets/models/needle3.cact` 后 Studio 仍能工作——
-`needle_assets` 校验不过会退回内置的确定性抽取器（第 5.1 节），只是不再使用端侧模型。
+Bundled third-party model asset: `studio/assets/models/needle3.cact` and its
+`config-needle3.json` are Needle 3 weights from Cactus-Compute, SHA-256
+`c9d915eca282ed42d1a09b143b592adb4cc6744ffe2d294adf5cfc5548170c38` (35,335,380 bytes), licensed
+under **Apache-2.0**; the text is `studio/assets/models/LICENSE-needle3.txt` (SHA-256
+`cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30`). Attribution as recorded in the
+manifest: *Needle 3 weights (c) Cactus Compute, Apache License 2.0. Not authored or endorsed by the
+POPOPX project.* The file ships with this repository and is never fetched at runtime; deleting
+`studio/assets/models/needle3.cact` leaves Studio working — `needle_assets` fails the check and the
+runtime uses its deterministic extractor instead (section 5.1), it simply stops using the on-device
+model.
+
+Contact: [chat@popopx.chat](mailto:chat@popopx.chat) · [https://popopx.chat](https://popopx.chat)

@@ -53,7 +53,7 @@ GROUP = "presets"
 EMPHASIS = ("en", "zh-Hans", "zh-Hant", "ar", "ko", "pt-BR")
 PHONE = "13800000000"
 PHONE_OTHER = "13900000000"
-INVITE_ADDRESS = "https://smp1.popopx.im/a#contact-key-7f3c9d2e"
+INVITE_ADDRESS = "https://smp1.example.invalid/a#contact-key-7f3c9d2e"
 
 _AGENT_LINE = AGENT_MARKER + AGENT_SCHEMA_VERSION + "::"
 
@@ -435,7 +435,7 @@ def _plugin_run(t: SelfTest, h: Harness) -> None:
     invite = services.sends[-1]
     t.eq("邀请码不是阅后即焚", invite["ttl"], None)
     t.contains("邀请码是不可逆链接", invite["text"], "https://popopx.chat/i/v1/")
-    t.eq("邀请链接不含节点域名", "popopx.im" in invite["text"], False)
+    t.eq("邀请链接不含节点域名", "example.invalid" in invite["text"], False)
     t.check("邀请链接可解回永久地址",
             INVITE_ADDRESS in [decode_invite_link(part) for part in
                                re.findall(r"https://popopx\.chat/i/v1/[A-Za-z0-9_-]+", invite["text"])],

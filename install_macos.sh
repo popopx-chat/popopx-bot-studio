@@ -15,11 +15,11 @@
 #   * 每 Bot 隔离目录 <data_dir>/bots/<bot_id>/cli-data，控制端口 5230..5299，严禁 0.0.0.0。
 #   * Bot 进程不由本脚本或 launchd 直接 exec：studio/app/bot_supervisor.py 的
 #     render_wrapper_script() 会生成 #!/bin/sh 包装脚本（逐 token shlex.quote），
-#     因此 systemd/launchd 的剥引号拆词不会拆坏 `--server "smp1.popopx.im …"`；
+#     因此 systemd/launchd 的剥引号拆词不会拆坏 `--server "smp1.example.invalid …"`；
 #     本脚本引用的真实 argv 与之完全一致：
 #       popopx-cli --chat-server-port N --database <prefix> --files-folder D \
 #                  --temp-folder D --log-level L [--server "smp1..8"]
-#   * SMP 集群默认继承二进制内置的 smp1..8.popopx.im；仅可选 BOT_SMP_SERVERS 覆写，
+#   * SMP 集群默认继承二进制内置的 smp1..8.example.invalid；仅可选 BOT_SMP_SERVERS 覆写，
 #     本脚本绝不硬编码另一套集群。
 #
 # 退出码：0 成功 / 1 致命问题 / 2 参数错误 / 70 执行失败。
@@ -344,7 +344,7 @@ ensure_env_file() {
     printf 'STUDIO_ENV_FILE=%s\n' "$ENV_FILE"
     printf 'CLI_BIN_PATH=%s\n' "$CLI_BIN"
     printf 'BOT_WS_PORT_BASE=5230\nBOT_WS_PORT_MAX=5299\n'
-    printf '# 留空 = 继承 popopx-cli 内置 smp1..8.popopx.im 双栈集群；仅在自建中继时覆写\nBOT_SMP_SERVERS=\n'
+    printf '# 留空 = 继承 popopx-cli 内置 smp1..8.example.invalid 双栈集群；仅在自建中继时覆写\nBOT_SMP_SERVERS=\n'
     printf 'STUDIO_LOCALE=en\n'
   } >"$tmp"
   local -a own=()
@@ -649,7 +649,7 @@ render_plist() {
   * STUDIO_ADMIN_TOKEN 不在本文件（plist 全局可读 0644），只存在于 0600 的 $ENV_FILE
   * 参数全部来自 app/main.py::build_parser 真实存在的旗标：--serve --host --port --data-dir --env-file
   * Bot 的 popopx-cli 进程由 Studio 生成的 #!/bin/sh 包装脚本 <data_dir>/bots/<bot_id>/run-cli.sh 启动，
-    逐 token 加引号，因此 launchd 剥引号拆词也不会拆坏 --server "smp1.popopx.im … smp8.popopx.im"。
+    逐 token 加引号，因此 launchd 剥引号拆词也不会拆坏 --server "smp1.example.invalid … smp8.example.invalid"。
 -->
 <plist version="1.0">
 <dict>

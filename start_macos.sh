@@ -16,7 +16,7 @@
 # 严格回环：默认 --host 127.0.0.1；--lan 是唯一显式逃生门（同时导出 STUDIO_ALLOW_LAN=1，
 # 仅作用于本次子进程，不写进 .env）。Bot 的 popopx-cli 控制端口（5230..5299）与
 # 每 Bot 隔离目录 <data_dir>/bots/<bot_id>/cli-data 由 studio/app/bot_supervisor.py 负责，
-# 本脚本不碰；SMP 集群默认继承二进制内置 smp1..8.popopx.im，仅 BOT_SMP_SERVERS 可覆写。
+# 本脚本不碰；SMP 集群默认继承二进制内置 smp1..8.example.invalid，仅 BOT_SMP_SERVERS 可覆写。
 
 # CDPATH= 是刻意的（防止 CDPATH 劫持 cd）；shellcheck 的 SC1007 在此为误报
 # shellcheck disable=SC1007
@@ -70,7 +70,7 @@ POPOPX Bot Studio 的 macOS 日常启动器：自动建 .venv、按需装依赖�
 
 环境变量：
   POPOPX_PYTHON=…     同 --python
-  BOT_SMP_SERVERS=…   透传给子进程（留空 = 继承 CLI 内置 smp1..8.popopx.im）
+  BOT_SMP_SERVERS=…   透传给子进程（留空 = 继承 CLI 内置 smp1..8.example.invalid）
 
 示例：
   ./start_macos.sh                      # 建环境 + 起服务（http://127.0.0.1:8090/）
@@ -204,7 +204,7 @@ ensure_env() {
     printf 'STUDIO_DATA_DIR=%s\n' "$DATA_DIR"
     printf 'CLI_BIN_PATH=/usr/local/bin/popopx-cli\n'
     printf 'BOT_WS_PORT_BASE=5230\nBOT_WS_PORT_MAX=5299\n'
-    printf '# 留空 = 继承 CLI 内置 smp1..8.popopx.im 双栈集群\nBOT_SMP_SERVERS=\n'
+    printf '# 留空 = 继承 CLI 内置 smp1..8.example.invalid 双栈集群\nBOT_SMP_SERVERS=\n'
     # 与 app/config.py 的默认语种保持一致（管理后台支持 21 语种，可自行改 zh-Hans 等）
     printf 'STUDIO_LOCALE=en\n'
   } >"$ENV_FILE"

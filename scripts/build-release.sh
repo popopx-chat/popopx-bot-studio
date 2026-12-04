@@ -144,7 +144,7 @@ fi
 
 LISTING="$TMP/listing.txt"
 tar -tzf "$ARCHIVE" > "$LISTING"
-for required in VERSION LICENSE README.md README.en.md BUILD-MANIFEST.json \
+for required in VERSION LICENSE README.md README.zh-CN.md BUILD-MANIFEST.json \
                 studio/app/main.py studio/app/capability_scope.py scripts/build-release.sh; do
   if ! grep -Fqx "$NAME/$required" "$LISTING"; then
     echo "归档缺少必需文件：$required" >&2

@@ -328,11 +328,11 @@ def _policy(test: SelfTest, h: Harness) -> None:
     ep = ExecutionProfile.from_mapping({"permissions": {
         "allowed_paths": ["/srv/out"],
         "allowed_commands": ["python3 tool.py"],
-        "allowed_domains": ["*.popopx.im"],
+        "allowed_domains": ["*.example.invalid"],
     }})
     test.eq("ExecutionProfile 暴露 allowed_paths", ep.allowed_paths, ["/srv/out"])
     test.eq("files 是 allowed_paths 的别名", ep.files, ep.allowed_paths)
-    test.eq("network 是 allowed_domains 的别名", ep.network, ["*.popopx.im"])
+    test.eq("network 是 allowed_domains 的别名", ep.network, ["*.example.invalid"])
     test.eq("as_mapping 同时导出新旧键", ep.as_mapping()["permissions"]["allowed_commands"],
             ["python3 tool.py"])
     ok(test, "三级白名单")

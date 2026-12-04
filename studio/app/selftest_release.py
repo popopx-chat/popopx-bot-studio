@@ -554,7 +554,7 @@ def _packaging(test: SelfTest, h: Harness) -> None:
             inner - {"BUILD-MANIFEST.json"} <= tracked_set,
             str(sorted(inner - tracked_set - {"BUILD-MANIFEST.json"})[:5]))
     for required in (
-        "VERSION", "LICENSE", "README.md", "README.en.md", "BUILD-MANIFEST.json",
+        "VERSION", "LICENSE", "README.md", "README.zh-CN.md", "BUILD-MANIFEST.json",
         "studio/app/main.py", "studio/app/capability_scope.py",
         "studio/app/selftest_release.py", "scripts/build-release.sh",
         ".github/workflows/ci.yml",

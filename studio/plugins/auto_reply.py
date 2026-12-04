@@ -161,7 +161,7 @@ class AutoReplyPlugin(StudioPlugin):
             {"command": "staff", "parent": "menu", "reply": "当前值班：alice、bob", "hint": "值班人员"},
             {"command": "faq", "parent": "menu", "reply": "常见问题：发送 /menu faq 查看", "hint": "常见问题"},
             {"command": "pricing", "parent": "services", "reply": "价目表：基础 ¥0 / 标准 ¥99", "hint": "价目表"},
-            {"command": "install", "parent": "services", "reply": "安装指引见 README.en.md", "hint": "安装"},
+            {"command": "install", "parent": "services", "reply": "安装指引见 README.md", "hint": "安装"},
             {"command": "shipping", "parent": "faq", "reply": "发货：48 小时内", "hint": "发货"},
             {"command": "refund", "parent": "faq", "reply": "退款：7 天无理由", "hint": "退款"},
             {"command": "order", "parent": "", "arg": True, "reply": "订单 {arg} 正在处理。", "hint": "查订单"},

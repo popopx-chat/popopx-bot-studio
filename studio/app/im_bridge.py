@@ -897,7 +897,7 @@ def prepare_inbound(
 
 # ------------------------------------------------------------------ outbound
 def _binding_hmac(secret: str, canonical: bytes) -> str:
-    key = hashlib.sha256(("popopx.im.binding.v1:" + str(secret)).encode("utf-8")).digest()
+    key = hashlib.sha256(("popopx.binding.v1:" + str(secret)).encode("utf-8")).digest()
     return hmac.new(key, canonical, hashlib.sha256).hexdigest()
 
 

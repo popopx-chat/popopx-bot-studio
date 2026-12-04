@@ -973,11 +973,11 @@ def group_supervisor(test: SelfTest, h: Harness) -> None:
     t.eq("sha256 稳定", sha256_bytes(b"abc"), "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad")
     t.eq("sha256 长度", len(sha256_bytes(b"x")), 64)
 
-    t.eq("空格分隔", split_server_list("smp1.popopx.im smp2.popopx.im"), ["smp1.popopx.im", "smp2.popopx.im"])
+    t.eq("空格分隔", split_server_list("smp1.example.invalid smp2.example.invalid"), ["smp1.example.invalid", "smp2.example.invalid"])
     t.eq("逗号分隔", split_server_list("a.example:443,b.example"), ["a.example:443", "b.example"])
     t.eq("分号与混排", split_server_list(" a ; b , c "), ["a", "b", "c"])
     t.eq("空输入", split_server_list(""), [])
-    t.check("内置集群是 smp1..8", BUILTIN_SMP_SERVERS == tuple(f"smp{i}.popopx.im" for i in range(1, 9)), str(BUILTIN_SMP_SERVERS))
+    t.check("内置集群是 smp1..8", BUILTIN_SMP_SERVERS == tuple(f"smp{i}.example.invalid" for i in range(1, 9)), str(BUILTIN_SMP_SERVERS))
     t.eq("默认不覆写 SMP", effective_smp_servers({}, Settings()), [])
     t.eq("Bot 级覆写优先", effective_smp_servers({"smp_servers": "bot.example"}, Settings(cli_smp_servers="global.example")), ["bot.example"])
     t.eq("Studio 级覆写生效", effective_smp_servers({}, Settings(cli_smp_servers="g1.example g2.example")), ["g1.example", "g2.example"])
@@ -1052,7 +1052,7 @@ def group_supervisor(test: SelfTest, h: Harness) -> None:
         argv_back = json.loads(proc.stdout)
         t.eq("shell 往返后参数数量不变", len(argv_back), len(overridden) - 1)
         t.eq("SMP 列表仍是一个参数", [a for a in argv_back if " " in a], [server_token])
-        t.check("单个参数未被拆词", "smp1.popopx.im" not in [a for a in argv_back if " " not in a], str(argv_back)[:200])
+        t.check("单个参数未被拆词", "smp1.example.invalid" not in [a for a in argv_back if " " not in a], str(argv_back)[:200])
         write_wrapper(paths, script)
 
     t.eq("解析群引用", parse_chat_ref("#42"), ("group", 42))
@@ -1202,7 +1202,7 @@ async def live_provisioning(stack: StudioStack) -> List[Tuple[str, Any, str]]:
     invite = sup.invite_link(row)
     out.append(("邀请链接是隐私封装", invite.startswith(INVITE_LINK_PREFIX), invite[:40]))
     out.append(("邀请链接可解回永久地址", decode_invite_link(invite) == row["permanent_link"], invite[:40]))
-    out.append(("邀请链接不含节点域名", "popopx.im" not in invite and "smp://" not in invite, invite[:40]))
+    out.append(("邀请链接不含节点域名", "example.invalid" not in invite and "smp://" not in invite, invite[:40]))
     qr = sup.qr_png(invite)
     out.append(("二维码是 PNG", qr[:8] == b"\x89PNG\r\n\x1a\n", qr[:8].hex()))
     out.append(("二维码体积合理", 200 < len(qr) < 200_000, str(len(qr))))
@@ -1212,7 +1212,7 @@ async def live_provisioning(stack: StudioStack) -> List[Tuple[str, Any, str]]:
     info = sup.bot_qr(bot_id, save=True)
     out.append(("bot_qr 返回隐私封装链接", info["link"].startswith(INVITE_LINK_PREFIX), info["link"][:40]))
     out.append(("bot_qr 可解回永久地址", decode_invite_link(info["link"]) == row["permanent_link"], info["link"][:40]))
-    out.append(("bot_qr 密文不含明文 smp", "smp://" not in info["link"] and "popopx.im" not in info["link"], info["link"][:40]))
+    out.append(("bot_qr 密文不含明文 smp", "smp://" not in info["link"] and "example.invalid" not in info["link"], info["link"][:40]))
     out.append(("bot_qr 回带原始地址供诊断", info["raw_link"] == row["permanent_link"], str(info["raw_link"])))
     out.append(("bot_qr 标记 opaque", info["opaque"] is True, str(info.get("opaque"))))
     out.append(("bot_qr 带 data url", info["data_url"].startswith("data:image/png;base64,"), info["data_url"][:32]))
@@ -4197,9 +4197,9 @@ def group_eco_cards(test: SelfTest, h: Harness) -> None:
              kind="callback", payload="ppx::ok")
     t.raises("拒绝超长 payload", EcoCardError, callback_payload, "x" * (EcoLimits.payload_chars + 1))
     t.eq("接受绝对 URL", "url" in build_action(action_id="u", title="开", kind="open_url",
-                                               url="https://meet.popopx.im/a"), True)
+                                               url="https://meet.example.invalid/a"), True)
     t.raises("拒绝裸域名 URL", EcoCardError, build_action, action_id="u", title="开",
-             kind="open_url", url="meet.popopx.im")
+             kind="open_url", url="meet.example.invalid")
     t.raises("拒绝无主机的 URL", EcoCardError, build_action, action_id="u", title="开",
              kind="open_url", url="https:///path")
     t.raises("拒绝非 http 协议", EcoCardError, build_action, action_id="u", title="开",
@@ -4352,7 +4352,7 @@ def group_ics(test: SelfTest, h: Harness) -> None:
 
     start = 1_800_000_000.0
     event = build_event(uid=uid, summary="与 A 开会; 项目同步", start_ts=start, end_ts=start + 1800,
-                        description="替身机器人代订", location="线上", url="https://meet.popopx.im/x",
+                        description="替身机器人代订", location="线上", url="https://meet.example.invalid/x",
                         categories=("POPOPX", "MEET"))
     joined = "\n".join(event)
     t.eq("事件以 BEGIN/END 包裹", (event[0], event[-1]), ("BEGIN:VEVENT", "END:VEVENT"))
@@ -4361,7 +4361,7 @@ def group_ics(test: SelfTest, h: Harness) -> None:
     t.contains("起止时间是 UTC", joined, f"DTSTART:{ics_stamp(start)}")
     t.eq("DTEND 比 DTSTART 晚半小时", f"DTEND:{ics_stamp(start + 1800)}" in event, True)
     t.contains("SUMMARY 里的分号被转义", joined, "与 A 开会\\; 项目同步")
-    t.contains("URL 原样成行", joined, "URL:https://meet.popopx.im/x")
+    t.contains("URL 原样成行", joined, "URL:https://meet.example.invalid/x")
     t.contains("分类逗号被转义", joined, "CATEGORIES:POPOPX\\,MEET")
     t.eq("省略空的可选字段", any(line.startswith("LOCATION:") for line in build_event(
         uid=uid, summary="s", start_ts=start, end_ts=start + 60)), False)
@@ -4540,7 +4540,7 @@ def group_agent_ledger(test: SelfTest, h: Harness) -> None:
     bid = bot["id"]
     obid = other["id"]
     start = time.time()
-    peer = "ma_pQ7Zk2mVx3rN8sT1@smp1.popopx.im"  # 对端 SMP 身份（掩码后仍是这一串）
+    peer = "ma_pQ7Zk2mVx3rN8sT1@smp1.example.invalid"  # 对端 SMP 身份（掩码后仍是这一串）
 
     # ------------------------------------------------------------------ 提案
     proposal = db.create_proposal(
@@ -6117,15 +6117,15 @@ def group_orchestration(test: SelfTest, h: Harness) -> None:
     explicit = normalize_profile({"permissions": {
         "allowed_paths": ["/srv/out", "/srv/out", ""],
         "allowed_commands": ["git status", "git status"],
-        "allowed_domains": ["*.popopx.im"],
+        "allowed_domains": ["*.example.invalid"],
         "files": ["/old"],
         "network": ["old.example"],
     }})["permissions"]
     t.eq("显式 allowed_paths 覆盖旧 files", explicit["allowed_paths"], ["/srv/out"])
     t.eq("旧 files 跟随显式列表导出", explicit["files"], ["/srv/out"])
     t.eq("显式命令去重", explicit["allowed_commands"], ["git status"])
-    t.eq("显式域名覆盖旧 network", explicit["allowed_domains"], ["*.popopx.im"])
-    t.eq("旧 network 跟随显式列表导出", explicit["network"], ["*.popopx.im"])
+    t.eq("显式域名覆盖旧 network", explicit["allowed_domains"], ["*.example.invalid"])
+    t.eq("旧 network 跟随显式列表导出", explicit["network"], ["*.example.invalid"])
     t.eq("运行时长有下限",
          normalize_profile({"compute": {"max_runtime_seconds": 0.01}})["compute"]["max_runtime_seconds"],
          MIN_RUNTIME_SECONDS)
@@ -6776,9 +6776,9 @@ def group_qrcode_diag(test: SelfTest, h: Harness) -> None:
         t.contains(f"门户二维码说明提到 {field}", site, field)
     # 裸域（无路径）深链没有 A 记录、也解不出邀请：只允许带 /i/v1/ 这类完整路径的写法。
     t.eq("门户没有无路径裸域",
-         re.findall(r'https?://(?:popopx\.im|popopx\.chat)(?![/:a-zA-Z0-9_-])', site), [])
+         re.findall(r'https?://popopx\.chat(?![/:a-zA-Z0-9_-])', site), [])
     t.eq("门户没有只有斜杠的裸域",
-         re.findall(r'https?://(?:popopx\.im|popopx\.chat)/(?![a-zA-Z0-9_])', site), [])
+         re.findall(r'https?://popopx\.chat/(?![a-zA-Z0-9_])', site), [])
     t.contains("门户示例用的就是邀请前缀", site, LINK_PREFIX)
     stack.db.close()
 
@@ -6850,7 +6850,7 @@ def group_invite_codec(test: SelfTest, h: Harness) -> None:
         raw = b64url_decode(vector["token"])
         t.eq(f"向量 {name} 密文长度", len(raw), INVITE_NONCE_BYTES + len(vector["address"].encode("utf-8")) + INVITE_TAG_BYTES)
         t.eq(f"向量 {name} 前 12 字节是 nonce", raw[:INVITE_NONCE_BYTES], nonce)
-        t.eq(f"向量 {name} 不含明文节点域名", "popopx.im" in vector["link"], False)
+        t.eq(f"向量 {name} 不含明文节点域名", "example.invalid" in vector["link"], False)
         t.eq(f"向量 {name} 不含明文协议头", "smp://" in vector["link"], False)
         parts = urlsplit(vector["link"])
         t.eq(f"向量 {name} 主机是 popopx.chat", parts.hostname, "popopx.chat")
@@ -6869,7 +6869,7 @@ def group_invite_codec(test: SelfTest, h: Harness) -> None:
         t.eq(f"上游向量 {name} 重编码链接逐字节一致", link, vector["link"])
         t.eq(f"上游向量 {name} token 逐字节一致", link[len(INVITE_LINK_PREFIX):], vector["sealed_b64url"])
         t.eq(f"上游向量 {name} 解码回原文", decode_invite_link(vector["link"]), vector["plaintext_utf8"])
-        t.eq(f"上游向量 {name} 不含明文节点域名", "popopx.im" in vector["link"], False)
+        t.eq(f"上游向量 {name} 不含明文节点域名", "example.invalid" in vector["link"], False)
 
     rejected = doc["rejected_vectors"]
     t.eq("拒绝向量覆盖旧 smp 形态", [v["name"] for v in rejected], ["smp-legacy"])
@@ -6897,7 +6897,7 @@ def group_invite_codec(test: SelfTest, h: Harness) -> None:
     t.eq("随机链接仍可解回原文", [decode_invite_link(first), decode_invite_link(second)],
          [sample["address"], sample["address"]])
     t.eq("随机密文不含明文 smp 协议头", "smp://" in first, False)
-    t.eq("随机密文不含明文节点域名", "popopx.im" in first, False)
+    t.eq("随机密文不含明文节点域名", "example.invalid" in first, False)
     t.eq("随机密文不含原地址", sample["address"] in first, False)
 
     token = sample["token"]
@@ -6908,23 +6908,23 @@ def group_invite_codec(test: SelfTest, h: Harness) -> None:
     t.raises("截断链接抛 OpaqueInviteError", OpaqueInviteError, decode_invite_link, sample["link"][:-8])
     t.raises("带填充的 token 被拒", OpaqueInviteError, decode_invite_link, sample["link"] + "=")
     t.raises("错误前缀被拒", OpaqueInviteError, decode_invite_link,
-             "https://popopx.im." + token)
+             "https://example.invalid." + token)
     t.raises("旧点号前缀被拒", OpaqueInviteError, decode_invite_link,
              "https://popopx.chat." + token)
     t.raises("原始 smp:// 不是封装链接", OpaqueInviteError, decode_invite_link,
-             "smp://f2X5hAgHZW9-SVkhMou0sUFg3AHUi2pE3kSw46AiGjY=@smp1.popopx.im/x")
+             "smp://f2X5hAgHZW9-SVkhMou0sUFg3AHUi2pE3kSw46AiGjY=@smp1.example.invalid/x")
     t.raises("非字符串链接被拒", OpaqueInviteError, decode_invite_link, 12345)
     t.raises("超长 token 被拒", OpaqueInviteError, decode_invite_link, INVITE_LINK_PREFIX + "A" * (INVITE_MAX_TOKEN_CHARS + 1))
 
     for uri in ("popopx:/fakepermanentlink",
-                "popopx://channel/smp8.popopx.im/green-room#key=AAECAw",
-                "https://smp1.popopx.im/a#contact-key-7f3c9d2e"):
+                "popopx://channel/smp8.example.invalid/green-room#key=AAECAw",
+                "https://smp1.example.invalid/a#contact-key-7f3c9d2e"):
         t.eq(f"允许协议 {uri.split('#')[0]} 往返",
              decode_invite_link(encode_invite_link(uri)), uri)
-    for uri in ("smp://f2X5hAgHZW9-SVkhMou0sUFg3AHUi2pE3kSw46AiGjY=@smp1.popopx.im/x",
+    for uri in ("smp://f2X5hAgHZW9-SVkhMou0sUFg3AHUi2pE3kSw46AiGjY=@smp1.example.invalid/x",
                 "javascript:alert(1)", "file:///etc/passwd",
-                "HTTP://popopx.chat/i/v1/x", "https:/smp1.popopx.im/a",
-                "//smp1.popopx.im/a", "popopx:link", "ftp://smp1.popopx.im/a"):
+                "HTTP://popopx.chat/i/v1/x", "https:/smp1.example.invalid/a",
+                "//smp1.example.invalid/a", "popopx:link", "ftp://smp1.example.invalid/a"):
         t.raises(f"非白名单协议被拒 {uri.split(':')[0]}", OpaqueInviteError, encode_invite_link, uri)
 
     t.raises("11 字节 nonce 被拒", OpaqueInviteError, encode_invite_link, "https://x", nonce=b"\x00" * 11)

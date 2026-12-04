@@ -18,10 +18,10 @@
 #   * 每 Bot 隔离目录 <data_dir>/bots/<bot_id>/cli-data，控制端口 5230..5299，严禁 0.0.0.0。
 #   * Bot 进程不由 systemd 直接 exec：studio/app/bot_supervisor.py::render_wrapper_script
 #     生成 #!/bin/sh 包装脚本（逐 token shlex.quote），使 systemd 的 ExecStart 剥引号拆词
-#     不会拆坏 `--server "smp1.popopx.im … smp8.popopx.im"`；本脚本引用的真实 argv 是：
+#     不会拆坏 `--server "smp1.example.invalid … smp8.example.invalid"`；本脚本引用的真实 argv 是：
 #       popopx-cli --chat-server-port N --database <prefix> --files-folder D \
 #                  --temp-folder D --log-level L [--server "smp1..8"]
-#   * SMP 集群默认继承二进制内置 smp1..8.popopx.im；只有 BOT_SMP_SERVERS 覆写，
+#   * SMP 集群默认继承二进制内置 smp1..8.example.invalid；只有 BOT_SMP_SERVERS 覆写，
 #     本脚本绝不硬编码另一套集群。
 #   * 幂等 + 非交互安全（DEBIAN_FRONTEND=noninteractive、apt-get -y、不提示确认）；
 #     已存在的 .env 绝不静默覆盖。
@@ -456,7 +456,7 @@ ensure_env_file() {
     printf 'STUDIO_ENV_FILE=%s\n' "$ENV_FILE"
     printf 'CLI_BIN_PATH=%s\n' "$CLI_BIN"
     printf 'BOT_WS_PORT_BASE=5230\nBOT_WS_PORT_MAX=5299\n'
-    printf '# 留空 = 继承 popopx-cli 内置 smp1..8.popopx.im 双栈集群；仅在自建中继时覆写\nBOT_SMP_SERVERS=\n'
+    printf '# 留空 = 继承 popopx-cli 内置 smp1..8.example.invalid 双栈集群；仅在自建中继时覆写\nBOT_SMP_SERVERS=\n'
     printf 'STUDIO_LOCALE=en\n'
   } >"$tmp"
   if [ "$MODE" = "native" ]; then

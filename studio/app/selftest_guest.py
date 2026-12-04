@@ -89,9 +89,9 @@ from .selftest import Harness, SelfTest
 
 _SECRET = "selftest-guest-secret"
 _OWNER_NAME = "张三"
-_OWNER_ADDRESS = "@zhang@popopx.im"
+_OWNER_ADDRESS = "@zhang@example.invalid"
 _OWNER_EMAIL = "zhang@example.org"
-_OWNER_LINK = "https://popopx.im/a#abc"
+_OWNER_LINK = "https://example.invalid/a#abc"
 _OWNER_TOKEN = "owner-bot-token-never-leaves"
 _START = 1_800_000_000.0  # 固定假时钟基准：断言不依赖真实时间
 _IDENTITY = (_OWNER_NAME, _OWNER_ADDRESS, _OWNER_EMAIL, _OWNER_LINK, _OWNER_TOKEN)

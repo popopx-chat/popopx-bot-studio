@@ -49,7 +49,7 @@ services:
       CLI_BIN_PATH: "${CLI_BIN_PATH:-/usr/local/bin/popopx-cli}"
       BOT_WS_PORT_BASE: "${BOT_WS_PORT_BASE:-5230}"
       BOT_WS_PORT_MAX: "${BOT_WS_PORT_MAX:-5299}"
-      # 空 = 继承 CLI 内置的 smp1..8.popopx.im 双栈集群（不要在这里硬编码别的集群）。
+      # 空 = 继承 CLI 内置的 smp1..8.example.invalid 双栈集群（不要在这里硬编码别的集群）。
       BOT_SMP_SERVERS: "${BOT_SMP_SERVERS:-}"
     volumes:
       # 状态目录：SQLite 账本（WAL）、studio.state.json、studio.key、

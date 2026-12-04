@@ -178,7 +178,7 @@ def _brief(exc: BaseException, limit: int = 180) -> str:
     """异常摘要：类型名 + 打码后的短消息，供 ``detail`` 与审计使用。
 
     ``str(exc)`` 会原样带上实现内部拼的字符串，最常见的两种是地址与令牌（``KeyError``
-    打出 ``smp1.popopx.im/a#…``、``ValueError`` 打出 ``token=…``）。这两样正是编排层
+    打出 ``smp1.example.invalid/a#…``、``ValueError`` 打出 ``token=…``）。这两样正是编排层
     承诺不进账本的东西，所以先按形状替换再截断 —— 顺序不能反，截断后再打码会留下半条密钥。
     """
     text = _scrub(str(exc))
@@ -188,7 +188,7 @@ def _brief(exc: BaseException, limit: int = 180) -> str:
 
 #: 打码形状：带标签的密钥、URL（连 scheme 一起吞）、**不带 scheme 的主机+路径**、
 #: Bearer/sk- 令牌、长 base64/hex 串。
-#: 裸主机那条不能省：引擎内部抛的错常是 ``smp1.popopx.im/a#key=…`` 这种省掉 scheme 的写法，
+#: 裸主机那条不能省：引擎内部抛的错常是 ``smp1.example.invalid/a#key=…`` 这种省掉 scheme 的写法，
 #: 只按 ``scheme://`` 匹配等于给它开了后门。三段点分才认定，避免把 ``a.b`` 之类的普通词打掉。
 _SCRUB_PATTERNS = (
     re.compile(r"(?i)\b(?:api[_-]?key|secret|token|password|passwd|key)\b\s*[:=]\s*\S+"),

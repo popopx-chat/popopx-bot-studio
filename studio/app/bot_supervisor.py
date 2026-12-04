@@ -8,8 +8,8 @@
   127.0.0.1（``runLocalTCPServer``），Studio 绝不向 0.0.0.0 暴露控制通道；
 * 启动命令写入 ``#!/bin/sh`` 包装脚本，每个 token 单独 ``shlex.quote``，因此
   ``--server "smp1 … smp8 …"`` 这类带空格参数不会被 systemd/launchd 的
-  ``ExecStart`` 解析剥引号拆词；默认不传 ``--server``，继承二进制内置的
-  ``smp1..8.popopx.im`` 双栈集群，可用 ``smp_servers`` / ``BOT_SMP_SERVERS`` 覆写；
+  ``ExecStart`` 解析剥引号拆词；默认不传 ``--server``，继承二进制内置的双栈集群，
+  可用 ``smp_servers`` / ``BOT_SMP_SERVERS`` 覆写（测试夹具用 ``smp1..8.example.invalid`` 形状）；
 * 监督循环捕获 ``WebSocketException`` / ``OSError`` 并指数退避重连，单个 Bot 的
   故障绝不会冒泡到网关。
 """
@@ -53,7 +53,9 @@ from .ws_protocol import (
 )
 
 CLI_BIN_NAME = "popopx-cli"
-BUILTIN_SMP_SERVERS: Tuple[str, ...] = tuple(f"smp{i}.popopx.im" for i in range(1, 9))
+# Placeholder list with the shape of the CLI's compiled-in cluster. Only the
+# self-test consumes it; production leaves --server unset and inherits the CLI.
+BUILTIN_SMP_SERVERS: Tuple[str, ...] = tuple(f"smp{i}.example.invalid" for i in range(1, 9))
 DB_PREFIX_NAME = "bot"
 # popopx-chat Options/SQLite.hs:73,87 - the CLI appends this suffix to --database.
 CHAT_DB_SUFFIX = "_chat.db"

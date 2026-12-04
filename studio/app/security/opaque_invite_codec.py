@@ -19,9 +19,10 @@ Wire format::
 
 密钥参数与 ``popopx-service-suite`` 的 ``opaque_invite_codec.py``（commit
 ``a6c1632``）逐字节一致，全生态只维护一套解密密钥；``opaque_invite_vectors.json``
-同时收录该仓的两条标准向量，本仓解码、重编码必须与它们逐字节相同。
+同时按同一组 nonce 收录该仓两条向量（主机名脱敏为 ``example.invalid`` 后重新封装），
+本仓解码、重编码必须与向量文件逐字节相同。
 
-密钥随客户端一起编译：这是隐藏 ``smpN.popopx.im`` 节点域名与集群拓扑的隐私层，
+密钥随客户端一起编译：这是隐藏真实 SMP 节点域名与集群拓扑的隐私层，
 而不是对拿到 App 二进制的人的保密承诺。``opaque_invite_vectors.json``（与本模块
 同目录）是其他语言实现必须逐字节匹配的契约，自检组 ``invite_codec`` 会双向校验。
 """
