@@ -1,4 +1,6 @@
 """POPOPX Bot Studio engine package."""
 
+from .version import APP_VERSION
+
 __all__ = ["__version__"]
-__version__ = "1.0.0"
+__version__ = APP_VERSION
