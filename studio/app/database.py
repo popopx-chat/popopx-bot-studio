@@ -118,6 +118,8 @@ ADMIN_AUDIT_ACTIONS = (
     "agent.version.rollback",
     "token.scope.update",
     "capability.scope_violation",
+    "workflow.approval",
+    "tool.cancel",
 )
 #: 模型 Provider 类型。``gateway`` 与 ``openai`` 同为 OpenAI 兼容协议，分开只为审计语义。
 PROVIDER_KINDS = ("openai", "ollama", "gateway")
@@ -1157,8 +1159,13 @@ class Database:
         target: str = "",
         fields: Iterable[Any] = (),
         detail: str = "",
+        actor: str = "",
     ) -> int:
-        """写一条管理审计。只接受字段名，不接受值；调用方不得把密钥/正文塞进 detail。"""
+        """写一条管理审计。只接受字段名，不接受值；调用方不得把密钥/正文塞进 detail。
+
+        ``actor`` 是管理令牌的不可逆指纹（见 :func:`app.admin_audit.actor_for_token`），
+        不是令牌本身；单令牌部署也能区分轮换前后的操作来源。
+        """
         if action not in ADMIN_AUDIT_ACTIONS:
             raise LedgerError(f"未知管理动作 {action!r}")
         clean_fields: List[str] = []
@@ -1174,10 +1181,10 @@ class Database:
         note = str(detail or "").strip()[:ADMIN_AUDIT_DETAIL_MAX]
         with self._lock:
             cursor = self.conn.execute(
-                "INSERT INTO admin_audit_logs (action, bot_id, target, fields, detail, ts) "
-                "VALUES (?, ?, ?, ?, ?, ?)",
+                "INSERT INTO admin_audit_logs (action, bot_id, target, fields, detail, ts, actor) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?)",
                 (action, str(bot_id or "")[:64], str(target or "")[:64], payload,
-                 note, time.time()),
+                 note, time.time(), str(actor or "")[:64]),
             )
             return int(cursor.lastrowid or 0)
 
@@ -3538,3 +3545,35 @@ def restore_database(backup: Path | str, destination: Path | str) -> Dict[str, A
                 tmp.unlink()
             except OSError:
                 pass
+
+
+#: 保留策略只认 CLI 自己生成的命名，绝不碰 ``.pre-restore-*`` 回滚副本。
+BACKUP_NAME_PATTERN = "backup-*.db"
+
+
+def prune_backups(directory: Path | str, keep: int) -> Dict[str, Any]:
+    """按修改时间保留最新 *keep* 份 CLI 备份；``keep<=0`` 表示停用清理。
+
+    返回被删除与被保留的文件清单，供 CLI/文档给出可核对的结果。只处理普通
+    文件（跳过符号链接），删除失败的文件保留在 ``failed`` 里而不是静默吞掉。
+    """
+    if keep < 0:
+        raise LedgerError("保留份数不能为负数")
+    root = Path(directory).expanduser()
+    if keep == 0 or not root.is_dir():
+        return {"deleted": [], "kept": [], "failed": []}
+    candidates = sorted(
+        (path for path in root.glob(BACKUP_NAME_PATTERN) if path.is_file() and not path.is_symlink()),
+        key=lambda path: (path.stat().st_mtime, path.name),
+        reverse=True,
+    )
+    kept = candidates[:keep]
+    deleted: List[str] = []
+    failed: List[str] = []
+    for path in candidates[keep:]:
+        try:
+            path.unlink()
+            deleted.append(str(path))
+        except OSError:
+            failed.append(str(path))
+    return {"deleted": deleted, "kept": [str(path) for path in kept], "failed": failed}

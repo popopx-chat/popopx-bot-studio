@@ -17,8 +17,16 @@
   `/usr/local/bin/popopx-cli`，或用 `--no-node-download` 完全跳过。
 - 模型零下载：`needle3.cact`（33.7 MiB，<50 MB）随仓库内置，加载前做 SHA-256 完整性校验，
   部署启动后即刻可用；没有 C 运行时或 SDK 时自动退回本仓自带的确定性抽取器（第 5 节）。
-- 自检门禁：`python3 -m app.main --self-test` → **35 组 / 12164 条真实断言 / 0 失败 / 约 23 秒 / 退出码 0**，
+- 自检门禁：`python3 -m app.main --self-test` → **39 组 / 12920 条真实断言 / 0 失败 / 约 31 秒 / 退出码 0**，
   只依赖 `studio/tests/fake_popopx_cli.py`（同样讲真协议、且把 profile 存在 `bot_chat.db` 里的有状态替身），不联网、不连 SMP。
+- 文档索引：[SECURITY.md](./SECURITY.md)（信任边界、能力契约、审计保留）、
+  [CONTRIBUTING.md](./CONTRIBUTING.md)，以及 `docs/` 下的
+  [DEPLOYMENT](./docs/DEPLOYMENT.md)（Docker、systemd/launchd、反代）、
+  [ENVIRONMENT](./docs/ENVIRONMENT.md)（全部环境变量）、
+  [API-AUTH](./docs/API-AUTH.md)、[BACKUP](./docs/BACKUP.md)（账本备份/恢复与冷备包）、
+  [TROUBLESHOOTING](./docs/TROUBLESHOOTING.md)、
+  [PLUGIN-DEV](./docs/PLUGIN-DEV.md)、[WORKFLOW-DEV](./docs/WORKFLOW-DEV.md) 与
+  [AGENT-TOOL-DEV](./docs/AGENT-TOOL-DEV.md)。
 
 ---
 
@@ -31,7 +39,7 @@
 │ POPOPX Bot Studio (Python 3.11 + FastAPI, 单进程)                  │
 │  main.py        路由、鉴权、生命周期                                            │
 │  config.py      .env / 环境变量 / 权限校验（0700·0600）                          │
-│  database.py    SQLite(WAL) 账本 + schema_migrations（当前 v12）                 │
+│  database.py    SQLite(WAL) 账本 + schema_migrations（当前 v15）                 │
 │  bot_supervisor.py  每 Bot 独立数据目录 + 回环端口 + 包装脚本 + 重连退避          │
 │  ws_protocol.py 与 popopx-cli 的行协议帧、/_address /_create /_send 等指令       │
 │  gateway.py     入站事件 → 规则/路由/插件 → 出站发送，更新缓冲（≤500 条）         │
@@ -515,7 +523,7 @@ cd studio
 | 分组 | 断言 | 覆盖 |
 | --- | --- | --- |
 | `config` | 62 | 环境解析、回环约束、权限告警、Mac Node/话术端点非法值拒绝 |
-| `database` | 110 | 账本 CRUD、v1..v12 迁移、软删除、插件配置、提案/协商/访客表、工作流与日程协商表 |
+| `database` | 110 | 账本 CRUD、v1..v15 迁移、软删除、插件配置、提案/协商/访客表、工作流与日程协商表 |
 | `agent_ledger` | 153 | 提案与协商状态机持久化、审计写入、忙闲缓存、幂等，以及 v7 的 11 态任务行与 v6 旧行逐条映射（含 11 态词表、派生 `outcome`、`timeout` 错误码补齐） |
 | `ws_protocol` | 103 | 行协议帧、指令语法、探活命令与错误帧唤醒、异常与超时 |
 | `supervisor` | 86 | 端口分配、隔离目录、包装脚本与首启名片、重连退避 |
@@ -526,7 +534,7 @@ cd studio
 | `plugins` | 114 | 发现、生命周期、掩码、隔离与计数（含 `personal_agent`、`welcome_guide`） |
 | `presets` | 594 | `welcome_guide_bot` 预设白名单（策略逐字、21 语种占位符/外语检查、篡改拒绝）、落地 Bot 与每 Bot 插件配置、三选一原生卡片、`::CB::ppxalt` 与 Ed25519 签名回执（篡改/换钥/跨会话拒绝）、`demo_burn` 的 ttl 贯通，以及零留存按 Bot 脱敏（同网关普通 Bot 原文入库作对照） |
 | `open_api` | 119 | 五个方法、鉴权、幂等、长轮询、webhook |
-| `web_admin` | 146 | 控制台路由、CSRF/Cookie、越权与审计 |
+| `web_admin` | 152 | 控制台路由、CSRF/Cookie、越权与审计 |
 | `i18n` | 444 | 21 语种完整性、RTL 元数据、协商、欢迎语、页面注入 |
 | `web_live` | 60 | 真实 ASGI 生命周期、WebSocket、冷备往返、隐私二维码 |
 | `invite_codec` | 121 | HKDF/ChaCha20 标准向量、service-suite 密钥与编解码参数逐字节对齐、两条跨仓向量在脱敏示例主机下重新封装、`URI_SCHEMES` 白名单（旧 `smp://` 向量拒绝解码/编码）、`/i/v1/` 路径主机校验、随机 nonce、明文不泄漏、篡改拒绝 |
@@ -535,7 +543,7 @@ cd studio
 | `bundle` | 281 | 冷备导出/校验/篡改/跨账本迁移/幂等、CLI `invite` 与 `--raw-links` |
 | `eco_cards` | 89 | `::POPOPX_ECO::` 卡片与 `::CB::` 回执编解码、越界字段拒绝 |
 | `ics` | 65 | RFC 5545 转义、UTC 时刻、UID/DUMPSTAMP、时长与跨天 |
-| `install` | 280 | 脚本语法与旗标、干跑、服务用户主组与 `--group` 一致性（含真跑 `create_service_user` 的无桩探针）、回环与零二进制捆绑、内置权重清单校验、无桩残留 |
+| `install` | 282 | 脚本语法与旗标、干跑、服务用户主组与 `--group` 一致性（含真跑 `create_service_user` 的无桩探针）、回环与零二进制捆绑、内置权重清单校验、无桩残留 |
 | `mac_node` | 201 | 严格回环与 SSRF 阻断、`X-PPX-Token`、状态/忙闲/approve、超时与降级 |
 | `a2a` | 220 | 掩码投影、`FORBIDDEN_KEYS` 闸、HMAC 签名与重放、时区求交、状态机 |
 | `guest_portal` | 598 | 令牌签发/验签/过期/撤销/次数预算、并发领取、脱敏空档、.ics 门槛、页面转义与 RTL |
@@ -545,11 +553,15 @@ cd studio
 | `workflow` | 45 | 图谱校验（环路/自环/悬空/无触发/无输出/不可达）、保存与加载回显、更新连图谱带画像一起落库、`ExecutionProfile` 默认拒绝与白名单放行（保存与执行两处）、审批挂起与恢复、运行轨迹按拓扑序、导出/导入模板摘要一致 |
 | `schedule_negotiate` | 82 | `popopx.schedule.negotiate.v1` 状态机（propose/counter/consensus/confirmed/declined）、冲突重算与交集、脱敏载荷零泄漏（正文/标题/邮箱/地点/篡改重签拒绝）、双方双签回执闭环 |
 | `im_bridge` | 197 | Telegram secret token、WhatsApp `X-Hub-Signature-256`、企业微信 SHA1/AES-CBC 四条入站验签路径与 URL 验证；伪造帧/零宽/边界逃逸消毒；出站未批零发送、`::CB::` 无签名点击不放行、HMAC/Ed25519 单次放行、篡改正文与重放回执拒收；管理员视图/审批卡/审计零明文凭据与 0600 落盘 |
-| `governance` | 91 | 统一能力闸门的逐工具分层（未知/写/敏感默认拒绝、拒绝清单优先、资源目标三级白名单、一次性 `resource_gate` 放行、回环网络例外）；插件总线在执行前拦截并计数、拒绝只写空正文日志、普通插件不受连带影响；定时公告与运行时卡片/回执直发同样先验权再外发；Needle 识别意图与 Dispatcher 验权分离（拒绝仍留抽取审计且零外发）；令牌轮换/吊销后旧令牌下一请求即 401；管理员审计覆盖 Bot 创建/更新/删除、插件配置、三级白名单、工作流保存与令牌操作，只落字段名，导出无明文密钥、画像值或聊天正文 |
+| `governance` | 92 | 统一能力闸门的逐工具分层（未知/写/敏感默认拒绝、拒绝清单优先、资源目标三级白名单、一次性 `resource_gate` 放行、回环网络例外）；插件总线在执行前拦截并计数、拒绝只写空正文日志、普通插件不受连带影响；定时公告与运行时卡片/回执直发同样先验权再外发；Needle 识别意图与 Dispatcher 验权分离（拒绝仍留抽取审计且零外发）；令牌轮换/吊销后旧令牌下一请求即 401；管理员审计覆盖 Bot 创建/更新/删除、插件配置、三级白名单、工作流保存与令牌操作，只落字段名，导出无明文密钥、画像值或聊天正文 |
 | `agent_tooling` | 210 | 受控多步循环：只读白名单自动执行、工具输出剥离伪帧/零宽并加不可信边界、写/外发挂起、HMAC 与 Ed25519 一次性放行、公钥 TOFU、拒签/超时/显式红线安全终止、步数上限；多 Provider 注册表：AES-GCM 落库、`****` 末 4 位、5xx 切换与不含密钥的审计、回环/域名探测策略；版本快照递增与回滚审计；correlation 回放聚合与零明文导出；字段加密旧明文就地迁移与坏密文 fail-closed |
 | `capability_scope` | 102 | capp_t 词法与规范化、非法声明 fail closed（未知域/动作、相对路径、`..`、shell 元字符、超长/超条数）、Dispatcher 交集语义（画像白名单与 `resource_gate` 都不能复活范围外调用）、工具循环硬阻断且不推审批卡、会话级范围与库内范围取交集、审批期间收窄范围后恢复被拒、非法 `capp_t` 拒绝启动、越界审计只落能力名与 `domain:action` |
-| `release_packaging` | 72 | `VERSION` 语义校验与回退、`/api/health` `/healthz` `/api/admin/status` 版本一致与 schema 12、scope 管理路由（401/404/400、规范化、清空、审计字段名）、发行脚本语法与可执行位、只收 git 跟踪文件（未跟踪哨兵/`prompt.md`/缓存/密钥/库文件不进包）、清单计数等于归档文件数、`SHA256SUMS` 用 hashlib 二次复核、归档内版本一致 |
-| 合计 | **12164** | 35/35 组 0 失败，退出码 0 |
+| `release_packaging` | 72 | `VERSION` 语义校验与回退、`/api/health` `/healthz` `/api/admin/status` 版本一致与 schema 15、scope 管理路由（401/404/400、规范化、清空、审计字段名）、发行脚本语法与可执行位、只收 git 跟踪文件（未跟踪哨兵/`prompt.md`/缓存/密钥/库文件不进包）、清单计数等于归档文件数、`SHA256SUMS` 用 hashlib 二次复核、归档内版本一致 |
+| `hardening` | 148 | P0 加固（真实路由与账本）：Query Token 策略、CSRF、凭证加密、身份边界与 A2A 审计 |
+| `p1_hardening` | 252 | P1 加固（真实实现）：Docker 非 Root/回环/零捆绑静态契约、ReDoS 安全正则、Cron 语法、路径沙箱、命令执行限制、SSRF 阻断、崩溃安全 SQLite、工具隔离、审批安全与访客门户边界 |
+| `p2_engineering` | 173 | P2 工程化：滑动窗口限流（真实 429 与 `Retry-After`）、工具/工作流可靠性、模块 Facade 与 API 契约断言 |
+| `p3_engineering` | 174 | P3 工程化：多阶段容器契约、配置加固（掩码、生产环境弱令牌拒绝）、`/health` `/ready` 语义、真实 CLI 备份/恢复往返（0600/完整性/保留策略/拒绝降级）、审计操作者指纹与工作流/工具审计行、文档契约 |
+| 合计 | **12920** | 39/39 组 0 失败，退出码 0 |
 
 ## 11. 运维与安全注意
 

@@ -194,6 +194,8 @@ class Settings:
     webhook_rate_window: int = 60
     #: 结构化日志：``STUDIO_LOG_FORMAT=json`` 输出单行 JSON，默认 text 便于本地开发。
     log_format: str = "text"
+    #: CLI 备份保留份数（``python3 -m app.main --backup``）；0 表示停用清理。
+    backup_keep: int = 20
     data_dir: Path = field(default_factory=default_data_dir)
     cli_bin_path: Path = field(default_factory=lambda: Path(DEFAULT_CLI_BIN_PATH))
     ws_port_base: int = DEFAULT_WS_PORT_BASE
@@ -445,6 +447,9 @@ def load_settings(
     log_format = (env.get("STUDIO_LOG_FORMAT") or "text").strip().lower() or "text"
     if log_format not in {"text", "json"}:
         raise ConfigError("STUDIO_LOG_FORMAT 只能是 text 或 json")
+    backup_keep = _int_env(env, "STUDIO_BACKUP_KEEP", 20)
+    if backup_keep < 0:
+        raise ConfigError("STUDIO_BACKUP_KEEP 不能为负数")
     if environment == "production":
         # 生产环境尽早失败：弱令牌等于把管理面交给任何人。
         if not admin_token:
@@ -486,6 +491,7 @@ def load_settings(
         webhook_rate_limit=webhook_rate_limit,
         webhook_rate_window=webhook_rate_window,
         log_format=log_format,
+        backup_keep=backup_keep,
         data_dir=data_dir,
         cli_bin_path=cli_bin,
         ws_port_base=ws_port_base,

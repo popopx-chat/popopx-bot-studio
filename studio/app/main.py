@@ -18,6 +18,7 @@ import asyncio
 import base64
 import hmac
 import json
+import logging
 import os
 import secrets
 import sys
@@ -44,14 +45,24 @@ from . import open_api
 from .capability_dispatcher import CapabilityDispatcher
 from .capability_scope import CapabilityScopeEnforcer, ScopeError
 from .config import DEFAULT_HOST, DEFAULT_PORT, Settings, is_loopback_host, load_settings
-from .database import ADMIN_AUDIT_ACTIONS, Database, LedgerError, connect
+from .database import (
+    ADMIN_AUDIT_ACTIONS,
+    Database,
+    LedgerError,
+    backup_database,
+    connect,
+    prune_backups,
+    restore_database,
+)
 from .errors import AuthorizationError, RateLimitError, install_error_handlers
 from .logging_utils import (
     RequestContextMiddleware,
     configure_logging,
+    log_event,
     register_known_secrets,
     scrub,
 )
+from .db_schema import SCHEMA_VERSION
 from .net_guard import EgressBlocked, WEBHOOK_PORTS, check_url
 from .security.opaque_invite_codec import OpaqueInviteError
 from .gateway import BotGateway
@@ -467,7 +478,9 @@ def token_ok(request: Request, settings: Settings) -> bool:
     return hmac.compare_digest(supplied.encode("utf-8"), expected.encode("utf-8"))
 
 
-def require_admin(request: Request) -> Settings:
+async def require_admin(request: Request) -> Settings:
+    # 必须 async：操作者指纹走 contextvars，同步依赖会被 FastAPI 丢进线程池，
+    # 在其中设置的上下文变量无法传回端点所在的请求任务。
     settings: Settings = request.app.state.stack.settings
     limiter = rate_limit.auth_limiter()
     host = request.client.host if request.client else "unknown"
@@ -480,12 +493,20 @@ def require_admin(request: Request) -> Settings:
         )
     if not token_ok(request, settings):
         limiter.record(key)
+        log_event(
+            "security", "admin.auth_failure", result="denied", level=logging.WARNING,
+            client=host, method=request.method, path=request.url.path,
+            status=401,
+        )
         raise HTTPException(
             status_code=401,
             detail={"ok": False, "error_code": 401, "description": "缺少或错误的 STUDIO_ADMIN_TOKEN"},
             headers={"WWW-Authenticate": "X-Studio-Token"},
         )
     limiter.clear(key)
+    actor = admin_audit.actor_for_token(request_token(request, settings))
+    request.state.actor = actor
+    admin_audit.set_current_actor(actor)
     if getattr(request.state, "auth_source", "") == "cookie":
         problem = csrf_problem(request)
         if problem:
@@ -729,6 +750,61 @@ def _register_routes(app: FastAPI) -> None:
     async def api_health(request: Request) -> Dict[str, Any]:
         return ok(_health_payload(stack_of(request)))
 
+    @app.get("/health")
+    async def health(request: Request) -> Dict[str, Any]:
+        """存活探针别名；保持与 ``/healthz`` 相同的最小载荷。"""
+        return ok(_health_payload(stack_of(request)))
+
+    @app.get("/ready")
+    async def ready(request: Request) -> Any:
+        """就绪探针：只把「能否正确服务请求」所必需的依赖算作失败。
+
+        SQLite 不可读、schema 版本落后都返回 503；CLI 缺失、外部 Provider
+        不可达等可选依赖只作为信息字段，绝不让整个实例被判定为未就绪。
+        """
+        stack = stack_of(request)
+        settings = stack.settings
+        checks: Dict[str, Any] = {
+            "data_dir": "ok" if settings.data_dir.is_dir() else "missing",
+            "cli": "present" if settings.cli_bin_path.exists() else "missing",
+            "bots": len(stack.supervisor.clients),
+            "updates": len(stack.gateway.updates),
+        }
+        problems: List[str] = []
+        if checks["data_dir"] != "ok":
+            problems.append("data_dir")
+        try:
+            current = int(stack.db.schema_version())
+            checks["database"] = "ok"
+            checks["schema_version"] = current
+            if current != SCHEMA_VERSION:
+                checks["schema"] = "mismatch"
+                problems.append("schema")
+            else:
+                checks["schema"] = "ok"
+        except Exception as exc:  # noqa: BLE001 - 探针必须回答而不抛出
+            checks["database"] = "error"
+            checks["schema"] = "unknown"
+            problems.append("database")
+            log_event(
+                "security", "readiness.database_unavailable", result="error",
+                level=logging.ERROR, client="probe", method=request.method,
+                path=request.url.path, status=503,
+                message_hint=type(exc).__name__,
+            )
+        if problems:
+            return JSONResponse(
+                status_code=503,
+                content={
+                    "ok": False,
+                    "ready": False,
+                    "error_code": 503,
+                    "description": "服务未就绪：" + ", ".join(problems),
+                    "checks": checks,
+                },
+            )
+        return ok({"ready": True, "checks": checks})
+
     @app.get("/", include_in_schema=False)
     async def index() -> Response:
         page = STATIC_DIR / "index.html"
@@ -800,6 +876,10 @@ def _register_routes(app: FastAPI) -> None:
             TOKEN_COOKIE, token, max_age=COOKIE_SESSION_MAX_AGE, path="/",
             httponly=True, samesite="strict", secure=secure,
         )
+        log_event(
+            "security", "admin.session_cookie_issued", client=request.client.host if request.client else "",
+            method=request.method, path=request.url.path, status=200,
+        )
         # 双重提交用的 CSRF Cookie 不是凭证，必须允许同源 JS 读取后放进请求头。
         response.set_cookie(
             CSRF_COOKIE, csrf, max_age=COOKIE_SESSION_MAX_AGE, path="/",
@@ -832,6 +912,9 @@ def _register_routes(app: FastAPI) -> None:
         result = engine.cancel(run_id, by="admin")
         if not result.get("ok"):
             return fail(404, "工具循环不存在", reason="not_found")
+        admin_audit.record(
+            stack_of(request).db, "tool.cancel", target=run_id, detail="api",
+        )
         return ok(result)
 
     @app.get(f"{API_PREFIX}/status")
@@ -1609,9 +1692,8 @@ def _keywords(value: Any) -> List[str]:
 
 
 def _mask(secret: str) -> str:
-    if not secret:
-        return ""
-    return f"{secret[:3]}…{len(secret)}" if len(secret) > 12 else "********"
+    """固定掩码：只回答「是否已配置」，不泄露任何前缀/后缀/长度。"""
+    return "********" if secret else ""
 
 
 # ------------------------------------------------------------------------ CLI
@@ -1693,12 +1775,50 @@ def cmd_self_test(settings: Optional[Settings] = None, *, groups: Optional[List[
     return 0 if test.ok else 1
 
 
+def cmd_backup(settings: Settings, destination: str = "", keep: int = -1) -> int:
+    """离线/在线安全备份 CLI：一致性快照 + 完整性校验 + 0600 + 保留策略。"""
+    settings.ensure_directories()
+    target = Path(destination).expanduser() if destination else (
+        settings.backups_dir
+        / f"backup-{time.strftime('%Y%m%d-%H%M%S')}-{secrets.token_hex(2)}.db"
+    )
+    try:
+        info = backup_database(settings.db_file, target)
+    except (LedgerError, OSError) as exc:
+        print(json.dumps({"ok": False, "error": f"{type(exc).__name__}: {exc}"}, ensure_ascii=False), file=sys.stderr)
+        return 1
+    retention_keep = settings.backup_keep if keep < 0 else keep
+    pruned = prune_backups(target.parent, retention_keep)
+    print(json.dumps({"ok": True, "backup": info, "retention": {"keep": retention_keep, **pruned}}, ensure_ascii=False, indent=2))
+    return 0 if not pruned["failed"] else 1
+
+
+def cmd_restore(settings: Settings, source: str) -> int:
+    """恢复前校验 + 失败回滚；要求目标服务已停止（覆盖 WAL 前先清旁车文件）。"""
+    try:
+        info = restore_database(Path(source).expanduser(), settings.db_file)
+    except (LedgerError, OSError) as exc:
+        print(json.dumps({"ok": False, "error": f"{type(exc).__name__}: {exc}"}, ensure_ascii=False), file=sys.stderr)
+        return 1
+    print(json.dumps({"ok": True, "restore": info}, ensure_ascii=False, indent=2))
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="python3 -m app.main", description="POPOPX Bot Studio")
     parser.add_argument("--self-test", action="store_true", help="运行全量自检门禁（默认不启动服务）")
     parser.add_argument("--group", action="append", dest="groups", metavar="NAME", help="只运行指定自检分组，可重复")
     parser.add_argument("--check", action="store_true", help="只校验配置、权限与依赖")
     parser.add_argument("--serve", action="store_true", help="启动 Web 服务（默认行为）")
+    parser.add_argument(
+        "--backup", nargs="?", const="", default=None, metavar="PATH",
+        help="备份 SQLite 账本；省略 PATH 时写入 <data_dir>/backups/backup-<时间戳>.db",
+    )
+    parser.add_argument(
+        "--backup-keep", type=int, default=-1, metavar="N",
+        help="备份后只保留最新 N 份 CLI 备份（默认读取 STUDIO_BACKUP_KEEP，0 停用清理）",
+    )
+    parser.add_argument("--restore", default="", metavar="PATH", help="从备份文件恢复 SQLite 账本（需先停止服务）")
     parser.add_argument("--host", default="", help="监听地址，默认 127.0.0.1")
     parser.add_argument("--port", type=int, default=0, help="监听端口，默认 8090")
     parser.add_argument("--data-dir", default="", help="覆盖 STUDIO_DATA_DIR")
@@ -1714,6 +1834,14 @@ def main(argv: Optional[List[str]] = None) -> int:
         print(f"{APP_NAME} {APP_VERSION}")
         return 0
     settings = _bootstrap_env(args)
+    actions = [args.self_test, args.check, bool(args.restore), args.backup is not None]
+    if sum(actions) > 1:
+        print("--self-test / --check / --backup / --restore 一次只能运行一个", file=sys.stderr)
+        return 2
+    if args.backup is not None:
+        return cmd_backup(settings, args.backup, args.backup_keep)
+    if args.restore:
+        return cmd_restore(settings, args.restore)
     if args.self_test:
         return cmd_self_test(settings, groups=args.groups)
     if args.check:

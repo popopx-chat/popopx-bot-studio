@@ -12,6 +12,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 from typing import Any, Dict, List
 
@@ -410,7 +411,7 @@ def _admin_audit(test: SelfTest, h: Harness) -> None:
     t.contains("CSV 带附件名", csv_response.headers.get("content-disposition", ""),
                "admin-audit.csv")
     t.contains("CSV 表头与账本同构", csv_text.splitlines()[0],
-               "id,ts,iso,action,bot_id,target,fields,detail")
+               "id,ts,iso,action,bot_id,target,fields,detail,actor")
     audit_dump = json.dumps(listed, ensure_ascii=False) + json.dumps(
         json_export, ensure_ascii=False) + csv_text
     for secret in ("sk-supersecret-admin-123", "机密客户张三",
@@ -419,7 +420,9 @@ def _admin_audit(test: SelfTest, h: Harness) -> None:
     columns = [row["name"] for row in stack.db.conn.execute(
         "PRAGMA table_info(admin_audit_logs)")]
     t.eq("审计表没有正文字段", columns,
-         ["id", "action", "bot_id", "target", "fields", "detail", "ts"])
+         ["id", "action", "bot_id", "target", "fields", "detail", "ts", "actor"])
+    t.eq("审计行带操作者指纹", {row.get("actor") for row in listed["logs"]},
+         {"admin-sha256:" + hashlib.sha256(b"self-test-token").hexdigest()[:12]})
 
     t.eq("审计动作目录覆盖任务书五项",
          {"bot.create", "bot.delete", "plugin.config.update", "execution_profile.update",

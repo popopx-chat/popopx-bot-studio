@@ -1700,8 +1700,7 @@ def add_im_routes(app: Any) -> None:
     async def im_status(request: Request) -> Any:
         from .main import require_admin
 
-        if not require_admin(request):
-            raise HTTPException(status_code=401, detail="unauthorized")
+        await require_admin(request)
         bridge = bridge_of(request)
         if bridge is None:
             raise HTTPException(status_code=503, detail="agent runtime unavailable")
@@ -1711,8 +1710,7 @@ def add_im_routes(app: Any) -> None:
     async def im_get_bot(request: Request, bot_id: str) -> Any:
         from .main import require_admin
 
-        if not require_admin(request):
-            raise HTTPException(status_code=401, detail="unauthorized")
+        await require_admin(request)
         await need_bot(request, bot_id)
         bridge = bridge_of(request)
         if bridge is None:
@@ -1723,8 +1721,7 @@ def add_im_routes(app: Any) -> None:
     async def im_put_bot(request: Request, bot_id: str) -> Any:
         from .main import body_of, require_admin
 
-        if not require_admin(request):
-            raise HTTPException(status_code=401, detail="unauthorized")
+        await require_admin(request)
         await need_bot(request, bot_id)
         bridge = bridge_of(request)
         if bridge is None:
@@ -1750,8 +1747,7 @@ def add_im_routes(app: Any) -> None:
     async def im_pending(request: Request) -> Any:
         from .main import require_admin
 
-        if not require_admin(request):
-            raise HTTPException(status_code=401, detail="unauthorized")
+        await require_admin(request)
         bridge = bridge_of(request)
         if bridge is None:
             raise HTTPException(status_code=503, detail="agent runtime unavailable")
@@ -1764,8 +1760,7 @@ def add_im_routes(app: Any) -> None:
     async def im_approve(request: Request) -> Any:
         from .main import body_of, require_admin
 
-        if not require_admin(request):
-            raise HTTPException(status_code=401, detail="unauthorized")
+        await require_admin(request)
         runtime = runtime_of(request)
         bridge = bridge_of(request)
         if runtime is None or bridge is None:

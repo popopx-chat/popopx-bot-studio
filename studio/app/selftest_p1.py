@@ -134,7 +134,9 @@ def _check_docker(t: SelfTest, h: Harness) -> None:
     if not (dockerfile.is_file() and ignore.is_file() and compose_path.is_file()):
         return
     dockerfile_text = _read_text(dockerfile)
-    t.contains("镜像基于 python:3.11-slim", dockerfile_text, "FROM python:3.11-slim")
+    t.check("镜像基于固定补丁版本的 python:3.11",
+            bool(re.search(r"FROM python:3\.11\.\d+-slim-bookworm", dockerfile_text)),
+            "")
     t.contains("专用非 root 用户", dockerfile_text, "USER popopx")
     t.contains("UID/GID 可用构建参数覆盖", dockerfile_text, "ARG POPOPX_UID")
     t.contains("创建专用组", dockerfile_text, "groupadd --system")
@@ -693,7 +695,7 @@ def _check_database(t: SelfTest, h: Harness) -> None:
     t.eq("synchronous 为 NORMAL",
          int(db.conn.execute("PRAGMA synchronous").fetchone()[0]), 1)
     t.eq("重复迁移是幂等的", db.migrate(), [])
-    t.eq("账本 schema 版本", SCHEMA_VERSION, 14)
+    t.eq("账本 schema 版本", SCHEMA_VERSION, 15)
 
     # 注入一条必然失败的迁移：前一条 CREATE TABLE 必须随之回滚。
     probe_path = h.root / "p1_migration_probe.db"

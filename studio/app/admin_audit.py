@@ -10,7 +10,9 @@
 
 from __future__ import annotations
 
+import contextvars
 import csv
+import hashlib
 import io
 from datetime import datetime, timezone
 from typing import Any, Dict, Iterable, List, Mapping, Optional
@@ -18,7 +20,26 @@ from typing import Any, Dict, Iterable, List, Mapping, Optional
 from .database import ADMIN_AUDIT_ACTIONS, ADMIN_AUDIT_FIELD_RE
 from .orchestrator import normalize_profile
 
-AUDIT_CSV_COLUMNS = ("id", "ts", "iso", "action", "bot_id", "target", "fields", "detail")
+AUDIT_CSV_COLUMNS = ("id", "ts", "iso", "action", "bot_id", "target", "fields", "detail", "actor")
+
+#: 当前请求的管理令牌指纹；由 ``require_admin`` 在鉴权成功后设置。
+_current_actor: contextvars.ContextVar[str] = contextvars.ContextVar("studio_admin_actor", default="")
+
+
+def actor_for_token(token: str) -> str:
+    """返回令牌的不可逆指纹；空令牌返回空串，明文永不出现在审计里。"""
+    text = str(token or "")
+    if not text:
+        return ""
+    return "admin-sha256:" + hashlib.sha256(text.encode("utf-8")).hexdigest()[:12]
+
+
+def set_current_actor(actor: str) -> None:
+    _current_actor.set(str(actor or "")[:64])
+
+
+def current_actor() -> str:
+    return _current_actor.get()
 #: 画像差异只展开到这一层：再深就是具体值，审计不需要。
 PROFILE_SECTIONS = ("compute", "privacy", "permissions")
 #: 旧字段别名：与 ``allowed_paths`` / ``allowed_domains`` 是同一份数据，不重复记录。
@@ -33,11 +54,16 @@ def record(
     target: str = "",
     fields: Iterable[Any] = (),
     detail: str = "",
+    actor: Optional[str] = None,
 ) -> int:
-    """写一条审计；失败不影响调用方的管理操作。"""
+    """写一条审计；失败不影响调用方的管理操作。
+
+    操作者缺省取当前请求的管理令牌指纹；后台任务等无请求上下文时为空。
+    """
     try:
         return int(db.record_admin_action(
-            action, bot_id=bot_id, target=target, fields=fields, detail=detail
+            action, bot_id=bot_id, target=target, fields=fields, detail=detail,
+            actor=current_actor() if actor is None else actor,
         ))
     except Exception:  # noqa: BLE001 - 审计掉线时管理操作仍要完成
         return 0
@@ -142,5 +168,6 @@ def export_csv(rows: Iterable[Mapping[str, Any]]) -> str:
             row.get("target", ""),
             ";".join(str(item) for item in fields),
             row.get("detail", ""),
+            row.get("actor", ""),
         ])
     return buffer.getvalue()

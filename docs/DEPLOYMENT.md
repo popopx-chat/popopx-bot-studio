@@ -1,0 +1,135 @@
+# 部署指南
+
+三种部署方式：Docker Compose（推荐）、macOS launchd、Ubuntu systemd。所有方式
+共享同一套回环优先约束与配置入口（`.env` 或环境变量，见
+[`ENVIRONMENT.md`](./ENVIRONMENT.md)）。
+
+## 1. Docker / Compose
+
+### 1.1 镜像设计（`Dockerfile`）
+
+- **多阶段构建**：`builder` 阶段只安装 `studio/requirements.txt`（运行期依赖，
+  全部精确版本），`runtime` 阶段用 `COPY --from=builder /install /usr/local`
+  只带安装产物，不携带 pip 缓存、源码编译中间件或开发依赖。
+- **固定基础镜像**：`python:3.11.14-slim-bookworm`（构建与运行两个阶段同标）。
+- **生产建议再固定 digest**（不要离线猜哈希）：
+
+  ```bash
+  docker pull python:3.11.14-slim-bookworm
+  docker inspect --format '{{index .RepoDigests 0}}' python:3.11.14-slim-bookworm
+  # 然后把两个 FROM 改成 FROM python@sha256:<digest> ...
+  ```
+
+- **明确运行用户**：专用非 Root 用户 `popopx`（默认 UID/GID 10001，可用
+  `--build-arg POPOPX_UID/POPOPX_GID` 对齐宿主）。
+- **持久化目录**：`/var/lib/popopx-studio`（SQLite 账本 WAL、`bots/` 工作区、
+  `backups/`、各密钥文件），Compose 用命名卷 `studio-data` 挂载。
+- **Healthcheck**：镜像内 `HEALTHCHECK` 每 30 秒请求 `/healthz`（存活探针，
+  兼容旧部署）。编排系统若需要「关键依赖坏掉就摘流」，请对 `/ready` 做就绪检查。
+
+### 1.2 首次部署
+
+```bash
+cp .env.example .env && chmod 600 .env
+# 写入强管理令牌（≥16 字符，非示例占位）：
+python3 -c "import secrets;print(secrets.token_hex(32))"   # 粘进 .env
+
+docker compose config          # 干跑校验变量与端口
+docker compose build
+docker compose up -d
+docker compose ps              # healthcheck 转 healthy 后控制台才可用
+```
+
+打开 `http://127.0.0.1:8090/`（宿主侧端口可用 `STUDIO_HOST_PORT` 覆盖）。
+容器内部监听 `0.0.0.0:8090` 是 Docker 端口转发的要求，**对外是否可达完全由
+`ports:` 的 `127.0.0.1:` 前缀决定**；不要改成裸端口映射。
+
+### 1.3 安全选项（默认已开，勿删）
+
+- `cap_drop: ALL`、`security_opt: no-new-privileges:true`
+- `tmpfs /tmp:size=64m`
+- 日志轮转 `json-file` 10 MiB × 3
+- `STUDIO_ADMIN_TOKEN` 缺省为空 → 管理路由全部 401（fail-closed）
+
+### 1.4 数据卷与升级
+
+```bash
+docker compose down                 # 不删卷
+docker compose build && docker compose up -d
+```
+
+旧版本（root 运行）留下的命名卷属主是 root；升级后一次性迁移、**不删数据**：
+
+```bash
+docker run --rm -v popopx-bot-studio-data:/d --user root alpine chown -R 10001:10001 /d
+```
+
+绑定挂载且宿主 UID 不同时，用 `POPOPX_UID/POPOPX_GID` 重建镜像，而不是放宽目录权限。
+
+### 1.5 容器内没有 CLI
+
+镜像不含 `popopx-cli`（零二进制捆绑），Studio 以离线模式运行：规则/路由/插件/
+Open API/冷备可用，Bot 生命周期操作优雅降级。需要真实控制 Bot 时，见
+`docker-compose.yml` 末尾的 opt-in 注释：由宿主安装并校验 CLI 后只读挂载，
+`network_mode: host`（仅 Linux）并恢复 `STUDIO_HOST=127.0.0.1`。
+
+### 1.6 备份
+
+```bash
+docker compose exec studio python -m app.main --backup
+```
+
+命名卷数据请同时做卷级快照；恢复命令与校验流程见 [`BACKUP.md`](./BACKUP.md)。
+
+## 2. macOS（launchd）
+
+```bash
+./install_macos.sh            # 安装依赖、生成 .env（0600）、写 launchd plist
+./start_macos.sh              # 前台调试启动
+launchctl list | grep popopx  # 服务状态
+tail -f var/studio/studio.log # 若脚本配置了日志重定向
+```
+
+- 默认只监听 `127.0.0.1:8090`；`--lan` 是把管理面暴露到局域网的显式决定。
+- 卸载/升级不会覆盖已存在的 `.env`。
+
+## 3. Ubuntu 22.04（systemd）
+
+```bash
+sudo ./install_ubuntu22.sh
+systemctl status popopx-bot-studio
+journalctl -u popopx-bot-studio -f
+```
+
+安装脚本创建专用系统用户与主组、写入 `0600` 的 `.env`，并调用
+`python -m app.main --check` 自检依赖与目录权限。
+
+## 4. 裸进程
+
+```bash
+cd studio
+../.venv/bin/python -m app.main --check
+../.venv/bin/python -m app.main --serve
+```
+
+`--check` 退出码非 0 表示配置/权限/依赖有问题，先修再启动。
+
+## 5. 反向代理与对外暴露
+
+Studio 自带令牌门禁但没有 TLS 与多用户模型。确需远程访问时：
+
+1. 保持 Studio 监听回环（或仅在容器网络内监听），由 Nginx/Caddy 终结 TLS；
+2. 代理层加 IP 允许清单、请求体上限与访问日志；
+3. `STUDIO_ALLOW_LAN=1` 只在确实需要非回环监听时开启；
+4. 不要把 Bot 控制端口段（`5230..5299`）发布到任何公网接口。
+
+## 6. 探针
+
+| 探针 | 用途 | 正常 | 失败 |
+| --- | --- | --- | --- |
+| `GET /healthz`（/health、/api/health 同源） | 进程存活 | 200 `{ok:true,...}` | 进程/事件循环不可用 |
+| `GET /ready` | 关键依赖可服务 | 200 `{ok:true,ready:true,checks:{...}}` | 503 `{ok:false,ready:false,checks:{...}}` |
+
+`/ready` 只在 SQLite 不可读或 schema 版本与程序不一致时失败；CLI 缺失、外部
+Provider 不可达等可选依赖只作为 `checks.cli` 等信息字段，不会让实例被判死。
+两个探针都不返回数据目录路径、异常堆栈或任何 Secret。

@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from typing import Tuple
 
-SCHEMA_VERSION = 14
+SCHEMA_VERSION = 15
 
 MIGRATIONS: Tuple[Tuple[int, str, Tuple[str, ...]], ...] = (
     (
@@ -674,6 +674,14 @@ MIGRATIONS: Tuple[Tuple[int, str, Tuple[str, ...]], ...] = (
             "ALTER TABLE guest_links ADD COLUMN token_hash TEXT NOT NULL DEFAULT ''",
             "CREATE UNIQUE INDEX IF NOT EXISTS idx_guest_links_token_hash "
             "ON guest_links (token_hash) WHERE token_hash != ''",
+        ),
+    ),
+    (
+        15,
+        "审计操作者：admin_audit_logs.actor 存令牌指纹（不是明文令牌）",
+        (
+            "ALTER TABLE admin_audit_logs ADD COLUMN actor TEXT NOT NULL DEFAULT ''",
+            "CREATE INDEX IF NOT EXISTS idx_admin_audit_actor_ts ON admin_audit_logs (actor, ts)",
         ),
     ),
 )

@@ -1,4 +1,4 @@
-# POPOPX Bot Studio — 生产镜像（P1-01：非 Root 运行）
+# POPOPX Bot Studio — 生产镜像（P3-01：多阶段构建 + 固定补丁版本）
 #
 # 硬约束：
 #   * 镜像里不含任何 popopx-cli 二进制（零二进制捆绑），CLI 需要时由宿主机
@@ -9,11 +9,33 @@
 #     Docker 初始化「空」命名卷时会连同镜像里的属主一起拷贝，
 #     因此首次 docker compose up 就能以非 Root 写 SQLite/WAL 与备份。
 #     旧版本（root 运行）留下的命名卷需一次性 chown，见 docker-compose.yml。
+#   * 构建阶段只装 studio/requirements.txt（运行期依赖，全部精确版本），
+#     源码、前端 node_modules、测试与文档都不进最终镜像。
+#
+# 基础镜像固定到补丁版本；生产环境建议再固定 digest（从可信渠道获取后填写，
+# 不要离线猜一个哈希）：
+#   docker pull python:3.11.14-slim-bookworm
+#   docker inspect --format '{{index .RepoDigests 0}}' python:3.11.14-slim-bookworm
+#   # 然后把下一行替换成 FROM python@sha256:<digest> AS builder 并在 runtime 同步
 #
 # 构建参数（compose 会传同名变量）：
 #   docker build --build-arg POPOPX_UID=1000 --build-arg POPOPX_GID=1000 -t popopx-bot-studio:local .
 
-FROM python:3.11-slim
+# ---------------------------------------------------------------- builder
+FROM python:3.11.14-slim-bookworm AS builder
+
+ENV PIP_NO_CACHE_DIR=1 \
+    PIP_DISABLE_PIP_VERSION_CHECK=1
+
+WORKDIR /build
+
+# 依赖层先行缓存：requirements 未变时，仅源码改动不会重装依赖。
+COPY studio/requirements.txt /build/studio/requirements.txt
+RUN pip install --prefix=/install --no-cache-dir --disable-pip-version-check \
+        -r /build/studio/requirements.txt
+
+# ---------------------------------------------------------------- runtime
+FROM python:3.11.14-slim-bookworm AS runtime
 
 ARG POPOPX_UID=10001
 ARG POPOPX_GID=10001
@@ -26,16 +48,14 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     STUDIO_PORT=8090 \
     STUDIO_DATA_DIR=/var/lib/popopx-studio
 
+# 只从构建阶段拷贝已安装的运行期依赖，不携带构建缓存与安装器残留。
+COPY --from=builder /install /usr/local
+
 RUN groupadd --system --gid "${POPOPX_GID}" popopx \
  && useradd --system --uid "${POPOPX_UID}" --gid popopx \
         --home-dir /nonexistent --shell /usr/sbin/nologin popopx
 
 WORKDIR /srv/popopx-bot-studio
-
-# 依赖层先行缓存；requirements.txt 未变时重启/重建不重复安装。
-COPY studio/requirements.txt /srv/popopx-bot-studio/studio/requirements.txt
-RUN pip install --no-cache-dir --disable-pip-version-check \
-        -r /srv/popopx-bot-studio/studio/requirements.txt
 
 COPY studio /srv/popopx-bot-studio/studio
 
@@ -50,6 +70,8 @@ WORKDIR /srv/popopx-bot-studio/studio
 
 EXPOSE 8090
 
+# 存活探针沿用 /healthz（兼容旧部署）；编排系统如需「关键依赖不可用即摘流」，
+# 对 /ready 做就绪检查：数据库或 schema 版本异常时它返回 503。
 HEALTHCHECK --interval=30s --timeout=10s --start-period=60s --retries=3 \
     CMD python -c "import urllib.request,sys;sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8090/healthz',timeout=5).status==200 else 1)"
 

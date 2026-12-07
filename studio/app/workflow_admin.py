@@ -480,6 +480,11 @@ def add_workflow_routes(app: FastAPI) -> None:
         output = run.get("output") or {}
         state = output.get("state") if isinstance(output.get("state"), Mapping) else {}
         db = ledger(request)
+        approved = bool(payload["approve"])
+        admin_audit.record(
+            db, "workflow.approval", bot_id=str(record.get("bot_id") or ""),
+            target=run_id, detail="admin:approve" if approved else "admin:deny",
+        )
         engine = WorkflowEngine(cancel_check=lambda: run_is_cancelled(db, run_id))
         try:
             result = await engine.execute(

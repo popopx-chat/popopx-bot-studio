@@ -22,10 +22,18 @@ account and no e-mail address.
 - Zero model downloads: `needle3.cact` (33.7 MiB, under 50 MB) ships inside the repository, is
   SHA-256 verified before loading, and is usable the moment the service starts. Without a C
   runtime or SDK the runtime falls back to the deterministic extractor in this repo (section 5).
-- Self-test gate: `python3 -m app.main --self-test` → **35 groups / 12164 real assertions /
-  0 failures / ~23 s / exit code 0**. It only needs `studio/tests/fake_popopx_cli.py`
+- Self-test gate: `python3 -m app.main --self-test` → **39 groups / 12920 real assertions /
+  0 failures / ~31 s / exit code 0**. It only needs `studio/tests/fake_popopx_cli.py`
   (a local stand-in that speaks the same wire protocol and keeps profiles in `bot_chat.db`,
   so it survives a restart like the real CLI) — no network, no SMP server.
+- Documentation: [SECURITY.md](./SECURITY.md) (trust boundaries, capability contract,
+  audit retention), [CONTRIBUTING.md](./CONTRIBUTING.md), and `docs/` —
+  [DEPLOYMENT](./docs/DEPLOYMENT.md) (Docker, systemd/launchd, reverse proxy),
+  [ENVIRONMENT](./docs/ENVIRONMENT.md) (every variable),
+  [API-AUTH](./docs/API-AUTH.md), [BACKUP](./docs/BACKUP.md) (ledger backup/restore and
+  cold bundles), [TROUBLESHOOTING](./docs/TROUBLESHOOTING.md),
+  [PLUGIN-DEV](./docs/PLUGIN-DEV.md), [WORKFLOW-DEV](./docs/WORKFLOW-DEV.md) and
+  [AGENT-TOOL-DEV](./docs/AGENT-TOOL-DEV.md).
 
 ---
 
@@ -38,7 +46,7 @@ browser console / developer clients
 │ POPOPX Bot Studio (Python 3.11 + FastAPI, single process)          │
 │  main.py           routing, auth, lifecycle                                      │
 │  config.py         .env / environment, permission checks (0700·0600)             │
-│  database.py       SQLite (WAL) ledger + schema_migrations (currently v12)        │
+│  database.py       SQLite (WAL) ledger + schema_migrations (currently v15)        │
 │  bot_supervisor.py per-Bot isolated data dir, loopback port, wrapper, backoff    │
 │  ws_protocol.py    line-protocol frames, /_address /_create /_send commands      │
 │  gateway.py        inbound event → rules/router/plugins → outbound send          │
@@ -609,7 +617,7 @@ cd studio
 | Group | Assertions | Coverage |
 | --- | --- | --- |
 | `config` | 62 | environment parsing, loopback constraint, permission warnings, illegal Mac Node/reasoner endpoints |
-| `database` | 110 | ledger CRUD, migrations v1..v12, soft delete, plugin config, proposal/negotiation/guest tables, workflow and schedule tables |
+| `database` | 110 | ledger CRUD, migrations v1..v15, soft delete, plugin config, proposal/negotiation/guest tables, workflow and schedule tables |
 | `agent_ledger` | 153 | proposal and negotiation state persistence, audit writes, availability cache, idempotency, plus the v7 11-state task rows and the row-by-row v6 mapping (11-state vocabulary, derived `outcome`, `timeout` error-code backfill) |
 | `ws_protocol` | 103 | line-protocol frames, command grammar, probe commands and error-frame wake-ups, errors and timeouts |
 | `supervisor` | 86 | port allocation, isolated dirs, wrapper and first-launch profile name, reconnect backoff |
@@ -620,7 +628,7 @@ cd studio
 | `plugins` | 114 | discovery, lifecycle, masking, isolation and counters (including `personal_agent` and the preset-only `welcome_guide`) |
 | `presets` | 594 | `welcome_guide_bot` preset strict validation (policy red lines, 21 locales × 23 copy keys, placeholder parity), offline choice cards for all 21 locales, the three `::CB::` callbacks and Ed25519 signed receipts, `zero_retention` gateway redaction with a full-retention control Bot, `/_send ttl` pass-through, and the `GET /api/admin/presets` + preset-branch `POST /api/admin/bots` flow |
 | `open_api` | 119 | five methods, auth, idempotency, long polling, webhook |
-| `web_admin` | 146 | console routes, CSRF/cookie, authorisation and audit |
+| `web_admin` | 152 | console routes, CSRF/cookie, authorisation and audit |
 | `i18n` | 444 | 21-locale completeness, RTL metadata, negotiation, welcome text, page injection |
 | `web_live` | 60 | real ASGI lifecycle, WebSocket, cold-backup round trip, privacy QR |
 | `invite_codec` | 121 | HKDF/ChaCha20 standard vectors, the service-suite key and codec parameters matched byte-for-byte, the two cross-repo vectors re-sealed over sanitised example hosts, the `URI_SCHEMES` allowlist (the legacy `smp://` vector is rejected on both decode and encode), `/i/v1/` path-host checks, random nonce, no plaintext leak, tamper rejection |
@@ -629,7 +637,7 @@ cd studio
 | `bundle` | 281 | export/verify/tamper/cross-ledger migration/idempotency, CLI `invite` and `--raw-links` |
 | `eco_cards` | 89 | `::POPOPX_ECO::` card and `::CB::` receipt codec, rejection of out-of-contract fields |
 | `ics` | 65 | RFC 5545 escaping, UTC instants, UID/DUMPSTAMP, durations and day-spanning events |
-| `install` | 280 | script syntax and flags, dry runs, service-user primary group vs `--group` (including a stubbed real run of `create_service_user`), loopback and zero-bundling, bundled-weight manifest check, no stubs |
+| `install` | 282 | script syntax and flags, dry runs, service-user primary group vs `--group` (including a stubbed real run of `create_service_user`), loopback and zero-bundling, bundled-weight manifest check, no stubs |
 | `mac_node` | 201 | strict loopback and SSRF blocking, `X-PPX-Token`, status/availability/approve, timeouts and degradation |
 | `a2a` | 220 | masked projection, the `FORBIDDEN_KEYS` gate, HMAC signing and replay, timezone intersection, state machine |
 | `guest_portal` | 598 | token issue/verify/expiry/revocation/visit budget, concurrent claims, masked availability, the .ics gate, page escaping and RTL |
@@ -639,11 +647,15 @@ cd studio
 | `workflow` | 45 | graph validation (cycles, self-loops, dangling nodes, missing trigger/output, unreachable nodes), save and load echo, updates persisting graph and profile together, `ExecutionProfile` default-deny and allowlisted pass (both at save and at run), approval pause and resume, topology-ordered run trace, template export/import with identical digests |
 | `schedule_negotiate` | 82 | the `popopx.schedule.negotiate.v1` state machine (propose/counter/consensus/confirmed/declined), conflict recomputation and intersection, zero-leak masked payloads (title/body/e-mail/venue, re-signed tamper rejection), and the both-party dual-sign closure |
 | `im_bridge` | 197 | inbound verification for Telegram's secret token, WhatsApp `X-Hub-Signature-256`, and WeCom SHA1/AES-CBC plus URL verification; forged-frame/zero-width/boundary-escape sanitization; zero sends without approval, unsigned `::CB::` taps refused, single-use HMAC/Ed25519 release, tampered bodies and replayed receipts rejected; no plaintext credentials in admin views, approval cards or audit logs, and 0600 on-disk config |
-| `governance` | 91 | the unified capability gate's per-tool tiers (unknown/write/sensitive denied by default, deny list wins, three-level resource allowlists, single-use `resource_gate` release, loopback network exception); the plugin bus blocks before execution with empty-body denial logs and counters while unrelated plugins keep working; scheduled announcements and runtime cards/receipts are authorized before their direct send as well; Needle intent recognition stays separate from Dispatcher authorization (denials keep the extraction audit and send nothing); rotated/revoked tokens are rejected on the very next request; admin audit covers Bot create/update/delete, plugin config, resource allowlists, workflow saves and token operations, storing field names only and exporting no plaintext secrets, profile values or chat bodies |
+| `governance` | 92 | the unified capability gate's per-tool tiers (unknown/write/sensitive denied by default, deny list wins, three-level resource allowlists, single-use `resource_gate` release, loopback network exception); the plugin bus blocks before execution with empty-body denial logs and counters while unrelated plugins keep working; scheduled announcements and runtime cards/receipts are authorized before their direct send as well; Needle intent recognition stays separate from Dispatcher authorization (denials keep the extraction audit and send nothing); rotated/revoked tokens are rejected on the very next request; admin audit covers Bot create/update/delete, plugin config, resource allowlists, workflow saves and token operations, storing field names only and exporting no plaintext secrets, profile values or chat bodies |
 | `agent_tooling` | 210 | controlled multi-step loop: allowlisted reads run automatically, forged frames/zero-width are stripped and the output is wrapped in an untrusted boundary, writes/external sends park for single-use HMAC or Ed25519 receipts with signer TOFU, denial/timeout/explicit red-line termination and a step cap; multi-provider registry: AES-GCM at rest, `****` + last 4, 5xx failover with secret-free audit, loopback/domain probe policy; incrementing version snapshots with audited rollback; correlation replay with zero plaintext and JSON export; field-encryption legacy migration and fail-closed bad ciphertext |
 | `capability_scope` | 102 | capp_t grammar and canonicalisation, fail-closed validation (unknown domain/action, relative paths, `..`, shell metacharacters, length and grant caps), Dispatcher intersection semantics (profile allowlists and `resource_gate` can never revive an out-of-scope call), hard block in the tool loop with no approval card, session scope intersected with the stored scope, resume rejected after the scope was tightened while parked, invalid `capp_t` refused before a run starts, and violation audits carrying only capability and `domain:action` |
-| `release_packaging` | 72 | `VERSION` semver validation and fallback, matching versions from `/api/health` `/healthz` `/api/admin/status` with schema 12, the scope admin routes (401/404/400, canonicalisation, clearing, audit field names), release-script syntax and exec bit, tracked-files-only archive (untracked sentinel, `prompt.md`, caches, keys and database files excluded), manifest file count equal to the archived file count, `SHA256SUMS` re-checked with hashlib, archived VERSION matching the root |
-| total | **12164** | 35/35 groups, 0 failures, exit code 0 |
+| `release_packaging` | 72 | `VERSION` semver validation and fallback, matching versions from `/api/health` `/healthz` `/api/admin/status` with schema 15, the scope admin routes (401/404/400, canonicalisation, clearing, audit field names), release-script syntax and exec bit, tracked-files-only archive (untracked sentinel, `prompt.md`, caches, keys and database files excluded), manifest file count equal to the archived file count, `SHA256SUMS` re-checked with hashlib, archived VERSION matching the root |
+| `hardening` | 148 | P0 hardening on real routes and ledger: query-token policy, CSRF, credential encryption at rest, identity boundaries and A2A audit |
+| `p1_hardening` | 252 | P1 hardening on real implementations: Docker non-root/loopback/bundling static contract, ReDoS-safe regex, cron grammar, path sandboxing, command execution limits, SSRF blocking, crash-safe SQLite, tool isolation, approval security and guest portal boundaries |
+| `p2_engineering` | 173 | P2 engineering: sliding-window rate limiting (real 429 + `Retry-After`), tool/workflow reliability, module facades and API contract checks |
+| `p3_engineering` | 174 | P3 engineering: multi-stage container contract, config hardening (masking, production secrets), `/health` `/ready` semantics, real CLI backup/restore roundtrip with 0600/integrity/retention/downgrade refusal, audit operator fingerprint and workflow/tool audit rows, and the documentation contracts |
+| total | **12920** | 39/39 groups, 0 failures, exit code 0 |
 
 ## 11. Operations and security notes
 
