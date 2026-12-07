@@ -535,6 +535,20 @@ def _inbound_wecom(test: SelfTest, h: Harness) -> None:
     test.contains("企业微信明文签名路径可用", plain_res["messages"][0]["text"], "<blocked-frame:CB>")
 
     test.raises(
+        "企业微信 XML 拒绝 DOCTYPE", mod.ImBridgeError, mod.parse_wecom_document,
+        '<!DOCTYPE xml [<!ENTITY xxe SYSTEM "file:///etc/passwd">]><xml><MsgType>text</MsgType></xml>',
+    )
+    test.raises(
+        "企业微信 XML 拒绝内联 ENTITY", mod.ImBridgeError, mod.parse_wecom_document,
+        '<xml><MsgType>text</MsgType><!ENTITY e "boom"></xml>',
+    )
+    test.eq(
+        "企业微信普通 XML 正常解析",
+        mod.parse_wecom_document("<xml><MsgType>text</MsgType><Content>hi</Content></xml>")[0]["Content"],
+        "hi",
+    )
+
+    test.raises(
         "企业微信错误 msg_signature 被拒", mod.ImBridgeError, h.async_run,
         bridge.handle_webhook, "wecom", bot, method="POST", headers={},
         query={**query, "msg_signature": "0" * 40}, raw_body=raw,

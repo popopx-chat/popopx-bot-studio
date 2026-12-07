@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import hmac
 import json
 import os
 import re
@@ -1136,6 +1137,35 @@ class ToolLoopEngine:
             self.db.update_tool_loop_run(approval.run_id, state=state)
             self._finish(approval.run_id, "denied", notice=notice, error="owner_denied")
             return self._result(approval.run_id, ok=True, decision="deny")
+        # 审批绑定的是「工具 + 参数」的摘要；挂起期间落盘状态若被改动，签名不能再放行。
+        guard_state = dict(run.get("state") or {})
+        guard_queue = list(guard_state.get("queue") or [])
+        if guard_queue and isinstance(guard_queue[0], Mapping):
+            guard_call = guard_queue[0]
+            guard_spec = self._tools.get(_clean(guard_call.get("name"), 64))
+            guard_args = (
+                guard_call.get("arguments")
+                if isinstance(guard_call.get("arguments"), Mapping) else {}
+            )
+            if guard_spec is not None:
+                expected = _digest({"tool": guard_spec.name, "arguments": guard_args})
+                if not hmac.compare_digest(expected, str(approval.digest or "")):
+                    self._event(
+                        approval.run_id, "approval", tool=approval.tool,
+                        capability=approval.capability, reason="approval_mismatch",
+                        digest=approval.digest,
+                        payload={"request_id": request_id, "chat_ref": chat_ref[:128]},
+                    )
+                    try:
+                        self.broker.consume(request_id, bot_id=bot_id)
+                    except PolicyError:
+                        pass
+                    self._finish(
+                        approval.run_id, "denied",
+                        notice="审批后待执行参数发生变化，已拒绝执行",
+                        error="approval_mismatch",
+                    )
+                    return self._result(approval.run_id, ok=False, error="approval_mismatch")
         try:
             self.broker.consume(request_id, bot_id=bot_id)
         except PolicyError as exc:

@@ -23,6 +23,7 @@ import hashlib
 import json
 import re
 import sys
+import time
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Tuple
@@ -1681,7 +1682,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     for name, (count, failed) in test.per_group.items():
         print(f"  {name:22} {count:5} 条  {failed:3} 失败  {'ok' if failed == 0 else 'FAIL'}")
     print(f"合计 {test.assertions} 条断言，{len(only)}/{len(GROUPS)} 组（本模块），"
-          f"{test.failures} 条失败，用时 {_time.perf_counter() - started:.1f}s")
+          f"{test.failures} 条失败，用时 {time.perf_counter() - started:.1f}s")
     if test.problems:
         print("\n".join(test.problems[:80]))
     return 0 if test.failures == 0 else 1

@@ -183,12 +183,14 @@ def _wecom_key(encoding_aes_key: str) -> bytes:
 
 def wecom_signature(token: str, timestamp: str, nonce: str) -> str:
     material = "".join(sorted([str(token), str(timestamp), str(nonce)]))
-    return hashlib.sha1(material.encode("utf-8")).hexdigest()
+    # 企业微信回调签名协议规定 SHA1；换成更长摘要会直接验签失败。
+    return hashlib.sha1(material.encode("utf-8")).hexdigest()  # nosec B324
 
 
 def wecom_msg_signature(token: str, timestamp: str, nonce: str, encrypt: str) -> str:
     material = "".join(sorted([str(token), str(timestamp), str(nonce), str(encrypt)]))
-    return hashlib.sha1(material.encode("utf-8")).hexdigest()
+    # 同上：协议常量，只用于与微信服务器比对。
+    return hashlib.sha1(material.encode("utf-8")).hexdigest()  # nosec B324
 
 
 def wecom_decrypt(encoding_aes_key: str, encrypt_b64: str) -> Tuple[str, str]:

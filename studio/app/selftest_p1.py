@@ -52,6 +52,7 @@ from .net_guard import (
     EgressBlocked,
     check_url,
     clear_cache,
+    ip_allowed,
     pinned_target,
     request as egress_request,
     resolve_checked,
@@ -607,6 +608,15 @@ def _check_ssrf(t: SelfTest, h: Harness) -> None:
          _egress_code(check_url, "https://metadata.google.internal/"), "blocked_host")
     t.eq("云 metadata IP 被拒",
          _egress_code(check_url, "https://169.254.169.254/latest/meta-data/"), "blocked_address")
+    t.eq("IPv4-mapped metadata 字面量被拒",
+         _egress_code(check_url, "https://[::ffff:169.254.169.254]/latest/meta-data/"),
+         "blocked_address")
+    t.eq("IPv4-mapped 回环字面量被拒",
+         _egress_code(check_url, "https://[::ffff:127.0.0.1]/x"), "blocked_address")
+    t.eq("IPv6 回环字面量默认被拒",
+         _egress_code(check_url, "https://[::1]/x"), "blocked_address")
+    t.eq("ip_allowed 解包 IPv4-mapped 后仍判私网",
+         ip_allowed(ipaddress.ip_address("::ffff:10.0.0.1"))[1], "私有地址")
     t.eq("内嵌账号密码被拒",
          _egress_code(check_url, "https://smp1.example.com@evil.example/a"), "bad_url")
     t.eq("不允许的协议被拒", _egress_code(check_url, "ftp://smp1.example.com/a"), "bad_scheme")
@@ -618,6 +628,11 @@ def _check_ssrf(t: SelfTest, h: Harness) -> None:
     clear_cache()
     try:
         resolved = resolve_checked("localhost", 80, allow_loopback=True)
+        # 解析缓存只缓存地址、不缓存策略：同一 (name,port) 的未授权调用必须被重新拒绝。
+        t.eq("缓存命中不放行未授权的回环目标",
+             _egress_code(resolve_checked, "localhost", 80), "blocked_address")
+        t.eq("显式放行的调用仍可复用缓存",
+             resolve_checked("localhost", 80, allow_loopback=True), resolved)
     finally:
         clear_cache()
     t.check("本机名解析出回环地址", len(resolved) >= 1, str(resolved))

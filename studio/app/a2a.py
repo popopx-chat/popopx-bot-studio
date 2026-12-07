@@ -37,6 +37,7 @@ import json
 import math
 import re
 import secrets
+import threading
 import time
 from collections import deque
 from dataclasses import dataclass
@@ -148,31 +149,47 @@ class A2AError(ValueError):
 
 # ------------------------------------------------------------------- 重放防护
 class NonceCache:
-    """有界的已见 nonce 集合：FIFO 逐出，避免协商久了内存无上限。"""
+    """有界的已见 nonce 集合：FIFO 逐出，避免协商久了内存无上限。
+
+    ``consume`` 在锁内完成「查 + 记录」，并发线程里同一 nonce 只有一个能成功，
+    重放防护不依赖调用方的 check-then-add 时序。
+    """
 
     def __init__(self, maxlen: int = 4096):
         self.maxlen = max(16, int(maxlen))
         self._seen: Set[str] = set()
         self._order: Deque[str] = deque()
+        self._lock = threading.Lock()
 
     def __contains__(self, nonce: object) -> bool:
-        return str(nonce or "") in self._seen
+        with self._lock:
+            return str(nonce or "") in self._seen
 
     def __len__(self) -> int:
-        return len(self._seen)
+        with self._lock:
+            return len(self._seen)
+
+    def consume(self, nonce: str) -> bool:
+        """原子地登记 nonce；首次返回 True，已存在或为空返回 False。"""
+        token = str(nonce or "")
+        if not token:
+            return False
+        with self._lock:
+            if token in self._seen:
+                return False
+            self._seen.add(token)
+            self._order.append(token)
+            while len(self._order) > self.maxlen:
+                self._seen.discard(self._order.popleft())
+            return True
 
     def add(self, nonce: str) -> None:
-        token = str(nonce or "")
-        if not token or token in self._seen:
-            return
-        self._seen.add(token)
-        self._order.append(token)
-        while len(self._order) > self.maxlen:
-            self._seen.discard(self._order.popleft())
+        self.consume(nonce)
 
     def clear(self) -> None:
-        self._seen.clear()
-        self._order.clear()
+        with self._lock:
+            self._seen.clear()
+            self._order.clear()
 
 
 _DEFAULT_NONCES = NonceCache()
@@ -597,9 +614,8 @@ def decode_frame(
     if issued + max(1.0, float(ttl_seconds)) < moment:
         raise A2AError("expired", "帧已超过时效窗口")
     registry = seen if seen is not None else _DEFAULT_NONCES
-    if nonce in registry:
+    if not registry.consume(nonce):
         raise A2AError("replay", f"nonce {nonce} 已被使用")
-    registry.add(nonce)
     body = payload.get("b")
     if body is not None and not isinstance(body, dict):
         raise A2AError("frame", "帧体必须是 JSON 对象")

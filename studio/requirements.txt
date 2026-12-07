@@ -1,8 +1,8 @@
-fastapi==0.115.6
-uvicorn[standard]==0.34.0
+fastapi==0.165.2
+uvicorn[standard]==0.56.0
 pydantic==2.10.4
 websockets==14.1
 httpx==0.28.1
 qrcode[pil]==8.0
-cryptography==44.0.0
+cryptography==51.0.1
 regex==2024.11.6

@@ -20,6 +20,7 @@ from __future__ import annotations
 import hashlib
 import hmac
 import json
+import threading
 import time
 from datetime import datetime, timedelta
 from typing import Any, Callable, Dict, List, Optional, Tuple
@@ -799,6 +800,40 @@ def group_a2a(test: SelfTest, h: Harness) -> None:
     t.check("旧的已逐出", "n0" not in cache and "n59" in cache)
     cache.clear()
     t.eq("清空", len(cache), 0)
+
+    # 重放防护必须是原子的：并发线程同时消费同一 nonce，只有一个能成功。
+    race_cache = NonceCache()
+    gate = threading.Barrier(16)
+    verdicts: List[bool] = []
+    verdicts_lock = threading.Lock()
+
+    def _race_consume() -> None:
+        gate.wait()
+        won = race_cache.consume("race-nonce")
+        with verdicts_lock:
+            verdicts.append(won)
+
+    racers = [threading.Thread(target=_race_consume) for _ in range(16)]
+    for racer in racers:
+        racer.start()
+    for racer in racers:
+        racer.join()
+    t.eq("并发消费同一 nonce 恰好一个成功", verdicts.count(True), 1)
+    t.eq("其余并发消费全部判重放", verdicts.count(False), 15)
+
+    class _StrictSeen:
+        """只暴露原子 consume：decode_frame 若退回 contains+add 会在这里失败。"""
+
+        def __contains__(self, nonce: object) -> bool:
+            return False
+
+        def consume(self, nonce: str) -> bool:
+            return False
+
+    wired = encode_frame("offer", {}, negotiation_id="ng_wire01", sender="a", key=key,
+                         nonce="wired", ts=clock)
+    t.eq("decode 走原子 consume 判重放",
+         _reason(h, key=key, frame=wired, seen=_StrictSeen(), clock=clock), "replay")
 
     # -- 4. 交集：时区与夏令时 -----------------------------------------------
     t.section("a2a:intersection")

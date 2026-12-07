@@ -957,11 +957,67 @@ def _routes(test: SelfTest, h: Harness) -> None:
          client.get("/api/admin/tasks/bad!id/replay", headers=headers).status_code, 400)
 
 
+def _tamper_loop(test: SelfTest, h: Harness) -> None:
+    t = test
+    conf = h.settings()
+    db = h.database("tooling_tamper")
+    db.attach_field_cipher(cipher_from_settings(conf))
+    bot = db.create_bot("tamperbot", 5368)
+    bot_id = str(bot["id"])
+    workspace = _workspace(conf, bot_id)
+    _profile(db, bot_id, {
+        "allowed_capabilities": ["file.write"],
+        "allowed_paths": [str(workspace)],
+    })
+    transport = _replies(
+        _reply(calls=[("write_file", {"path": "approved.txt", "content": "approved"})]),
+        _reply(calls=[("write_file", {"path": "control.txt", "content": "control"})]),
+        _reply("对照完成"),
+    )
+    engine, registry = _engine(db, conf, transport)
+    _bind(registry, bot_id, "tamper-provider")
+
+    pending = h.async_run(engine.run, bot_id, "审批后篡改参数")
+    request_id = str(pending["request_id"])
+    t.eq("篡改前置：写操作挂起", pending["status"], "awaiting_user")
+
+    run = db.get_tool_loop_run(pending["run_id"])
+    state = dict(run["state"])
+    queue = list(state.get("queue") or [])
+    queue[0] = dict(queue[0])
+    queue[0]["arguments"] = {"path": "swapped.txt", "content": "swapped"}
+    state["queue"] = queue
+    db.update_tool_loop_run(pending["run_id"], state=state)
+
+    receipt = build_hmac_receipt(
+        request_id, "approve", conf.ensure_a2a_secret(), at="2026-11-30T00:00:00Z"
+    )
+    result = h.async_run(engine.resume, bot_id, request_id, receipt)
+    t.eq("审批后改参数被拒绝", result.get("error"), "approval_mismatch")
+    t.eq("篡改运行被终止", result.get("status"), "denied")
+    t.eq("原参数不落盘", (workspace / "approved.txt").exists(), False)
+    t.eq("篡改参数不落盘", (workspace / "swapped.txt").exists(), False)
+    t.eq("篡改后没有待签请求", engine.broker.status()["awaiting_user"], 0)
+    t.eq("篡改拒绝写入审计事件",
+         any(event["kind"] == "approval" and event["reason"] == "approval_mismatch"
+             for event in result["events"]), True)
+
+    control = h.async_run(engine.run, bot_id, "未篡改对照")
+    approved = h.async_run(
+        engine.resume, bot_id, str(control["request_id"]),
+        build_hmac_receipt(str(control["request_id"]), "approve",
+                           conf.ensure_a2a_secret(), at="2026-11-30T00:00:00Z"),
+    )
+    t.eq("未篡改参数正常放行", approved.get("decision"), "approve")
+    t.eq("对照写入落盘", (workspace / "control.txt").read_text(), "control")
+
+
 def group_agent_tooling(test: SelfTest, h: Harness) -> None:
     _field_crypto(test, h)
     _providers(test, h)
     _read_loop(test, h)
     _write_loop(test, h)
+    _tamper_loop(test, h)
     _versioning(test, h)
     _replay(test, h)
     _routes(test, h)

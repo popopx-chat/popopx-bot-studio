@@ -21,6 +21,7 @@ import json
 import socket
 import threading
 import time
+from functools import partial
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 from urllib.parse import urlsplit, urlunsplit
 
@@ -180,6 +181,17 @@ def clear_cache() -> None:
         _resolve_cache.clear()
 
 
+def _validate_resolved(name: str, ips: Iterable[str], *, allow_loopback: bool) -> None:
+    """逐个校验解析结果；缓存命中时同样要过这一关，策略不能随缓存被复用。"""
+    for address in ips:
+        parsed = ipaddress.ip_address(address)
+        if parsed.is_loopback and allow_loopback:
+            continue
+        allowed, reason = ip_allowed(parsed)
+        if not allowed:
+            raise _blocked("blocked_address", f"{name[:64]} 解析到{reason}，禁止出网")
+
+
 def resolve_checked(host: str, port: int, *, allow_loopback: bool = False) -> List[str]:
     """解析域名并逐个校验 IP 类别；任一地址不合规即整体拒绝（不给攻击者挑入口）。"""
     name = str(host or "").strip().lower().rstrip(".")
@@ -200,8 +212,10 @@ def resolve_checked(host: str, port: int, *, allow_loopback: bool = False) -> Li
     key = (name, int(port))
     with _resolve_lock:
         cached = _resolve_cache.get(key)
-        if cached is not None and now - cached[0] < RESOLVE_TTL_SECONDS:
-            return list(cached[1])
+    if cached is not None and now - cached[0] < RESOLVE_TTL_SECONDS:
+        # 缓存里只存解析结果，不存策略结论：按本次调用者的 allow_loopback 重新校验。
+        _validate_resolved(name, cached[1], allow_loopback=allow_loopback)
+        return list(cached[1])
     try:
         infos = socket.getaddrinfo(name, port, type=socket.SOCK_STREAM, proto=socket.IPPROTO_TCP)
     except socket.gaierror as exc:
@@ -213,13 +227,7 @@ def resolve_checked(host: str, port: int, *, allow_loopback: bool = False) -> Li
             ips.append(address)
     if not ips:
         raise _blocked("resolve_failed", f"域名没有可用地址：{name[:64]}")
-    for address in ips:
-        parsed = ipaddress.ip_address(address)
-        if parsed.is_loopback and allow_loopback:
-            continue
-        allowed, reason = ip_allowed(parsed)
-        if not allowed:
-            raise _blocked("blocked_address", f"{name[:64]} 解析到{reason}，禁止出网")
+    _validate_resolved(name, ips, allow_loopback=allow_loopback)
     with _resolve_lock:
         if len(_resolve_cache) > 512:
             _resolve_cache.clear()
@@ -290,7 +298,9 @@ async def request(
             import asyncio  # 延迟导入：模块导入期不依赖事件循环
 
             loop = asyncio.get_running_loop()
-            ips = await loop.run_in_executor(None, resolve_checked, target.host, target.port)
+            ips = await loop.run_in_executor(
+                None, partial(resolve_checked, target.host, target.port, allow_loopback=allow_loopback)
+            )
             request_url, pinned_headers, extensions = pinned_target(target, ips[0])
             request_headers.update(pinned_headers)
     request = client.build_request(
