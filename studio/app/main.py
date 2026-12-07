@@ -19,12 +19,14 @@ import base64
 import hmac
 import json
 import os
+import secrets
 import sys
 import time
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Awaitable, Callable, Dict, List, Optional, Tuple
+from urllib.parse import urlsplit
 
 from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse, Response
@@ -43,6 +45,13 @@ from .capability_dispatcher import CapabilityDispatcher
 from .capability_scope import CapabilityScopeEnforcer, ScopeError
 from .config import DEFAULT_HOST, DEFAULT_PORT, Settings, is_loopback_host, load_settings
 from .database import ADMIN_AUDIT_ACTIONS, Database, LedgerError, connect
+from .errors import AuthorizationError, install_error_handlers
+from .logging_utils import (
+    RequestContextMiddleware,
+    configure_logging,
+    register_known_secrets,
+    scrub,
+)
 from .security.opaque_invite_codec import OpaqueInviteError
 from .gateway import BotGateway
 from .i18n import (
@@ -96,6 +105,13 @@ STATIC_DIR = Path(__file__).resolve().parents[1] / "static"
 SITE_DIR = Path(__file__).resolve().parents[2] / "site"
 CATALOG_MARKER = "__I18N_CATALOG_JSON__"
 TOKEN_COOKIE = "studio_token"
+CSRF_COOKIE = "studio_csrf"
+CSRF_HEADER = "x-csrf-token"
+COOKIE_SESSION_MAX_AGE = 8 * 3600
+#: 会改变服务端状态的 HTTP 方法；Cookie 认证下必须先过 CSRF 校验。
+STATE_CHANGING_METHODS = frozenset({"POST", "PUT", "PATCH", "DELETE"})
+#: 明确来源的凭证（请求头/Bearer）免 CSRF：浏览器无法跨站伪造自定义头。
+HEADER_AUTH_SOURCES = frozenset({"header", "bearer"})
 
 
 # --------------------------------------------------------------------------- ref
@@ -373,24 +389,77 @@ class _LateServices:
 
 
 # ----------------------------------------------------------------------- auth
-def request_token(request: Request) -> str:
+def request_token(request: Request, settings: Optional[Settings] = None) -> str:
+    """按固定优先级取凭证，并把来源写进 ``request.state.auth_source``。
+
+    查询串 ``?token=`` 默认 **不** 参与认证（P0-01）：只有显式打开
+    ``STUDIO_ALLOW_QUERY_TOKEN=1`` 的历史兼容模式才接受，且提示弃用。
+    """
     header = request.headers.get("x-studio-token", "")
     if header:
+        request.state.auth_source = "header"
         return header.strip()
     auth = request.headers.get("authorization", "")
     if auth.lower().startswith("bearer "):
+        request.state.auth_source = "bearer"
         return auth[7:].strip()
-    query = request.query_params.get("token", "")
-    if query:
-        return query.strip()
-    return request.cookies.get(TOKEN_COOKIE, "").strip()
+    if settings is not None and settings.allow_query_token:
+        query = request.query_params.get("token", "")
+        if query:
+            request.state.auth_source = "query"
+            return query.strip()
+    cookie = request.cookies.get(TOKEN_COOKIE, "")
+    request.state.auth_source = "cookie" if cookie else ""
+    return cookie.strip()
+
+
+def _host_matches(candidate: str, host_header: str) -> bool:
+    """``Origin``/``Referer`` 的 netloc 必须与本次请求的 Host 完全一致。"""
+    target = str(candidate or "").strip()
+    host = str(host_header or "").strip().lower()
+    if not target or not host:
+        return False
+    if target.lower() == "null":
+        return False
+    try:
+        netloc = urlsplit(target).netloc.lower()
+    except ValueError:
+        return False
+    return bool(netloc) and hmac.compare_digest(netloc.encode(), host.encode())
+
+
+def csrf_problem(request: Request) -> str:
+    """Cookie 认证的状态修改请求必须同源且携带双重提交 CSRF Token。
+
+    返回空串表示通过；否则返回面向操作者的拒绝原因（不含任何凭证）。
+    """
+    if request.method.upper() not in STATE_CHANGING_METHODS:
+        return ""
+    origin = request.headers.get("origin", "")
+    referer = request.headers.get("referer", "")
+    host = request.headers.get("host", "")
+    if origin:
+        if not _host_matches(origin, host):
+            return "Origin 与请求 Host 不一致，已拒绝跨站状态修改"
+    elif referer:
+        if not _host_matches(referer, host):
+            return "Referer 与请求 Host 不一致，已拒绝跨站状态修改"
+    else:
+        return "缺少 Origin/Referer，已拒绝无法确认同源的状态修改"
+    cookie_token = request.cookies.get(CSRF_COOKIE, "")
+    header_token = request.headers.get(CSRF_HEADER, "")
+    if not cookie_token or not header_token:
+        return "缺少 CSRF Token（需要 studio_csrf Cookie 与 X-CSRF-Token 双重提交）"
+    if not hmac.compare_digest(cookie_token.encode(), header_token.encode()):
+        return "CSRF Token 不匹配"
+    return ""
 
 
 def token_ok(request: Request, settings: Settings) -> bool:
     expected = settings.admin_token
     if not expected:
         return False
-    supplied = request_token(request)
+    supplied = request_token(request, settings)
     if not supplied:
         return False
     return hmac.compare_digest(supplied.encode("utf-8"), expected.encode("utf-8"))
@@ -404,11 +473,79 @@ def require_admin(request: Request) -> Settings:
             detail={"ok": False, "error_code": 401, "description": "缺少或错误的 STUDIO_ADMIN_TOKEN"},
             headers={"WWW-Authenticate": "X-Studio-Token"},
         )
+    if getattr(request.state, "auth_source", "") == "cookie":
+        problem = csrf_problem(request)
+        if problem:
+            raise AuthorizationError(problem, error="csrf_failed")
     return settings
 
 
 def stack_of(request: Request) -> StudioStack:
     return request.app.state.stack
+
+
+class SecurityHeadersMiddleware:
+    """给所有 HTTP 响应补最小安全头；不引入 CORS（默认即同源）。"""
+
+    _HEADERS = (
+        (b"x-content-type-options", b"nosniff"),
+        (b"x-frame-options", b"DENY"),
+        (b"referrer-policy", b"no-referrer"),
+    )
+
+    def __init__(self, app: Any) -> None:
+        self.app = app
+
+    async def __call__(self, scope: Dict[str, Any], receive: Any, send: Any) -> None:
+        if scope.get("type") != "http":
+            await self.app(scope, receive, send)
+            return
+
+        async def send_wrapper(message: Dict[str, Any]) -> None:
+            if message.get("type") == "http.response.start":
+                headers = list(message.get("headers") or [])
+                existing = {key.lower() for key, _value in headers}
+                headers.extend((key, value) for key, value in self._HEADERS if key not in existing)
+                message = {**message, "headers": headers}
+            await send(message)
+
+        await self.app(scope, receive, send_wrapper)
+
+
+class LegacyQueryTokenMiddleware:
+    """``STUDIO_ALLOW_QUERY_TOKEN=1`` 时给查询串认证打弃用标记（不回显令牌）。"""
+
+    def __init__(self, app: Any, *, settings: Settings) -> None:
+        self.app = app
+        self.settings = settings
+
+    def _uses_query_token(self, scope: Dict[str, Any]) -> bool:
+        if not self.settings.allow_query_token or scope.get("type") != "http":
+            return False
+        headers = {key.decode("latin-1").lower(): value.decode("latin-1")
+                   for key, value in scope.get("headers", [])}
+        if headers.get("x-studio-token") or headers.get("authorization", "").lower().startswith("bearer "):
+            return False
+        query = bytes(scope.get("query_string") or b"").decode("latin-1")
+        return any(pair.split("=", 1)[0] == "token" for pair in query.split("&") if pair)
+
+    async def __call__(self, scope: Dict[str, Any], receive: Any, send: Any) -> None:
+        if not self._uses_query_token(scope):
+            await self.app(scope, receive, send)
+            return
+
+        async def send_wrapper(message: Dict[str, Any]) -> None:
+            if message.get("type") == "http.response.start":
+                headers = list(message.get("headers") or [])
+                headers.append((b"deprecation", b"true"))
+                headers.append((
+                    b"warning",
+                    b'299 - "URL query token authentication is deprecated; use X-Studio-Token"',
+                ))
+                message = {**message, "headers": headers}
+            await send(message)
+
+        await self.app(scope, receive, send_wrapper)
 
 
 async def body_of(request: Request) -> Dict[str, Any]:
@@ -507,6 +644,10 @@ def create_app(
     )
     app.state.stack = built
     app.state.runtime = {"managed": managed, "spawn": spawn}
+    app.add_middleware(SecurityHeadersMiddleware)
+    app.add_middleware(LegacyQueryTokenMiddleware, settings=built.settings)
+    app.add_middleware(RequestContextMiddleware, component="http")
+    install_error_handlers(app)
     _register_routes(app)
     _mount_open_api(app, built)
     return app
@@ -606,8 +747,11 @@ def _register_routes(app: FastAPI) -> None:
     async def admin_session(request: Request, _=Depends(require_admin)) -> Dict[str, Any]:
         stack = stack_of(request)
         locale = client_locale(request, stack.settings)
+        source = str(getattr(request.state, "auth_source", ""))
         return ok({
             "authenticated": True,
+            "auth_source": source,
+            "csrf_required": source == "cookie",
             "locale": locale,
             "locales": list(LOCALES),
             "labels": LOCALE_LABELS,
@@ -615,6 +759,41 @@ def _register_routes(app: FastAPI) -> None:
             "catalog_problems": assert_catalogs(),
             "version": APP_VERSION,
         })
+
+    def _cookie_secure(request: Request) -> bool:
+        forwarded = request.headers.get("x-forwarded-proto", "").split(",")[0].strip().lower()
+        return request.url.scheme == "https" or forwarded == "https"
+
+    @app.post(f"{API_PREFIX}/session/cookie")
+    async def admin_session_cookie(request: Request, _=Depends(require_admin)) -> JSONResponse:
+        """把当前请求头凭证换成 HttpOnly 会话 Cookie + 双重提交 CSRF Token。"""
+        settings = stack_of(request).settings
+        token = request_token(request, settings)
+        csrf = secrets.token_urlsafe(24)
+        secure = _cookie_secure(request)
+        response = JSONResponse(ok({
+            "csrf_token": csrf,
+            "expires_in": COOKIE_SESSION_MAX_AGE,
+            "secure": secure,
+            "same_site": "strict",
+        }))
+        response.set_cookie(
+            TOKEN_COOKIE, token, max_age=COOKIE_SESSION_MAX_AGE, path="/",
+            httponly=True, samesite="strict", secure=secure,
+        )
+        # 双重提交用的 CSRF Cookie 不是凭证，必须允许同源 JS 读取后放进请求头。
+        response.set_cookie(
+            CSRF_COOKIE, csrf, max_age=COOKIE_SESSION_MAX_AGE, path="/",
+            httponly=False, samesite="strict", secure=secure,
+        )
+        return response
+
+    @app.delete(f"{API_PREFIX}/session/cookie")
+    async def admin_session_logout(request: Request, _=Depends(require_admin)) -> JSONResponse:
+        response = JSONResponse(ok({"logged_out": True}))
+        response.delete_cookie(TOKEN_COOKIE, path="/")
+        response.delete_cookie(CSRF_COOKIE, path="/")
+        return response
 
     @app.get(f"{API_PREFIX}/overview")
     async def admin_overview(request: Request, _=Depends(require_admin)) -> Dict[str, Any]:
@@ -1455,6 +1634,11 @@ def cmd_serve(settings: Settings, *, reload: bool = False) -> int:
     if not is_loopback_host(settings.host) and not settings.allow_lan:
         print(f"拒绝启动：{settings.host} 非回环地址（如需对外暴露请显式 STUDIO_ALLOW_LAN=1）", file=sys.stderr)
         return 78
+    configure_logging(
+        level="INFO",
+        json_mode=str(settings.log_format or "").lower() == "json",
+        secrets=[settings.admin_token, settings.reasoner_api_key, settings.mac_node_token],
+    )
     for warning in settings.startup_warnings:
         print(f"[warn] {warning}", file=sys.stderr)
     app = create_app(settings)

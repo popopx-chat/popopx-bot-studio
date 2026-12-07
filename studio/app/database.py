@@ -22,7 +22,7 @@ from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 from .config import SECURE_FILE_MODE
 from .field_crypto import FieldCipher, FieldCryptoError
 
-SCHEMA_VERSION = 12
+SCHEMA_VERSION = 14
 
 _ID_RE = re.compile(r"^[a-z0-9_-]{3,64}$")
 TRIGGER_TYPES = ("exact", "prefix", "regex", "default")
@@ -131,7 +131,10 @@ ADMIN_AUDIT_DETAIL_MAX = 200
 REVOKED_TOKEN_PREFIX = "revoked:"
 #: 字段加密的用途标签：同一主密钥下不同列互换会因 AAD 不匹配而拒绝解密。
 WEBHOOK_SECRET_PURPOSE = "bots.webhook_secret"
+BOT_TOKEN_PURPOSE = "bots.bot_token"
 PROVIDER_KEY_PURPOSE = "model_providers.api_key"
+PLUGIN_CONFIG_PURPOSE = "plugin_configs.config"
+GUEST_TOKEN_PURPOSE = "guest_links.token"
 
 
 class LedgerError(RuntimeError):
@@ -809,6 +812,23 @@ _MIGRATIONS: Tuple[Tuple[int, str, Tuple[str, ...]], ...] = (
             "ALTER TABLE bots ADD COLUMN capability_scope TEXT NOT NULL DEFAULT ''",
         ),
     ),
+    (
+        13,
+        "凭证加密：bots.bot_token_hash 存带用途绑定的 HMAC 指纹，令牌列改存密文",
+        (
+            "ALTER TABLE bots ADD COLUMN bot_token_hash TEXT NOT NULL DEFAULT ''",
+            "CREATE INDEX IF NOT EXISTS idx_bots_token_hash ON bots (bot_token_hash)",
+        ),
+    ),
+    (
+        14,
+        "访客令牌加密：guest_links.token 改存密文，token_hash 存等值查询指纹",
+        (
+            "ALTER TABLE guest_links ADD COLUMN token_hash TEXT NOT NULL DEFAULT ''",
+            "CREATE UNIQUE INDEX IF NOT EXISTS idx_guest_links_token_hash "
+            "ON guest_links (token_hash) WHERE token_hash != ''",
+        ),
+    ),
 )
 
 
@@ -941,35 +961,133 @@ class Database:
         return self.seal_legacy_secrets() if (cipher is not None and migrate) else 0
 
     def seal_legacy_secrets(self) -> int:
+        """把库里残留的明文凭据就地升级为密文，并补齐令牌指纹；逐行幂等。"""
         if self._field_cipher is None:
             return 0
         sealed = 0
         with self._lock:
             rows = self.conn.execute(
-                "SELECT id, webhook_secret FROM bots WHERE webhook_secret != ''"
+                "SELECT id, webhook_secret, bot_token, bot_token_hash FROM bots "
+                "WHERE webhook_secret != '' OR bot_token != ''"
             ).fetchall()
             for row in rows:
-                value = str(row["webhook_secret"] or "")
+                changed = False
+                webhook = str(row["webhook_secret"] or "")
+                if webhook:
+                    try:
+                        upgraded = self._field_cipher.reencrypt(
+                            webhook, purpose=WEBHOOK_SECRET_PURPOSE
+                        )
+                    except FieldCryptoError:
+                        upgraded = webhook
+                    if upgraded != webhook:
+                        self.conn.execute(
+                            "UPDATE bots SET webhook_secret = ? WHERE id = ?",
+                            (upgraded, row["id"]),
+                        )
+                        changed = True
+                token = str(row["bot_token"] or "")
+                if token:
+                    try:
+                        plain = self._field_cipher.decrypt(token, purpose=BOT_TOKEN_PURPOSE)
+                        upgraded_token = self._field_cipher.reencrypt(
+                            token, purpose=BOT_TOKEN_PURPOSE
+                        )
+                        fingerprint = self._field_cipher.fingerprint(
+                            plain, purpose=BOT_TOKEN_PURPOSE
+                        )
+                    except FieldCryptoError:
+                        upgraded_token, fingerprint = token, str(row["bot_token_hash"] or "")
+                    if (upgraded_token != token
+                            or fingerprint != str(row["bot_token_hash"] or "")):
+                        self.conn.execute(
+                            "UPDATE bots SET bot_token = ?, bot_token_hash = ? WHERE id = ?",
+                            (upgraded_token, fingerprint, row["id"]),
+                        )
+                        changed = True
+                if changed:
+                    sealed += 1
+            # 插件配置整包 JSON 加密：读路径解密后再 json.loads，历史明文原样可读。
+            plugin_rows = self.conn.execute(
+                "SELECT bot_id, plugin_id, config FROM plugin_configs WHERE config != ''"
+            ).fetchall()
+            for row in plugin_rows:
+                value = str(row["config"] or "")
                 try:
-                    upgraded = self._field_cipher.reencrypt(value, purpose=WEBHOOK_SECRET_PURPOSE)
+                    upgraded = self._field_cipher.reencrypt(value, purpose=PLUGIN_CONFIG_PURPOSE)
                 except FieldCryptoError:
                     continue
                 if upgraded != value:
                     self.conn.execute(
-                        "UPDATE bots SET webhook_secret = ? WHERE id = ?", (upgraded, row["id"])
+                        "UPDATE plugin_configs SET config = ? WHERE bot_id = ? AND plugin_id = ?",
+                        (upgraded, row["bot_id"], row["plugin_id"]),
+                    )
+                    sealed += 1
+            provider_rows = self.conn.execute(
+                "SELECT id, api_key FROM model_providers WHERE api_key != ''"
+            ).fetchall()
+            for row in provider_rows:
+                value = str(row["api_key"] or "")
+                try:
+                    upgraded = self._field_cipher.reencrypt(value, purpose=PROVIDER_KEY_PURPOSE)
+                except FieldCryptoError:
+                    continue
+                if upgraded != value:
+                    self.conn.execute(
+                        "UPDATE model_providers SET api_key = ? WHERE id = ?",
+                        (upgraded, row["id"]),
+                    )
+                    sealed += 1
+            guest_rows = self.conn.execute(
+                "SELECT link_id, token, token_hash FROM guest_links WHERE token != ''"
+            ).fetchall()
+            for row in guest_rows:
+                value = str(row["token"] or "")
+                try:
+                    plain = self._field_cipher.decrypt(value, purpose=GUEST_TOKEN_PURPOSE)
+                    upgraded_token = self._field_cipher.reencrypt(value, purpose=GUEST_TOKEN_PURPOSE)
+                    fingerprint = self._field_cipher.fingerprint(plain, purpose=GUEST_TOKEN_PURPOSE)
+                except FieldCryptoError:
+                    upgraded_token, fingerprint = value, str(row["token_hash"] or "")
+                if (upgraded_token != value
+                        or fingerprint != str(row["token_hash"] or "")):
+                    self.conn.execute(
+                        "UPDATE guest_links SET token = ?, token_hash = ? WHERE link_id = ?",
+                        (upgraded_token, fingerprint, row["link_id"]),
                     )
                     sealed += 1
         return sealed
 
+    def lookup_fingerprint(self, value: Any, *, purpose: str) -> str:
+        """等值查询指纹；未装字段密钥时返回空串（调用方退回明文精确匹配）。"""
+        if self._field_cipher is None:
+            return ""
+        return self._field_cipher.fingerprint(value, purpose=purpose)
+
+    def token_fingerprint(self, token: Any) -> str:
+        """Bot 令牌查询指纹；未装字段密钥时返回空串（退回明文精确匹配）。"""
+        return self.lookup_fingerprint(token, purpose=BOT_TOKEN_PURPOSE)
+
     def _decode_bot(self, row: Any) -> Dict[str, Any]:
         record = dict(row)
-        if self._field_cipher is not None and record.get("webhook_secret"):
+        # 指纹列只服务于按键查询，绝不进入 API 响应/导出包。
+        record.pop("bot_token_hash", None)
+        if self._field_cipher is None:
+            return record
+        if record.get("webhook_secret"):
             try:
                 record["webhook_secret"] = self._field_cipher.decrypt(
                     record["webhook_secret"], purpose=WEBHOOK_SECRET_PURPOSE
                 )
             except FieldCryptoError as exc:
                 raise LedgerError(f"Bot {record.get('id')} 的 Webhook Secret 无法解密") from exc
+        if record.get("bot_token"):
+            try:
+                record["bot_token"] = self._field_cipher.decrypt(
+                    record["bot_token"], purpose=BOT_TOKEN_PURPOSE
+                )
+            except FieldCryptoError as exc:
+                raise LedgerError(f"Bot {record.get('id')} 的令牌无法解密") from exc
         return record
 
     def _seal_secret(self, value: Any, purpose: str) -> Any:
@@ -1107,10 +1225,13 @@ class Database:
                 self.conn.execute(
                     """
                     INSERT INTO bots (id, name, display_name, port, status, bot_token,
-                                      smp_servers, default_locale, created_at, updated_at)
-                    VALUES (?, ?, ?, ?, 'draft', ?, ?, ?, ?, ?)
+                                      bot_token_hash, smp_servers, default_locale,
+                                      created_at, updated_at)
+                    VALUES (?, ?, ?, ?, 'draft', ?, ?, ?, ?, ?, ?)
                     """,
-                    (bot_id, name, display_name or name, port, token, smp_servers,
+                    (bot_id, name, display_name or name, port,
+                     self._seal_secret(token, BOT_TOKEN_PURPOSE) or token,
+                     self.token_fingerprint(token), smp_servers,
                      default_locale, now, now),
                 )
         except sqlite3.IntegrityError as exc:
@@ -1135,10 +1256,22 @@ class Database:
         return self._decode_bot(row) if row else None
 
     def get_bot_by_token(self, token: str) -> Optional[Dict[str, Any]]:
+        """令牌查询：优先走 HMAC 指纹列，兼容未迁移的明文旧行。"""
+        raw = str(token or "")
+        if not raw:
+            return None
+        fingerprint = self.token_fingerprint(raw)
+        row = None
         with self._lock:
-            row = self.conn.execute(
-                "SELECT * FROM bots WHERE bot_token = ? AND status != 'deleted'", (token,)
-            ).fetchone()
+            if fingerprint:
+                row = self.conn.execute(
+                    "SELECT * FROM bots WHERE bot_token_hash = ? AND status != 'deleted'",
+                    (fingerprint,),
+                ).fetchone()
+            if row is None:
+                row = self.conn.execute(
+                    "SELECT * FROM bots WHERE bot_token = ? AND status != 'deleted'", (raw,)
+                ).fetchone()
         return self._decode_bot(row) if row else None
 
     def get_bot_by_port(self, port: int) -> Optional[Dict[str, Any]]:
@@ -1168,6 +1301,11 @@ class Database:
             return bot
         if "status" in fields and fields["status"] not in BOT_STATUSES:
             raise LedgerError(f"非法 Bot 状态 {fields['status']!r}")
+        if "bot_token" in fields:
+            raw_token = fields["bot_token"]
+            fields["bot_token_hash"] = self.token_fingerprint(raw_token)
+            if raw_token not in (None, ""):
+                fields["bot_token"] = self._seal_secret(raw_token, BOT_TOKEN_PURPOSE)
         if "webhook_secret" in fields and fields["webhook_secret"] not in (None, ""):
             fields["webhook_secret"] = self._seal_secret(fields["webhook_secret"], WEBHOOK_SECRET_PURPOSE)
         assignments = ", ".join(f"{key} = ?" for key in fields)
@@ -2002,6 +2140,7 @@ class Database:
             payload = json.dumps(config, ensure_ascii=False, sort_keys=True)
         except (TypeError, ValueError) as exc:
             raise LedgerError(f"插件配置不可序列化：{exc}") from exc
+        stored = self._seal_secret(payload, PLUGIN_CONFIG_PURPOSE)
         current = self.get_plugin_config(plugin_id, bot_id=bot_id)
         flag = (1 if enabled else 0) if enabled is not None else (current["enabled"] if current else 0)
         with self._lock:
@@ -2014,11 +2153,20 @@ class Database:
                     config = excluded.config,
                     updated_at = excluded.updated_at
                 """,
-                (bot_id or "", plugin_id, flag, payload, time.time()),
+                (bot_id or "", plugin_id, flag, stored, time.time()),
             )
         saved = self.get_plugin_config(plugin_id, bot_id=bot_id)
         assert saved is not None
         return saved
+
+    def _decode_plugin_config(self, row: Any) -> Dict[str, Any]:
+        record = dict(row)
+        raw = self._open_secret(record.get("config"), PLUGIN_CONFIG_PURPOSE) or "{}"
+        try:
+            record["config"] = json.loads(str(raw) or "{}")
+        except (TypeError, ValueError) as exc:
+            raise LedgerError("插件配置不是合法 JSON") from exc
+        return record
 
     def get_plugin_config(self, plugin_id: str, *, bot_id: str = "") -> Optional[Dict[str, Any]]:
         with self._lock:
@@ -2026,11 +2174,7 @@ class Database:
                 "SELECT * FROM plugin_configs WHERE plugin_id = ? AND bot_id = ?",
                 (plugin_id, bot_id or ""),
             ).fetchone()
-        if not row:
-            return None
-        record = dict(row)
-        record["config"] = json.loads(record["config"] or "{}")
-        return record
+        return self._decode_plugin_config(row) if row else None
 
     def list_plugin_configs(self, bot_id: Optional[str] = None) -> List[Dict[str, Any]]:
         if bot_id is None:
@@ -2041,9 +2185,7 @@ class Database:
             params = (bot_id,)
         with self._lock:
             rows = _rows(self.conn.execute(sql, params))
-        for row in rows:
-            row["config"] = json.loads(row["config"] or "{}")
-        return rows
+        return [self._decode_plugin_config(row) for row in rows]
 
     def effective_plugin_config(
         self, plugin_id: str, bot_id: str
@@ -3063,15 +3205,16 @@ class Database:
             try:
                 self.conn.execute(
                     """
-                    INSERT INTO guest_links (link_id, bot_id, token, label, topic, status, max_uses, uses,
-                        duration_minutes, timezone, proposal_id, created_at, created_by, expires_at,
-                        last_used_at, revoked_at)
-                    VALUES (?, ?, ?, ?, ?, 'active', ?, 0, ?, ?, '', ?, ?, ?, 0, 0)
+                    INSERT INTO guest_links (link_id, bot_id, token, token_hash, label, topic,
+                        status, max_uses, uses, duration_minutes, timezone, proposal_id,
+                        created_at, created_by, expires_at, last_used_at, revoked_at)
+                    VALUES (?, ?, ?, ?, ?, ?, 'active', ?, 0, ?, ?, '', ?, ?, ?, 0, 0)
                     """,
                     (
                         identifier,
                         bot_id,
-                        token,
+                        self._seal_secret(token, GUEST_TOKEN_PURPOSE) or token,
+                        self.lookup_fingerprint(token, purpose=GUEST_TOKEN_PURPOSE),
                         label,
                         topic,
                         int(max_uses),
@@ -3088,16 +3231,39 @@ class Database:
         assert record is not None
         return record
 
+    def _decode_guest_link(self, row: Any) -> Dict[str, Any]:
+        record = dict(row)
+        record.pop("token_hash", None)
+        if self._field_cipher is None or not record.get("token"):
+            return record
+        try:
+            record["token"] = self._field_cipher.decrypt(
+                record["token"], purpose=GUEST_TOKEN_PURPOSE
+            )
+        except FieldCryptoError as exc:
+            raise LedgerError(f"访客链接 {record.get('link_id')} 的令牌无法解密") from exc
+        return record
+
     def get_guest_link(self, link_id: str = "", *, token: str = "") -> Optional[Dict[str, Any]]:
-        if link_id:
-            sql, params = "SELECT * FROM guest_links WHERE link_id = ?", (link_id,)
-        elif token:
-            sql, params = "SELECT * FROM guest_links WHERE token = ?", (token,)
-        else:
-            return None
+        row = None
         with self._lock:
-            row = self.conn.execute(sql, params).fetchone()
-        return dict(row) if row else None
+            if link_id:
+                row = self.conn.execute(
+                    "SELECT * FROM guest_links WHERE link_id = ?", (link_id,)
+                ).fetchone()
+            elif token:
+                fingerprint = self.lookup_fingerprint(token, purpose=GUEST_TOKEN_PURPOSE)
+                if fingerprint:
+                    row = self.conn.execute(
+                        "SELECT * FROM guest_links WHERE token_hash = ?", (fingerprint,)
+                    ).fetchone()
+                if row is None:
+                    row = self.conn.execute(
+                        "SELECT * FROM guest_links WHERE token = ?", (token,)
+                    ).fetchone()
+            else:
+                return None
+        return self._decode_guest_link(row) if row else None
 
     def list_guest_links(
         self,
@@ -3123,7 +3289,7 @@ class Database:
                     f"SELECT * FROM guest_links {where}ORDER BY created_at DESC LIMIT ?", params
                 )
             )
-        return rows
+        return [self._decode_guest_link(row) for row in rows]
 
     def record_guest_use(self, link_id: str, *, visitor_hash: str = "") -> Optional[Dict[str, Any]]:
         """Count one visit and flip the link to ``exhausted`` once its budget is spent."""

@@ -1,6 +1,6 @@
 """``python3 -m app.main --self-test`` 的全量自检运行器。
 
-分组设计（35 组，按运行顺序；权威清单见文件末尾的 ``SELF_TEST_GROUPS``）：
+分组设计（36 组，按运行顺序；权威清单见文件末尾的 ``SELF_TEST_GROUPS``）：
 配置与权限、SQLite 账本、WebSocket 协议帧、进程监督、开通初始化、规则引擎、
 路由引擎、网关管线、插件总线、预设模板与破冰引导、开发者 Open API、Web 后台、
 i18n 完整性、Web 实时链路、隐私邀请链接、跨 Agent 编排、二维码诊断降级、冷备往返、
@@ -91,6 +91,7 @@ from .database import (
     new_negotiation_id,
     new_proposal_id,
 )
+from .field_crypto import cipher_from_settings
 from .eco_cards import (
     CALLBACK_ALT,
     CALLBACK_APPROVE,
@@ -2522,7 +2523,18 @@ def group_web_admin(test: SelfTest, h: Harness) -> None:
     t.eq("请求头方式通过", c.get(f"{api}/session", headers=a).status_code, 200)
     t.eq("Bearer 方式通过",
          c.get(f"{api}/session", headers={"Authorization": "Bearer self-test-token"}).json()["authenticated"], True)
-    t.eq("查询串方式通过", c.get(f"{api}/session", params={"token": "self-test-token"}).status_code, 200)
+    q = c.get(f"{api}/session", params={"token": "self-test-token"})
+    t.eq("查询串 token 默认不收", q.status_code, 401)
+    t.check("拒绝响应不回显 token", "self-test-token" not in q.text, q.text[:200])
+    legacy_stack = h.stack(tag="legacyq", STUDIO_ALLOW_QUERY_TOKEN="1")
+    legacy, _ = h.client(legacy_stack)
+    lq = legacy.get(f"{api}/session", params={"token": "self-test-token"})
+    t.eq("显式开启后查询串可用", lq.status_code, 200)
+    t.eq("过渡期响应带废弃标记", lq.headers.get("deprecation"), "true")
+    t.contains("过渡期响应指出替代头", lq.headers.get("warning", ""), "X-Studio-Token")
+    t.check("过渡期响应同样不回显 token", "self-test-token" not in lq.text, lq.text[:200])
+    t.eq("Query 来源在会话里如实标注",
+         lq.json().get("auth_source"), "query")
     t.eq("Cookie 方式通过",
          c.get(f"{api}/session", cookies={TOKEN_COOKIE: "self-test-token"}).status_code, 200)
     t.eq("大小写不敏感的 Bearer",
@@ -3243,7 +3255,17 @@ def group_bundle(test: SelfTest, h: Harness) -> None:
     # --------------------------------------------------------------- 真实账本
     stack = h.stack(tag="bund")
     info = h.async_in(stack, bundle_fixture)
-    ledger = Database(Path(info["data_dir"]) / "studio.db")
+
+    def open_ledger(data_dir: Any) -> Database:
+        """像生产进程一样先装字段密钥，再读账本（令牌/插件配置都是密文列）。"""
+        root = Path(data_dir)
+        reader = Database(root / "studio.db")
+        cipher = cipher_from_settings(Settings(data_dir=root))
+        if cipher is not None:
+            reader.attach_field_cipher(cipher)
+        return reader
+
+    ledger = open_ledger(info["data_dir"])
     t.contains("隔离目录含 CLI 数据库", str(info["cli_data"]), "bot_agent.db")
     t.contains("隔离目录含自定义密钥文件", str(info["cli_data"]), "marker.txt")
 
@@ -3527,7 +3549,7 @@ def group_bundle(test: SelfTest, h: Harness) -> None:
     t.contains("人读还原渲染含账本路径", tool.render_restore(fst), str(target_dir))
     t.contains("人读还原渲染含 Bot 名", tool.render_restore(fst), "bundbot")
 
-    moved = Database(Path(fst["data_dir"]) / "studio.db")
+    moved = open_ledger(fst["data_dir"])
     row = moved.get_bot(new_id)
     t.eq("新行状态 stopped", row["status"], "stopped")
     t.eq("永久链接随包迁移", row["permanent_link"], "popopx:/fakepermanentlink")
@@ -3568,7 +3590,7 @@ def group_bundle(test: SelfTest, h: Harness) -> None:
     t.eq("第二次还原不再新建行", snd["created_row"], None)
     t.eq("第二次还原复用同一行", snd["bot"]["bot_id"], new_id)
     t.check("复用被写进警告", any("同址" in w for w in snd["warnings"]), json.dumps(snd["warnings"], ensure_ascii=False))
-    again = Database(Path(snd["data_dir"]) / "studio.db")
+    again = open_ledger(snd["data_dir"])
     t.eq("重复还原不翻倍账本行", len(again.list_bots()), 1)
     t.eq("重复还原不翻倍自动回复规则", len(again.list_reply_rules(new_id)), 2)
     t.eq("重复还原不翻倍路由规则", len(again.list_routing_rules(new_id)), 1)
@@ -3586,7 +3608,7 @@ def group_bundle(test: SelfTest, h: Harness) -> None:
     t.eq("--replace-rules 报告清除的自动回复数", nm["replaced_rules"]["reply"], 2)
     t.eq("--replace-rules 报告清除的路由数", nm["replaced_rules"]["routing"], 1)
     t.check("--replace-rules 写进警告", any("--replace-rules" in w for w in nm["warnings"]), "")
-    after = Database(Path(nm["data_dir"]) / "studio.db")
+    after = open_ledger(nm["data_dir"])
     t.eq("replace 之后规则数仍是 2", len(after.list_reply_rules(new_id)), 2)
     t.eq("replace 之后路由仍是 1", len(after.list_routing_rules(new_id)), 1)
     after.close()
@@ -4433,7 +4455,7 @@ def group_agent_ledger(test: SelfTest, h: Harness) -> None:
     t = test
     db = h.database("agent_ledger")
 
-    t.eq("账本 schema 版本推进到 12", SCHEMA_VERSION, 12)
+    t.eq("账本 schema 版本推进到 14", SCHEMA_VERSION, 14)
     tables = {row["name"] for row in db.conn.execute(
         "SELECT name FROM sqlite_master WHERE type = 'table'")}
     t.eq("v5 的六张表全部建成", [x for x in AGENT_TABLES if x not in tables], [])
@@ -4443,9 +4465,10 @@ def group_agent_ledger(test: SelfTest, h: Harness) -> None:
         "OR name LIKE 'idx_negot%' OR name LIKE 'idx_cal%')")}
     t.check("v5 建了配套索引", len(indexes) >= 6, str(sorted(indexes)))
     t.eq("重跑迁移不再应用任何版本", db.migrate(target_version=SCHEMA_VERSION), [])
-    t.eq("迁移台账记到 12",
+    t.eq("迁移台账记到 14",
          [r["version"] for r in db.conn.execute(
-             "SELECT version FROM schema_migrations ORDER BY version")], [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12])
+             "SELECT version FROM schema_migrations ORDER BY version")],
+         [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14])
     again = {row["name"] for row in db.conn.execute(
         "SELECT name FROM sqlite_master WHERE type = 'table'")}
     t.eq("重跑迁移不会把表建两遍", sorted(again & set(AGENT_TABLES)), sorted(AGENT_TABLES))
@@ -4481,7 +4504,7 @@ def group_agent_ledger(test: SelfTest, h: Harness) -> None:
             (task_id, "th_legacy000001", status, result_json, error_code),
         )
     applied = legacy.migrate()
-    t.eq("迁移只补 v7..v12 六个版本", applied, [7, 8, 9, 10, 11, 12])
+    t.eq("迁移只补 v7..v14 八个版本", applied, [7, 8, 9, 10, 11, 12, 13, 14])
     t.eq("v8 存量 Bot 迁移后保持商业地址",
          legacy.conn.execute(
              "SELECT business_address FROM bots WHERE id = 'bot_legacy0001'"
@@ -7004,6 +7027,7 @@ SELF_TEST_GROUPS: Dict[str, Callable[[SelfTest, Harness], None]] = {
     "agent_tooling": _external_group("selftest_tooling", "agent_tooling"),
     "capability_scope": _external_group("selftest_release", "capability_scope"),
     "release_packaging": _external_group("selftest_release", "release_packaging"),
+    "hardening": _external_group("selftest_hardening", "hardening"),
 }
 
 

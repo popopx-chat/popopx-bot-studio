@@ -20,6 +20,17 @@ from .i18n import FALLBACK_LOCALE, LOCALES, normalize_locale
 DEFAULT_PORT = 8090
 DEFAULT_HOST = "127.0.0.1"
 DEFAULT_CLI_BIN_PATH = "/usr/local/bin/popopx-cli"
+#: ``STUDIO_ENV``：development / test / production。只有 production 会触发
+#: 「弱管理令牌拒绝启动」等上线校验；旧安装不设该变量时保持 development 兼容。
+ENVIRONMENTS = ("development", "test", "production")
+WEAK_ADMIN_TOKENS = {
+    "replace-me-with-locally-generated-random-token",
+    "changeme",
+    "change-me",
+    "admin",
+    "token",
+    "password",
+}
 DEFAULT_WS_PORT_BASE = 5230
 DEFAULT_CLI_WS_PORT_MAX = 5299
 DEFAULT_MAC_NODE_PORT = 18920
@@ -171,6 +182,14 @@ class Settings:
     host: str = DEFAULT_HOST
     port: int = DEFAULT_PORT
     admin_token: str = ""
+    environment: str = "development"
+    #: 历史客户端的过渡开关：为 True 时才接受 ``?token=`` 查询串凭证。
+    #: 默认关闭（P0-01）；开启会在每次使用查询串认证时返回弃用告警头。
+    allow_query_token: bool = False
+    #: 管理面鉴权失败限流（每分钟每来源 IP）；0 表示关闭。
+    auth_failure_limit: int = 20
+    #: 结构化日志：``STUDIO_LOG_FORMAT=json`` 输出单行 JSON，默认 text 便于本地开发。
+    log_format: str = "text"
     data_dir: Path = field(default_factory=default_data_dir)
     cli_bin_path: Path = field(default_factory=lambda: Path(DEFAULT_CLI_BIN_PATH))
     ws_port_base: int = DEFAULT_WS_PORT_BASE
@@ -401,6 +420,26 @@ def load_settings(
         raise ConfigError("BOT_WS_PORT_MAX 必须不小于 BOT_WS_PORT_BASE")
 
     admin_token = (env.get("STUDIO_ADMIN_TOKEN") or "").strip()
+    environment = (env.get("STUDIO_ENV") or "development").strip().lower() or "development"
+    if environment not in ENVIRONMENTS:
+        raise ConfigError(
+            f"STUDIO_ENV={environment!r} 无效，可选 {ENVIRONMENTS}"
+        )
+    allow_query_token = _bool_env(env, "STUDIO_ALLOW_QUERY_TOKEN", False)
+    auth_failure_limit = _int_env(env, "STUDIO_AUTH_FAILURE_LIMIT", 20)
+    if auth_failure_limit < 0:
+        raise ConfigError("STUDIO_AUTH_FAILURE_LIMIT 不能为负数")
+    log_format = (env.get("STUDIO_LOG_FORMAT") or "text").strip().lower() or "text"
+    if log_format not in {"text", "json"}:
+        raise ConfigError("STUDIO_LOG_FORMAT 只能是 text 或 json")
+    if environment == "production":
+        # 生产环境尽早失败：弱令牌等于把管理面交给任何人。
+        if not admin_token:
+            raise ConfigError("STUDIO_ENV=production 时必须设置 STUDIO_ADMIN_TOKEN")
+        if admin_token.lower() in WEAK_ADMIN_TOKENS or len(admin_token) < 16:
+            raise ConfigError(
+                "STUDIO_ENV=production 时 STUDIO_ADMIN_TOKEN 不能是弱值（至少 16 字符且非示例占位）"
+            )
     smp_servers = (env.get("BOT_SMP_SERVERS") or "").strip() or None
     raw_locale = (env.get("STUDIO_LOCALE") or "").strip()
     locale = normalize_locale(raw_locale) or FALLBACK_LOCALE
@@ -427,6 +466,10 @@ def load_settings(
         host=host,
         port=port,
         admin_token=admin_token,
+        environment=environment,
+        allow_query_token=allow_query_token,
+        auth_failure_limit=auth_failure_limit,
+        log_format=log_format,
         data_dir=data_dir,
         cli_bin_path=cli_bin,
         ws_port_base=ws_port_base,
@@ -469,6 +512,11 @@ def load_settings(
     if not admin_token:
         settings.startup_warnings.append(
             "未设置 STUDIO_ADMIN_TOKEN：管理路由将全部返回 401，请运行 start_macos.sh 或在 .env 中写入令牌"
+        )
+    if allow_query_token:
+        settings.startup_warnings.append(
+            "STUDIO_ALLOW_QUERY_TOKEN=1：URL 查询串令牌仅为历史客户端过渡保留，"
+            "凭证会进入访问日志与浏览器历史，请尽快迁移到 X-Studio-Token / Authorization 头"
         )
     if not settings.cli_bin_path.exists():
         settings.startup_warnings.append(

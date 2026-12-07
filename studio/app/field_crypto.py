@@ -12,6 +12,8 @@
 from __future__ import annotations
 
 import base64
+import hashlib
+import hmac
 import os
 import re
 from typing import Any, Dict, Iterable, Optional
@@ -26,6 +28,7 @@ MASK_PREFIX = "****"
 
 _HKDF_SALT = b"popopx.field.v1"
 _HKDF_INFO = b"aes-256-gcm"
+_LOOKUP_INFO = b"lookup-hmac-sha256"
 _AAD_PREFIX = "popopx.field.v1|"
 _NONCE_BYTES = 12
 _KEY_BYTES = 32
@@ -127,15 +130,37 @@ def derive_key(material: Any) -> bytes:
     ).derive(raw)
 
 
+def derive_lookup_key(material: Any) -> bytes:
+    """等值查询指纹专用的 HMAC 密钥；与 AES 密钥分开派生，互不暴露。"""
+    raw = material.encode("utf-8") if isinstance(material, str) else bytes(material or b"")
+    if not raw:
+        raise FieldCryptoError("字段加密主密钥为空")
+    return HKDF(
+        algorithm=hashes.SHA256(),
+        length=_KEY_BYTES,
+        salt=_HKDF_SALT,
+        info=_LOOKUP_INFO,
+    ).derive(raw)
+
+
 class FieldCipher:
     """一把主密钥派生出全部字段密钥；``purpose`` 只参与 AAD，不参与派生。"""
 
     def __init__(self, master_key: Any) -> None:
         self._aead = AESGCM(derive_key(master_key))
+        self._lookup_key = derive_lookup_key(master_key)
 
     @classmethod
     def from_settings(cls, settings: Any) -> "FieldCipher":
         return cls(settings.ensure_field_secret())
+
+    def fingerprint(self, value: Any, *, purpose: str = "") -> str:
+        """确定性、带用途绑定的 HMAC 指纹，仅供等值查询列使用（不可逆推明文）。"""
+        raw = str(value if value is not None else "")
+        if not raw:
+            return ""
+        message = str(purpose or "").encode("utf-8") + b"\x00" + raw.encode("utf-8")
+        return hmac.new(self._lookup_key, message, hashlib.sha256).hexdigest()
 
     def encrypt(self, value: Any, *, purpose: str) -> str:
         if value in (None, ""):

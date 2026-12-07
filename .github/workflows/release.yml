@@ -40,8 +40,8 @@ jobs:
         run: |
           set -euo pipefail
           python3 -m app.main --self-test 2>&1 | tee self-test.log
-          grep -Fq '合计 12164 条断言，35/35 组，0 条失败' self-test.log
-          grep -Fq '自检分组 35/35 组，断言 12164 条，失败 0 条' self-test.log
+          grep -Fq '合计 12318 条断言，36/36 组，0 条失败' self-test.log
+          grep -Fq '自检分组 36/36 组，断言 12318 条，失败 0 条' self-test.log
 
   publish:
     name: build and publish release
