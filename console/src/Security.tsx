@@ -2,14 +2,15 @@ import { useCallback, useEffect, useState } from "react";
 import { Button, Dialog, Input, Modal, Select, Switch } from "glisse";
 import { api, exportAudit } from "./api";
 import type { Translate } from "./i18n";
+import type { BotRow, StatusResponse } from "./types";
 import { Card, Chip, Empty, KV, errorText, fmtTime, stateTone } from "./ui";
 
 type ScopeRow = { scoped: boolean; capp_t: string; grants: any[]; error?: string };
 type TokenRow = any;
 
 export default function Security(props: {
-  bots: any[];
-  status: any | null;
+  bots: BotRow[];
+  status: StatusResponse | null;
   t: Translate;
   notify: (text: string, tone?: "ok" | "bad") => void;
 }) {

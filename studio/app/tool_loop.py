@@ -24,7 +24,7 @@ import secrets
 import time
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Awaitable, Callable, Dict, List, Mapping, Optional
+from typing import Any, Awaitable, Callable, Dict, List, Mapping, Optional, Tuple
 
 from .agent_task_cards import (
     AGENT_RECEIPT_MARKER,
@@ -50,12 +50,22 @@ TOOL_LOOP_SCHEMA = "popopx.tool.loop.v1"
 DEFAULT_MAX_STEPS = 6
 MAX_STEPS_LIMIT = 12
 MAX_CALLS_PER_STEP = 4
+MAX_TOTAL_CALLS = 24
 APPROVAL_TTL_SECONDS = 1800.0
 MAX_PENDING_PER_BOT = 16
 MAX_TOOL_OUTPUT_CHARS = 8000
 MAX_TOOL_CONTENT_BYTES = 256 * 1024
 MAX_COMMAND_SECONDS = 10.0
 MAX_COMMAND_OUTPUT = 8000
+#: 单次连续执行段的实际耗时预算（秒）；审批等待不计入，续跑重新计时。
+MAX_RUN_SECONDS = 180.0
+#: 单次模型调用与单次工具执行的强制超时（秒）。
+PROVIDER_TIMEOUT_SECONDS = 60.0
+TOOL_TIMEOUT_SECONDS = 30.0
+#: 上下文消息总字符预算；超限时按「assistant + 其工具结果」整组裁掉最旧部分。
+MAX_CONTEXT_CHARS = 60_000
+MAX_CONTEXT_MESSAGES = 96
+MAX_REPLY_CHARS = 8000
 
 SYSTEM_PROMPT = (
     "你是受控工具循环里的执行代理。你只能调用给定工具；不得声称已经执行未执行的工具。"
@@ -330,12 +340,22 @@ class ToolLoopEngine:
         push: Optional[Callable[[str, Mapping[str, Any]], Awaitable[bool]]] = None,
         send: Optional[Callable[..., Awaitable[Any]]] = None,
         clock: Callable[[], float] = time.time,
+        run_timeout: float = MAX_RUN_SECONDS,
+        provider_timeout: float = PROVIDER_TIMEOUT_SECONDS,
+        tool_timeout: float = TOOL_TIMEOUT_SECONDS,
+        max_context_chars: int = MAX_CONTEXT_CHARS,
+        max_total_calls: int = MAX_TOTAL_CALLS,
     ) -> None:
         self.db = db
         self.providers = providers
         self.dispatcher = dispatcher
         self.settings = settings
         self.clock = clock
+        self.run_timeout = max(1.0, float(run_timeout))
+        self.provider_timeout = max(1.0, float(provider_timeout))
+        self.tool_timeout = max(0.5, float(tool_timeout))
+        self.max_context_chars = max(4096, int(max_context_chars))
+        self.max_total_calls = max(1, int(max_total_calls))
         self._push = push
         self._send = send
         self._tools: Dict[str, ToolSpec] = {}
@@ -552,6 +572,7 @@ class ToolLoopEngine:
         result = {
             "schema": TOOL_LOOP_SCHEMA,
             "run_id": run["id"],
+            "trace_id": str(state.get("trace_id") or run["correlation_id"] or run["id"]),
             "bot_id": run["bot_id"],
             "correlation_id": run["correlation_id"],
             "status": run["status"],
@@ -675,9 +696,41 @@ class ToolLoopEngine:
     ) -> None:
         messages = state.setdefault("messages", [])
         messages.append(_tool_message(call, sanitized))
-        if len(messages) > 96:
+        if len(messages) > MAX_CONTEXT_MESSAGES:
             head = messages[:2]
-            state["messages"] = head + messages[-92:]
+            tail = messages[-(MAX_CONTEXT_MESSAGES - 2):]
+            # 裁掉最旧的整组对话，绝不留下没有前导 assistant 的孤儿 tool 消息。
+            while tail and tail[0].get("role") == "tool":
+                tail.pop(0)
+            state["messages"] = head + tail
+
+    def _trim_context(
+        self, messages: List[Dict[str, Any]]
+    ) -> Tuple[List[Dict[str, Any]], int]:
+        """按总字符预算整组裁掉最旧的 assistant/tool 对话组。
+
+        只保留开头的 system 与初始任务两条；返回 (消息, 被裁条数)。
+        """
+
+        def size(message: Mapping[str, Any]) -> int:
+            try:
+                return len(json.dumps(message, ensure_ascii=False, default=str))
+            except (TypeError, ValueError):
+                return len(str(message))
+
+        if len(messages) <= 2:
+            return messages, 0
+        head = list(messages[:2])
+        rest = list(messages[2:])
+        total = sum(size(item) for item in head) + sum(size(item) for item in rest)
+        dropped = 0
+        while rest and total > self.max_context_chars:
+            total -= size(rest.pop(0))
+            dropped += 1
+            while rest and rest[0].get("role") == "tool":
+                total -= size(rest.pop(0))
+                dropped += 1
+        return head + rest, dropped
 
     async def _execute_and_log(
         self,
@@ -707,9 +760,13 @@ class ToolLoopEngine:
         try:
             if spec.executor is None:
                 raise ToolError("not_implemented", "工具没有执行器")
-            result = await spec.executor(bot_id, args)
+            result = await asyncio.wait_for(spec.executor(bot_id, args), timeout=self.tool_timeout)
             ok = True
             error_code = ""
+        except asyncio.TimeoutError:
+            result = {"error": "timeout"}
+            ok = False
+            error_code = "timeout"
         except (ToolError, PolicyError) as exc:
             result = {"error": getattr(exc, "code", "tool_error")}
             ok = False
@@ -757,6 +814,11 @@ class ToolLoopEngine:
         run_id = str(run["id"])
         bot_id = str(run["bot_id"])
         call = queue[0]
+        if int(state.get("calls_used") or 0) >= int(state.get("max_calls") or self.max_total_calls):
+            notice = "达到最大工具调用次数，循环安全终止"
+            self._event(run_id, "decision", reason="max_calls")
+            self._finish(run_id, "failed", notice=notice, error="max_calls")
+            return "terminated"
         name = _clean(call.get("name"), 64)
         spec = self._tools.get(name)
         if spec is None:
@@ -861,14 +923,23 @@ class ToolLoopEngine:
                 return outcome
             queue.pop(0)
             state["queue"] = queue
+            state["calls_used"] = int(state.get("calls_used") or 0) + 1
             self._save_state(str(run["id"]), state)
         return "continue"
 
     async def _advance(self, run: Dict[str, Any]) -> Dict[str, Any]:
         run_id = str(run["id"])
         bot_id = str(run["bot_id"])
+        segment_start = self.clock()
         while True:
             run = self.db.get_tool_loop_run(run_id) or run
+            if str(run.get("status") or "") == "cancelled":
+                return self._result(run_id)
+            if self.clock() - segment_start > self.run_timeout:
+                notice = "工具循环超过单次执行时间预算，已安全终止"
+                self._event(run_id, "error", reason="run_timeout")
+                self._finish(run_id, "failed", notice=notice, error="run_timeout")
+                return self._result(run_id)
             state = dict(run.get("state") or {})
             messages = list(state.get("messages") or [])
             queue = list(state.get("queue") or [])
@@ -886,22 +957,38 @@ class ToolLoopEngine:
                 notice = "达到最大工具步数，循环安全终止"
                 self._finish(run_id, "failed", notice=notice, error="max_steps")
                 return self._result(run_id)
+            messages, trimmed = self._trim_context(messages)
+            if trimmed:
+                state["messages"] = messages
+                state["trimmed_messages"] = int(state.get("trimmed_messages") or 0) + trimmed
             try:
-                reply: ProviderReply = await self.providers.chat(
-                    bot_id,
-                    messages,
-                    tools=self.tool_payload(),
-                    correlation_id=str(run.get("correlation_id") or ""),
+                reply: ProviderReply = await asyncio.wait_for(
+                    self.providers.chat(
+                        bot_id,
+                        messages,
+                        tools=self.tool_payload(),
+                        correlation_id=str(run.get("correlation_id") or ""),
+                    ),
+                    timeout=self.provider_timeout,
                 )
+            except asyncio.TimeoutError:
+                notice = "模型调用超时，循环安全终止"
+                self._event(run_id, "error", reason="provider_timeout")
+                self._finish(run_id, "failed", notice=notice, error="provider_timeout")
+                return self._result(run_id)
             except ProviderError as exc:
                 notice = f"模型调用失败：{exc.code}"
                 self._event(run_id, "error", reason=exc.code, payload={"error": exc.code})
                 self._finish(run_id, "failed", notice=notice, error=exc.code)
                 return self._result(run_id)
+            current = self.db.get_tool_loop_run(run_id)
+            if current is not None and str(current.get("status") or "") == "cancelled":
+                return self._result(run_id)
             steps += 1
+            reply_text = str(reply.content or "")[:MAX_REPLY_CHARS]
             assistant = {
                 "role": "assistant",
-                "content": reply.content,
+                "content": reply_text,
             }
             calls = list(reply.tool_calls or [])[:MAX_CALLS_PER_STEP]
             if calls:
@@ -949,7 +1036,7 @@ class ToolLoopEngine:
                 },
             )
             if not calls:
-                content = reply.content.strip()
+                content = reply_text.strip()
                 self._finish(
                     run_id,
                     "completed",
@@ -985,13 +1072,23 @@ class ToolLoopEngine:
             {"role": "system", "content": (system_prompt or SYSTEM_PROMPT)[:4000]},
             {"role": "user", "content": objective[:8000]},
         ]
+        identifier = run_id or new_tool_run_id()
+        state = {
+            "messages": messages,
+            "queue": [],
+            "pending": {},
+            "capp_t": scope_expr,
+            "trace_id": correlation_id or identifier,
+            "calls_used": 0,
+            "max_calls": self.max_total_calls,
+        }
         run = self.db.create_tool_loop_run(
             bot_id,
             objective,
             correlation_id=correlation_id,
             max_steps=steps,
-            run_id=run_id or new_tool_run_id(),
-            state={"messages": messages, "queue": [], "pending": {}, "capp_t": scope_expr},
+            run_id=identifier,
+            state=state,
         )
         return await self._advance(run)
 
@@ -1017,6 +1114,8 @@ class ToolLoopEngine:
         run = self.db.get_tool_loop_run(approval.run_id)
         if run is None:
             return {"ok": False, "error": "unknown_run", "request_id": request_id}
+        if str(run.get("status") or "") == "cancelled":
+            return {"ok": False, "error": "run_cancelled", "request_id": request_id}
         self._event(
             approval.run_id, "approval", tool=approval.tool,
             capability=approval.capability, reason=resolved.decision,
@@ -1047,6 +1146,10 @@ class ToolLoopEngine:
             self._finish(approval.run_id, "failed", notice="审批通过但没有待执行调用",
                          error="pending_missing")
             return self._result(approval.run_id)
+        if int(state.get("calls_used") or 0) >= int(state.get("max_calls") or self.max_total_calls):
+            self._finish(approval.run_id, "failed",
+                         notice="达到最大工具调用次数，循环安全终止", error="max_calls")
+            return self._result(approval.run_id)
         call = queue[0]
         spec = self._tools.get(_clean(call.get("name"), 64))
         args = call.get("arguments") if isinstance(call.get("arguments"), Mapping) else {}
@@ -1069,6 +1172,7 @@ class ToolLoopEngine:
         queue.pop(0)
         state["queue"] = queue
         state["pending"] = {}
+        state["calls_used"] = int(state.get("calls_used") or 0) + 1
         self._save_state(approval.run_id, state)
         run = self.db.get_tool_loop_run(approval.run_id) or run
         result = await self._advance(run)
@@ -1078,6 +1182,28 @@ class ToolLoopEngine:
 
     def has_request(self, request_id: Any) -> bool:
         return self.broker.has(request_id)
+
+    def cancel(self, run_id: str, *, by: str = "") -> Dict[str, Any]:
+        """协作式取消：置 cancelled 后，下一次循环轮询/续跑时停止，不再执行任何工具。"""
+        run = self.db.get_tool_loop_run(_clean(run_id, 64))
+        if run is None:
+            return {"ok": False, "error": "not_found", "run_id": run_id}
+        status = str(run.get("status") or "")
+        if status in ("completed", "denied", "failed", "cancelled"):
+            return {"ok": True, "run_id": run["id"], "status": status, "cancelled": False}
+        state = dict(run.get("state") or {})
+        state["queue"] = []
+        state["pending"] = {}
+        state["notice"] = "工具循环已被取消"
+        pending_request = str(run.get("pending_request") or "")
+        if pending_request:
+            self.broker.expire(pending_request)
+        self._event(
+            run["id"], "decision", reason="cancelled",
+            payload={"by": _clean(by, 64) or "admin", "trace_id": str(state.get("trace_id") or "")},
+        )
+        self.db.update_tool_loop_run(run["id"], status="cancelled", state=state, error="cancelled")
+        return {"ok": True, "run_id": run["id"], "status": "cancelled", "cancelled": True}
 
     def sweep_expired(self) -> List[Dict[str, Any]]:
         """超时挂起一律终止并留下可回放的通知；返回被终止的运行。"""
@@ -1133,9 +1259,16 @@ class ToolLoopEngine:
 __all__ = (
     "APPROVAL_TTL_SECONDS",
     "DEFAULT_MAX_STEPS",
+    "MAX_CONTEXT_CHARS",
+    "MAX_CONTEXT_MESSAGES",
+    "MAX_REPLY_CHARS",
+    "MAX_RUN_SECONDS",
     "MAX_STEPS_LIMIT",
+    "MAX_TOTAL_CALLS",
+    "PROVIDER_TIMEOUT_SECONDS",
     "SYSTEM_PROMPT",
     "TOOL_LOOP_SCHEMA",
+    "TOOL_TIMEOUT_SECONDS",
     "ToolApprovalBroker",
     "ToolError",
     "ToolLoopEngine",

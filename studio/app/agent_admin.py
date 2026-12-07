@@ -23,6 +23,7 @@ from urllib.parse import parse_qs, quote
 from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.responses import Response
 
+from . import rate_limit
 from .agent_preferences import PreferenceError
 from .database import AUDIT_STAGES, LedgerError
 from .guest_portal import CSP_POLICY, LINK_PATH_PREFIX, GuestError, token_mask
@@ -164,10 +165,43 @@ def add_book_routes(app: FastAPI) -> None:
         error: str = "",
         nonce: str = "",
         status: int = 200,
+        extra: Optional[Mapping[str, str]] = None,
     ) -> Response:
         return _html(
-            portal.render(view, locale=locale, error=error, form={"action": "", "nonce": nonce}), status
+            portal.render(view, locale=locale, error=error, form={"action": "", "nonce": nonce}),
+            status,
+            extra,
         )
+
+    # 访客令牌验签失败的来源 IP 计数：令牌是长随机串，正常访客不会失败；连续失败只可能是
+    # 枚举。计数与其余认证失败共用 ``auth_limiter``（进程内滑动窗口，见 rate_limit 文档）。
+    _GUEST_FAILURE_REASONS = frozenset(
+        {"malformed", "bad_signature", "unknown_token", "expired", "revoked"}
+    )
+
+    def guest_limit_key(request: Request) -> str:
+        host = request.client.host if request.client else "unknown"
+        return rate_limit.auth_key("guest", host)
+
+    def guest_blocked(request: Request) -> Optional[Response]:
+        retry = rate_limit.auth_limiter().check(guest_limit_key(request))
+        if not retry:
+            return None
+        return page(
+            portal_of(request),
+            {"messages": []},
+            locale=_locale_of(request),
+            error="rate_limited",
+            status=429,
+            extra={"Retry-After": str(rate_limit.retry_after_for(retry))},
+        )
+
+    def guest_failed(request: Request, exc: GuestError) -> None:
+        if exc.reason in _GUEST_FAILURE_REASONS:
+            rate_limit.auth_limiter().record(guest_limit_key(request))
+
+    def guest_passed(request: Request) -> None:
+        rate_limit.auth_limiter().clear(guest_limit_key(request))
 
     @app.get(LINK_PATH_PREFIX.rstrip("/"), include_in_schema=False)
     async def book_without_token(request: Request) -> Response:
@@ -177,15 +211,20 @@ def add_book_routes(app: FastAPI) -> None:
     @app.get(LINK_PATH_PREFIX + "{token}", include_in_schema=False)
     async def book_page(token: str, request: Request) -> Response:
         portal = portal_of(request)
+        blocked = guest_blocked(request)
+        if blocked is not None:
+            return blocked
         locale = _locale_of(request)
         key = _token_key(token)
         try:
             view = await portal.resolve(token, headers=_request_headers(request))
         except GuestError as exc:
             _NONCES.drop(key)
+            guest_failed(request, exc)
             return page(
                 portal, _fallback_view(request, token), locale=locale, error=exc.reason, status=exc.http_status
             )
+        guest_passed(request)
         view["csrf"] = _NONCES.issue(key)
         return page(portal, view, locale=locale, nonce=view["csrf"])
 
@@ -193,6 +232,9 @@ def add_book_routes(app: FastAPI) -> None:
     async def book_submit(token: str, request: Request) -> Response:
         """同一个 URL 收两种表单：``__op=message`` 说话，``__op=ics`` 下载日历邀请。"""
         portal = portal_of(request)
+        blocked = guest_blocked(request)
+        if blocked is not None:
+            return blocked
         key = _token_key(token)
         form = await _form(request)
         locale = _locale_of(request, form)
@@ -210,6 +252,7 @@ def add_book_routes(app: FastAPI) -> None:
                 return _ics_response(filename, body)
             reply = await portal.message(token, _clean(form.get("message"), 4000), headers=headers)
         except GuestError as exc:
+            guest_failed(request, exc)
             view = _fallback_view(request, token)
             view["csrf"] = _NONCES.issue(key)
             return page(
@@ -219,6 +262,7 @@ def add_book_routes(app: FastAPI) -> None:
             return page(
                 portal, _fallback_view(request, token), locale=locale, error="ledger_unavailable", status=503
             )
+        guest_passed(request)
         view = _fallback_view(request, token)
         view["csrf"] = _NONCES.issue(key)
         view["ics_ready"] = bool(view.get("ics_ready")) or bool(_clean(reply.get("proposal_id"), 64))
@@ -228,9 +272,13 @@ def add_book_routes(app: FastAPI) -> None:
     async def book_invite(token: str, request: Request) -> Response:
         """直链下载：仍然要求同一段会话与「主人已确认」，不额外消耗访问额度。"""
         portal = portal_of(request)
+        blocked = guest_blocked(request)
+        if blocked is not None:
+            return blocked
         try:
             filename, body = await portal.ics(token, headers=_request_headers(request))
         except GuestError as exc:
+            guest_failed(request, exc)
             return page(
                 portal,
                 _fallback_view(request, token),
@@ -238,6 +286,7 @@ def add_book_routes(app: FastAPI) -> None:
                 error=exc.reason,
                 status=exc.http_status,
             )
+        guest_passed(request)
         return _ics_response(filename, body)
 
 

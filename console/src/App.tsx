@@ -7,6 +7,7 @@ import Security from "./Security";
 import StatusCapsule from "./StatusCapsule";
 import TokenGate from "./TokenGate";
 import { ApiFailure, api, readToken } from "./api";
+import type { BotRow, BotsResponse, OverviewResponse, ScopeResponse, StatusResponse } from "./types";
 import { currentLocale, getCatalog, isRtl, makeT } from "./i18n";
 import { errorText } from "./ui";
 
@@ -20,10 +21,10 @@ export default function App() {
   const [view, setView] = useState<View>("overview");
   const [token, setToken] = useState(readToken);
   const [gateOpen, setGateOpen] = useState(() => !readToken());
-  const [overview, setOverview] = useState<any | null>(null);
-  const [status, setStatus] = useState<any | null>(null);
-  const [botsData, setBotsData] = useState<any | null>(null);
-  const [scopes, setScopes] = useState<Record<string, any>>({});
+  const [overview, setOverview] = useState<OverviewResponse | null>(null);
+  const [status, setStatus] = useState<StatusResponse | null>(null);
+  const [botsData, setBotsData] = useState<BotsResponse | null>(null);
+  const [scopes, setScopes] = useState<Record<string, ScopeResponse>>({});
   const [notice, setNotice] = useState<Notice>(null);
   const noticeTimer = useRef<number | undefined>(undefined);
 
@@ -52,9 +53,9 @@ export default function App() {
     if (!token || gateOpen) return;
     try {
       const [nextOverview, nextStatus, nextBots] = await Promise.all([
-        api("/api/admin/overview"),
-        api("/api/admin/status"),
-        api("/api/admin/bots"),
+        api<OverviewResponse>("/api/admin/overview"),
+        api<StatusResponse>("/api/admin/status"),
+        api<BotsResponse>("/api/admin/bots"),
       ]);
       setOverview(nextOverview);
       setStatus(nextStatus);
@@ -72,7 +73,7 @@ export default function App() {
     return () => window.clearInterval(timer);
   }, [token, gateOpen, refresh]);
 
-  const bots: any[] = useMemo(
+  const bots: BotRow[] = useMemo(
     () => (Array.isArray(botsData?.bots) ? botsData!.bots : []),
     [botsData],
   );
@@ -85,7 +86,7 @@ export default function App() {
     Promise.all(
       ids.map(async (id) => {
         try {
-          const row = await api(`/api/admin/bots/${encodeURIComponent(id)}/scope`);
+          const row = await api<ScopeResponse>(`/api/admin/bots/${encodeURIComponent(id)}/scope`);
           return [id, row] as const;
         } catch {
           return [id, null] as const;
@@ -93,7 +94,7 @@ export default function App() {
       }),
     ).then((pairs) => {
       if (cancelled) return;
-      const next: Record<string, any> = {};
+      const next: Record<string, ScopeResponse> = {};
       for (const [id, row] of pairs) if (row) next[id] = row;
       setScopes(next);
     }).catch(() => undefined);

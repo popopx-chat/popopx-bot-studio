@@ -4,6 +4,7 @@ import {
 } from "glisse";
 import { api } from "./api";
 import type { Translate } from "./i18n";
+import type { BotRow } from "./types";
 import {
   Card, Chip, Empty, KV, errorText, fmtTime, shortId, stateTone,
 } from "./ui";
@@ -19,7 +20,7 @@ function botItems(bots: any[]) {
 }
 
 export default function Orchestration(props: {
-  bots: any[];
+  bots: BotRow[];
   t: Translate;
   notify: (text: string, tone?: "ok" | "bad") => void;
 }) {

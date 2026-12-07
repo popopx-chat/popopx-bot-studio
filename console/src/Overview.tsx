@@ -3,6 +3,7 @@ import { Button } from "glisse";
 import { api } from "./api";
 import type { Translate } from "./i18n";
 import { Card, Chip, Empty, KV, errorText, fmtNum, fmtTime, fmtUptime, stateTone } from "./ui";
+import type { BotRow, BotsResponse, OverviewResponse, RuntimeState, ScopeResponse } from "./types";
 
 function ScopeChips(props: { scope: any; t: Translate }) {
   const { scope, t } = props;
@@ -29,9 +30,9 @@ function ScopeChips(props: { scope: any; t: Translate }) {
 }
 
 export default function Overview(props: {
-  overview: any | null;
-  botsData: any | null;
-  scopes: Record<string, any>;
+  overview: OverviewResponse | null;
+  botsData: BotsResponse | null;
+  scopes: Record<string, ScopeResponse>;
   t: Translate;
   reload: () => void;
   notify: (text: string, tone?: "ok" | "bad") => void;
@@ -39,8 +40,9 @@ export default function Overview(props: {
   const { overview, botsData, scopes, t, reload, notify } = props;
   const [busy, setBusy] = useState<Record<string, string>>({});
 
-  const bots: any[] = botsData?.bots || [];
-  const runtimes: any[] = botsData?.runtime?.bots || [];
+  const bots: BotRow[] = botsData?.bots || [];
+  const rawRuntimes = botsData?.runtime?.bots;
+  const runtimes: RuntimeState[] = Array.isArray(rawRuntimes) ? (rawRuntimes as RuntimeState[]) : [];
   const runtimeOf = (id: string) => runtimes.find((row) => row.bot_id === id) || {};
 
   const act = async (botId: string, verb: "start" | "stop" | "restart") => {

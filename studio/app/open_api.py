@@ -51,6 +51,7 @@ from urllib.parse import parse_qsl, urlsplit
 from fastapi import APIRouter, Depends, Request
 from fastapi.responses import JSONResponse
 
+from . import rate_limit
 from .bot_supervisor import BotSupervisorError, parse_chat_ref
 from .config import Settings, is_loopback_host, load_settings
 from .database import Database, LedgerError, connect as connect_ledger
@@ -147,6 +148,7 @@ class AuthFailure:
     status: int
     error_code: int
     description: str
+    retry_after: float = 0.0
 
 
 def ok(result: Any, **extra: Any) -> JSONResponse:
@@ -155,14 +157,20 @@ def ok(result: Any, **extra: Any) -> JSONResponse:
     return JSONResponse(status_code=200, content=payload)
 
 
-def fail(status: int, error_code: int, description: str, **extra: Any) -> JSONResponse:
+def fail(status: int, error_code: int, description: str, *,
+         retry_after: float = 0.0, **extra: Any) -> JSONResponse:
     payload: Dict[str, Any] = {
         "ok": False,
         "error_code": int(error_code),
         "description": str(description)[:400],
     }
     payload.update(extra)
-    return JSONResponse(status_code=int(status), content=payload)
+    headers: Dict[str, str] = {}
+    if float(retry_after or 0.0) > 0:
+        wait = max(1, int(round(float(retry_after) + 0.499)))
+        payload["retry_after"] = wait
+        headers["Retry-After"] = str(wait)
+    return JSONResponse(status_code=int(status), content=payload, headers=headers or None)
 
 
 def _detail(exc: BaseException) -> str:
@@ -402,15 +410,34 @@ async def require_bot(request: Request) -> Union[Dict[str, Any], AuthFailure]:
 
     失败时返回 :class:`AuthFailure`（由 :func:`guard` 转成 401 JSON），而不是抛异常
     —— 依赖里抛出的异常不会被端点外层 try/except 捕获。
+    Token 认证失败按来源 IP 累计，超限后返回 429（进程内计数，见 ``rate_limit``）。
     """
+    host = request.client.host if request.client else "unknown"
+    key = rate_limit.auth_key("open_api", host)
+    limiter = rate_limit.auth_limiter()
+    retry = limiter.check(key)
+    if retry:
+        return AuthFailure(
+            429,
+            429,
+            "Bot Token 认证失败次数过多，请稍后再试",
+            retry_after=rate_limit.retry_after_for(retry),
+        )
+
+    def _failed(description: str) -> AuthFailure:
+        limiter.record(key)
+        return AuthFailure(401, 401, description)
+
     token = _extract_token(request)
     if not token:
-        return AuthFailure(
-            401,
-            401,
-            "缺少 Bot Token：请使用 'Authorization: Bearer <BOT_TOKEN>' 或 /bot<TOKEN>/ 路径",
+        return _failed(
+            "缺少 Bot Token：请使用 'Authorization: Bearer <BOT_TOKEN>' 或 /bot<TOKEN>/ 路径"
         )
-    return _lookup_bot(token)
+    bot = _lookup_bot(token)
+    if isinstance(bot, AuthFailure):
+        return _failed(bot.description) if bot.status == 401 else bot
+    limiter.clear(key)
+    return bot
 
 
 def guard(fn: Callable[..., Awaitable[JSONResponse]]) -> Callable[..., Awaitable[JSONResponse]]:
@@ -421,7 +448,12 @@ def guard(fn: Callable[..., Awaitable[JSONResponse]]) -> Callable[..., Awaitable
         try:
             for value in kwargs.values():
                 if isinstance(value, AuthFailure):
-                    return fail(value.status, value.error_code, value.description)
+                    return fail(
+                        value.status,
+                        value.error_code,
+                        value.description,
+                        retry_after=value.retry_after,
+                    )
             return await fn(*args, **kwargs)
         except ApiError as exc:
             return exc.as_response()

@@ -1,6 +1,6 @@
 """``python3 -m app.main --self-test`` 的全量自检运行器。
 
-分组设计（37 组，按运行顺序；权威清单见文件末尾的 ``SELF_TEST_GROUPS``）：
+分组设计（38 组，按运行顺序；权威清单见文件末尾的 ``SELF_TEST_GROUPS``）：
 配置与权限、SQLite 账本、WebSocket 协议帧、进程监督、开通初始化、规则引擎、
 路由引擎、网关管线、插件总线、预设模板与破冰引导、开发者 Open API、Web 后台、
 i18n 完整性、Web 实时链路、隐私邀请链接、跨 Agent 编排、二维码诊断降级、冷备往返、
@@ -8,7 +8,7 @@ i18n 完整性、Web 实时链路、隐私邀请链接、跨 Agent 编排、二�
 安全边界、工作流画布、双人日程协商、外部 IM 官方桥接、治理闸门与审计、
 工具循环、多 Provider 注册表、版本快照与回放、字段加密、capp_t 能力范围、发行打包、
 P1 加固（Docker 非 root、ReDoS、Cron、路径、命令执行、SSRF、数据库可靠性、
-工具隔离、审批、访客门户）。
+工具隔离、审批、访客门户）、P2 工程化（限流等，见 ``selftest_p2``）。
 
 自检只依赖 ``studio/tests/fake_popopx_cli.py``（一个同样讲真协议的本地替身），
 因此不需要真实的 ``popopx-cli``，也不会连接任何 SMP 服务器。
@@ -7034,6 +7034,7 @@ SELF_TEST_GROUPS: Dict[str, Callable[[SelfTest, Harness], None]] = {
     "release_packaging": _external_group("selftest_release", "release_packaging"),
     "hardening": _external_group("selftest_hardening", "hardening"),
     "p1_hardening": _external_group("selftest_p1", "p1_hardening"),
+    "p2_engineering": _external_group("selftest_p2", "p2_engineering"),
 }
 
 

@@ -186,8 +186,12 @@ class Settings:
     #: 历史客户端的过渡开关：为 True 时才接受 ``?token=`` 查询串凭证。
     #: 默认关闭（P0-01）；开启会在每次使用查询串认证时返回弃用告警头。
     allow_query_token: bool = False
-    #: 管理面鉴权失败限流（每分钟每来源 IP）；0 表示关闭。
+    #: 管理面鉴权失败限流（``limit`` 次 / ``window`` 秒 / 每来源 IP）；limit=0 关闭。
     auth_failure_limit: int = 20
+    auth_failure_window: int = 300
+    #: 入站 IM Webhook 限流（per platform+bot+IP）；limit=0 关闭。
+    webhook_rate_limit: int = 300
+    webhook_rate_window: int = 60
     #: 结构化日志：``STUDIO_LOG_FORMAT=json`` 输出单行 JSON，默认 text 便于本地开发。
     log_format: str = "text"
     data_dir: Path = field(default_factory=default_data_dir)
@@ -429,6 +433,15 @@ def load_settings(
     auth_failure_limit = _int_env(env, "STUDIO_AUTH_FAILURE_LIMIT", 20)
     if auth_failure_limit < 0:
         raise ConfigError("STUDIO_AUTH_FAILURE_LIMIT 不能为负数")
+    auth_failure_window = _int_env(env, "STUDIO_AUTH_FAILURE_WINDOW", 300)
+    if auth_failure_window < 1:
+        raise ConfigError("STUDIO_AUTH_FAILURE_WINDOW 必须是正整数秒")
+    webhook_rate_limit = _int_env(env, "STUDIO_WEBHOOK_RATE_LIMIT", 300)
+    if webhook_rate_limit < 0:
+        raise ConfigError("STUDIO_WEBHOOK_RATE_LIMIT 不能为负数")
+    webhook_rate_window = _int_env(env, "STUDIO_WEBHOOK_RATE_WINDOW", 60)
+    if webhook_rate_window < 1:
+        raise ConfigError("STUDIO_WEBHOOK_RATE_WINDOW 必须是正整数秒")
     log_format = (env.get("STUDIO_LOG_FORMAT") or "text").strip().lower() or "text"
     if log_format not in {"text", "json"}:
         raise ConfigError("STUDIO_LOG_FORMAT 只能是 text 或 json")
@@ -469,6 +482,9 @@ def load_settings(
         environment=environment,
         allow_query_token=allow_query_token,
         auth_failure_limit=auth_failure_limit,
+        auth_failure_window=auth_failure_window,
+        webhook_rate_limit=webhook_rate_limit,
+        webhook_rate_window=webhook_rate_window,
         log_format=log_format,
         data_dir=data_dir,
         cli_bin_path=cli_bin,

@@ -8,13 +8,21 @@
 
 from __future__ import annotations
 
+import hashlib
+import logging
+import re
 import time
 from typing import Any, Dict, List, Mapping, Optional
 
 from fastapi import Depends, FastAPI, HTTPException, Request
 
 from . import admin_audit
-from .database import Database, LedgerError, WORKFLOW_RUN_STATUSES
+from .database import (
+    Database,
+    LedgerError,
+    WORKFLOW_RUN_STATUSES,
+    new_workflow_run_id,
+)
 from .schedule_negotiator import (
     ScheduleError,
     ScheduleNegotiator,
@@ -36,6 +44,13 @@ from .workflows import (
 ADMIN_PREFIX = "/api/admin"
 TERMINAL_RUN_STATUSES = ("succeeded", "failed", "cancelled")
 MAX_RUN_LIST = 200
+IDEMPOTENCY_KEY_RE = re.compile(r"^[A-Za-z0-9_-]{8,128}$")
+log = logging.getLogger("popopx.studio.workflow")
+
+
+def _idempotent_run_id(workflow_id: str, key: str) -> str:
+    digest = hashlib.sha256(f"{workflow_id}|{key}".encode("utf-8")).hexdigest()[:16]
+    return f"wr_{digest}"
 
 
 def _clean(value: Any, limit: int = 128) -> str:
@@ -149,6 +164,13 @@ def add_workflow_routes(app: FastAPI) -> None:
             "deliverable": (run.get("output") or {}).get("deliverable") or {},
             "error": run.get("error", ""),
         }
+
+    def run_is_cancelled(db: Database, run_id: str) -> bool:
+        try:
+            row = db.get_workflow_run(run_id)
+        except LedgerError:
+            return False
+        return bool(row) and str(row.get("status") or "") == "cancelled"
 
     # ------------------------------------------------------------- templates
     @app.get(f"{ADMIN_PREFIX}/workflows/template")
@@ -363,22 +385,84 @@ def add_workflow_routes(app: FastAPI) -> None:
             if key in payload and key not in inputs:
                 inputs = dict(inputs)
                 inputs[key] = payload[key]
-        engine = WorkflowEngine()
+        idem_key = _clean(request.headers.get("idempotency-key"), 128)
+        if idem_key and not IDEMPOTENCY_KEY_RE.match(idem_key):
+            return fail(
+                400,
+                "Idempotency-Key 只能包含字母、数字、下划线与短横线（8-128 字符）",
+                reason="bad_idempotency_key",
+            )
+        db = ledger(request)
+        if idem_key:
+            run_id = _idempotent_run_id(workflow_id, idem_key)
+            try:
+                db.create_workflow_run(
+                    workflow_id, str(record["bot_id"]), run_id=run_id, status="running"
+                )
+            except LedgerError:
+                existing = db.get_workflow_run(run_id)
+                if existing is None:
+                    raise
+                return ok({**run_payload(record, existing), "idempotent": True})
+        else:
+            run_id = new_workflow_run_id()
+            db.create_workflow_run(
+                workflow_id, str(record["bot_id"]), run_id=run_id, status="running"
+            )
+        engine = WorkflowEngine(cancel_check=lambda: run_is_cancelled(db, run_id))
         try:
             result = await engine.execute(
                 record["graph"], profile=record["profile"], inputs=inputs,
-                workflow_id=workflow_id,
+                workflow_id=workflow_id, run_id=run_id,
             )
         except WorkflowError as exc:
+            try:
+                db.update_workflow_run(
+                    run_id, status="failed", error=str(exc.code)[:2000], finished_at=time.time()
+                )
+            except LedgerError:
+                log.warning("workflow run %s 失败状态落库失败", run_id, exc_info=True)
             return bad_workflow(exc)
-        run = persist_run(request, record, result)
-        return ok(run_payload(record, run))
+        run = persist_run(request, record, result, run_id=run_id)
+        return ok({**run_payload(record, run), "idempotent": False})
 
     @app.get(f"{ADMIN_PREFIX}/workflows/{{workflow_id}}/runs")
     async def workflow_runs(workflow_id: str, request: Request, _=Depends(require_admin)) -> Any:
         workflow_or_404(request, workflow_id)
         runs = ledger(request).list_workflow_runs(workflow_id, limit=MAX_RUN_LIST)
         return ok({"runs": runs, "count": len(runs)})
+
+    @app.get(f"{ADMIN_PREFIX}/workflows/{{workflow_id}}/runs/{{run_id}}")
+    async def workflow_run_get(
+        workflow_id: str, run_id: str, request: Request, _=Depends(require_admin)
+    ) -> Any:
+        record = workflow_or_404(request, workflow_id)
+        run = ledger(request).get_workflow_run(run_id)
+        if run is None or run.get("workflow_id") != workflow_id:
+            return fail(404, f"运行 {run_id} 不存在")
+        return ok(run_payload(record, run))
+
+    @app.post(f"{ADMIN_PREFIX}/workflows/{{workflow_id}}/runs/{{run_id}}/cancel")
+    async def workflow_run_cancel(
+        workflow_id: str, run_id: str, request: Request, _=Depends(require_admin)
+    ) -> Any:
+        """协作式取消：运行中的引擎在下一个节点边界停止，已完成的节点保留。"""
+        record = workflow_or_404(request, workflow_id)
+        db = ledger(request)
+        run = db.get_workflow_run(run_id)
+        if run is None or run.get("workflow_id") != workflow_id:
+            return fail(404, f"运行 {run_id} 不存在")
+        status = str(run.get("status") or "")
+        if status in TERMINAL_RUN_STATUSES:
+            return ok({"run": run, "cancelled": False, "status": status})
+        updated = db.update_workflow_run(
+            run_id, status="cancelled", error="cancelled_by_user", finished_at=time.time()
+        )
+        admin_audit.record(
+            db, "workflow.cancel", bot_id=str(record.get("bot_id") or ""),
+            target=run_id, detail="api",
+        )
+        return ok({"run": updated, "cancelled": True, "status": "cancelled"})
 
     @app.post(f"{ADMIN_PREFIX}/workflows/{{workflow_id}}/runs/{{run_id}}/decision")
     async def workflow_run_decision(
@@ -395,7 +479,8 @@ def add_workflow_routes(app: FastAPI) -> None:
             return fail(400, "approve 必须是布尔值", reason="bad_decision")
         output = run.get("output") or {}
         state = output.get("state") if isinstance(output.get("state"), Mapping) else {}
-        engine = WorkflowEngine()
+        db = ledger(request)
+        engine = WorkflowEngine(cancel_check=lambda: run_is_cancelled(db, run_id))
         try:
             result = await engine.execute(
                 record["graph"],

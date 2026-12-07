@@ -50,8 +50,18 @@ export async function api<T = any>(path: string, options: RequestOptions = {}): 
     if (response.status === 401) {
       window.dispatchEvent(new CustomEvent("lg-console-unauthorized"));
     }
-    const detail = payload && (payload.description || payload.detail);
-    throw new ApiFailure(response.status, String(detail || response.statusText || "request failed"));
+    // Route-level errors use {ok,error_code,description}; FastAPI HTTPException
+    // wraps the same dict under `detail`, so read both shapes instead of
+    // stringifying an object into "[object Object]".
+    const detail =
+      payload &&
+      (payload.description ||
+        (payload.detail && payload.detail.description) ||
+        payload.detail);
+    throw new ApiFailure(
+      response.status,
+      String(detail || response.statusText || "request failed"),
+    );
   }
   return payload as T;
 }

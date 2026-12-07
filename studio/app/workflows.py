@@ -18,8 +18,10 @@
 
 from __future__ import annotations
 
+import asyncio
 import copy
 import hashlib
+import inspect
 import json
 import math
 import re
@@ -52,6 +54,12 @@ MAX_TEXT_CHARS = 8000
 MAX_RESOURCE_CHARS = 2048
 MAX_PREVIEW_CHARS = 500
 RUN_OUTPUT_MAX_CHARS = 200000
+#: 单节点执行器超时（秒）；同步执行器在线程里跑，超时只丢弃结果、不杀线程。
+NODE_TIMEOUT_SECONDS = 30.0
+#: 整次执行的墙钟预算（秒）；每个节点开始前检查，超时即失败并保留已有轨迹。
+WORKFLOW_TIMEOUT_SECONDS = 120.0
+#: 触发消息单条上限；超长输入直接拒绝而不是悄悄截断匹配语义。
+MAX_INPUT_TEXT_CHARS = 65536
 
 _RUN_OK = "succeeded"
 _RUN_AWAITING = "awaiting_user"
@@ -610,11 +618,43 @@ class WorkflowEngine:
         tool_executor: Optional[Callable[[Dict[str, Any]], Any]] = None,
         approver: Optional[Callable[[Dict[str, Any]], Any]] = None,
         clock: Callable[[], float] = time.time,
+        node_timeout: float = NODE_TIMEOUT_SECONDS,
+        total_timeout: float = WORKFLOW_TIMEOUT_SECONDS,
+        cancel_check: Optional[Callable[[], bool]] = None,
     ) -> None:
         self.expert_executor = expert_executor
         self.tool_executor = tool_executor
         self.approver = approver
         self.clock = clock
+        self.node_timeout = max(0.05, float(node_timeout))
+        self.total_timeout = max(0.1, float(total_timeout))
+        self.cancel_check = cancel_check
+
+    async def _invoke(self, fn: Callable[[Dict[str, Any]], Any], request: Dict[str, Any],
+                      *, node_id: str) -> Any:
+        """执行器统一入口：协程直接等待，同步函数丢进线程，两者都受节点超时约束。"""
+
+        async def call() -> Any:
+            if inspect.iscoroutinefunction(fn):
+                return await fn(request)
+            return await _maybe_await(await asyncio.to_thread(fn, request))
+
+        try:
+            return await asyncio.wait_for(call(), timeout=self.node_timeout)
+        except asyncio.TimeoutError as exc:
+            raise WorkflowError(
+                "node_timeout",
+                f"节点 {node_id} 执行超过 {self.node_timeout:g} 秒",
+                node_id=node_id,
+            ) from exc
+
+    def _cancelled(self) -> bool:
+        if self.cancel_check is None:
+            return False
+        try:
+            return bool(self.cancel_check())
+        except Exception:  # noqa: BLE001 - 取消探针失败不能反过来拖垮执行
+            return False
 
     async def execute(
         self,
@@ -638,6 +678,12 @@ class WorkflowEngine:
             predecessors[edge["target"]].append(edge["source"])
 
         payload = _mapping(inputs)
+        message_text = str(payload.get("message") or "")
+        if len(message_text) > MAX_INPUT_TEXT_CHARS:
+            raise WorkflowError(
+                "input_too_large",
+                f"触发消息超过 {MAX_INPUT_TEXT_CHARS} 字符上限",
+            )
         state: Dict[str, Dict[str, Any]] = {}
         trace: List[Dict[str, Any]] = []
         if resume_state:
@@ -667,9 +713,19 @@ class WorkflowEngine:
         failure: Optional[Dict[str, Any]] = None
         order = normalized["_order"]
         started_at = self.clock()
+        deadline = started_at + self.total_timeout
 
         for position, node_id in enumerate(order):
             if awaiting or failure:
+                break
+            if self._cancelled():
+                failure = WorkflowError("cancelled_by_user", "工作流已被取消")
+                break
+            if self.clock() > deadline:
+                failure = WorkflowError(
+                    "workflow_timeout",
+                    f"工作流执行超过 {self.total_timeout:g} 秒总预算",
+                )
                 break
             node = nodes[node_id]
             if node_id in state:
@@ -684,7 +740,7 @@ class WorkflowEngine:
                 continue
             try:
                 if kind == "trigger_message":
-                    message = str(payload.get("message") or "")
+                    message = message_text
                     if not self._message_matches(node["config"], message):
                         raise WorkflowError(
                             "trigger_no_match",
@@ -722,7 +778,7 @@ class WorkflowEngine:
                     if resume_from == node_id:
                         approved = bool(approval_decision)
                     elif self.approver is not None:
-                        approved = bool(await _maybe_await(self.approver(request)))
+                        approved = bool(await self._invoke(self.approver, request, node_id=node_id))
                     else:
                         awaiting = node_id
                         break
@@ -779,8 +835,9 @@ class WorkflowEngine:
             }
             return pending
         if failure:
+            status = _RUN_CANCELLED if failure.code == "cancelled_by_user" else _RUN_FAILED
             return self._finish(
-                _RUN_FAILED,
+                status,
                 state,
                 trace,
                 normalized,
@@ -837,7 +894,7 @@ class WorkflowEngine:
                     pid: self._wrapped_context(result) for pid, result in upstream.items()
                 },
             }
-            raw = await _maybe_await(self.expert_executor(request))
+            raw = await self._invoke(self.expert_executor, request, node_id=node_id)
         else:
             raise WorkflowError(
                 "expert_executor_missing",
@@ -893,7 +950,7 @@ class WorkflowEngine:
                     pid: self._wrapped_context(result) for pid, result in upstream.items()
                 },
             }
-            raw = await _maybe_await(self.tool_executor(request))
+            raw = await self._invoke(self.tool_executor, request, node_id=node_id)
         else:
             raise WorkflowError(
                 "tool_executor_missing",
@@ -1045,12 +1102,15 @@ def run_summary(result: Mapping[str, Any]) -> Dict[str, Any]:
 
 
 __all__ = (
+    "MAX_INPUT_TEXT_CHARS",
     "MAX_NODES",
+    "NODE_TIMEOUT_SECONDS",
     "OUTPUT_FORMATS",
     "TOOL_RESOURCE_KINDS",
     "TRIGGER_MATCHES",
     "WORKFLOW_KINDS",
     "WORKFLOW_SCHEMA",
+    "WORKFLOW_TIMEOUT_SECONDS",
     "WorkflowEngine",
     "WorkflowError",
     "default_template",

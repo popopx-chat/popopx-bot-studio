@@ -45,7 +45,7 @@ from .capability_dispatcher import CapabilityDispatcher
 from .capability_scope import CapabilityScopeEnforcer, ScopeError
 from .config import DEFAULT_HOST, DEFAULT_PORT, Settings, is_loopback_host, load_settings
 from .database import ADMIN_AUDIT_ACTIONS, Database, LedgerError, connect
-from .errors import AuthorizationError, install_error_handlers
+from .errors import AuthorizationError, RateLimitError, install_error_handlers
 from .logging_utils import (
     RequestContextMiddleware,
     configure_logging,
@@ -74,6 +74,7 @@ from .orchestrator import Orchestrator
 from .orchestrator_local import attach_local_capabilities
 from .plugin_manager import PluginError, PluginManager, retention_log_text
 from . import presets
+from . import rate_limit
 from .presets import PresetError
 from .router_engine import RouterEngine
 from .rule_engine import InboundMessage, RuleEngine
@@ -468,12 +469,23 @@ def token_ok(request: Request, settings: Settings) -> bool:
 
 def require_admin(request: Request) -> Settings:
     settings: Settings = request.app.state.stack.settings
+    limiter = rate_limit.auth_limiter()
+    host = request.client.host if request.client else "unknown"
+    key = rate_limit.auth_key("admin", host)
+    retry = limiter.check(key)
+    if retry:
+        raise RateLimitError(
+            "认证失败次数过多，请稍后再试",
+            retry_after=rate_limit.retry_after_for(retry),
+        )
     if not token_ok(request, settings):
+        limiter.record(key)
         raise HTTPException(
             status_code=401,
             detail={"ok": False, "error_code": 401, "description": "缺少或错误的 STUDIO_ADMIN_TOKEN"},
             headers={"WWW-Authenticate": "X-Studio-Token"},
         )
+    limiter.clear(key)
     if getattr(request.state, "auth_source", "") == "cookie":
         problem = csrf_problem(request)
         if problem:
@@ -645,6 +657,12 @@ def create_app(
     )
     app.state.stack = built
     app.state.runtime = {"managed": managed, "spawn": spawn}
+    rate_limit.configure(
+        auth_limit=built.settings.auth_failure_limit,
+        auth_window=float(built.settings.auth_failure_window),
+        webhook_limit=built.settings.webhook_rate_limit,
+        webhook_window=float(built.settings.webhook_rate_window),
+    )
     app.add_middleware(SecurityHeadersMiddleware)
     app.add_middleware(LegacyQueryTokenMiddleware, settings=built.settings)
     app.add_middleware(RequestContextMiddleware, component="http")
@@ -799,6 +817,22 @@ def _register_routes(app: FastAPI) -> None:
     @app.get(f"{API_PREFIX}/overview")
     async def admin_overview(request: Request, _=Depends(require_admin)) -> Dict[str, Any]:
         return ok(stack_of(request).overview())
+
+    @app.post(f"{API_PREFIX}/tool-runs/{{run_id}}/cancel")
+    async def admin_tool_run_cancel(
+        run_id: str, request: Request, _=Depends(require_admin)
+    ) -> JSONResponse:
+        """协作式取消工具循环：置 cancelled，下一次轮询/续跑即停止执行。"""
+        engine = getattr(stack_of(request), "tool_loop", None)
+        if engine is None:
+            raise HTTPException(
+                status_code=503,
+                detail={"ok": False, "error_code": 503, "description": "工具循环引擎未装配"},
+            )
+        result = engine.cancel(run_id, by="admin")
+        if not result.get("ok"):
+            return fail(404, "工具循环不存在", reason="not_found")
+        return ok(result)
 
     @app.get(f"{API_PREFIX}/status")
     async def admin_status(request: Request, _=Depends(require_admin)) -> Dict[str, Any]:

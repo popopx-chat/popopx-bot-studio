@@ -1,21 +1,21 @@
 import { Glass } from "glisse";
 import type { Translate } from "./i18n";
 import { Dot, fmtNum } from "./ui";
+import type { OverviewResponse, StatusResponse } from "./types";
 
 export default function StatusCapsule(props: {
-  overview: any | null;
-  status: any | null;
+  overview: OverviewResponse | null;
+  status: StatusResponse | null;
   t: Translate;
 }) {
   const { overview, status, t } = props;
-  const ready = Boolean(overview && status);
   const loopback = overview ? Boolean(overview.loopback_only) : true;
   const total = Number(overview?.bots?.total ?? 0);
   const running = Number(overview?.running ?? 0);
   const messages = Number(overview?.messages?.incoming ?? 0) + Number(overview?.messages?.outgoing ?? 0);
   const cliPresent = Boolean(overview?.cli_present);
 
-  const parts: Array<{ label: string; tone?: "ok" | "warn" | "bad"; mono?: boolean }> = ready
+  const parts: Array<{ label: string; tone?: "ok" | "warn" | "bad"; mono?: boolean }> = overview && status
     ? [
         { label: "API", tone: "ok" },
         { label: `${overview.host}:${overview.port}`, tone: loopback ? "ok" : "bad", mono: true },
