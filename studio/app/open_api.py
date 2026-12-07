@@ -54,6 +54,7 @@ from fastapi.responses import JSONResponse
 from .bot_supervisor import BotSupervisorError, parse_chat_ref
 from .config import Settings, is_loopback_host, load_settings
 from .database import Database, LedgerError, connect as connect_ledger
+from .net_guard import EgressBlocked, WEBHOOK_PORTS, check_url
 from .router_engine import RouterError, parse_targets
 from .ws_protocol import CLICommandError, WebSocketProtocolError
 
@@ -591,6 +592,10 @@ def _validate_webhook_url(raw: str) -> str:
         raise ApiError(400, 400, "Webhook URL 不能带 fragment")
     if port not in (None, 80, 443) and scheme == "http" and not is_loopback_host(host):
         raise ApiError(400, 400, "非回环 Webhook 不允许自定义端口")
+    try:  # P1-06：与出网守卫同一套策略（端口白名单/云 metadata/IP 类别）
+        check_url(url, schemes=("http", "https"), ports=WEBHOOK_PORTS, allow_loopback=True)
+    except EgressBlocked as exc:
+        raise ApiError(400, 400, f"Webhook URL 不可用：{exc.description}") from exc
     return parts.geturl()
 
 

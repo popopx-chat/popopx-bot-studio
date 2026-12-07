@@ -12,6 +12,7 @@ from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional, Tuple
 
 from .database import Database, LedgerError
+from .safe_regex import MATCH_TIMEOUT_SECONDS, SafeRegexError, bound_text, compile_pattern
 
 TRIGGER_RANK = {"exact": 0, "prefix": 1, "regex": 2, "default": 3}
 HELP_HEADER = "🤖 POPOPX Bot 指令菜单"
@@ -140,7 +141,7 @@ class RuleEngine:
         self._cooldowns: Dict[Tuple[str, int, str], float] = {}
         self._sender_state: Dict[Tuple[str, str], ThrottleState] = {}
         self._commands: Dict[str, Callable[[InboundMessage, Dict[str, str]], str]] = {}
-        self._compile_cache: Dict[int, re.Pattern] = {}
+        self._compile_cache: Dict[int, Any] = {}
         self._rules_cache: Dict[str, Tuple[float, List[Dict[str, Any]]]] = {}
         self._rules_ttl = 2.0
         self._rules_cache_limit = 256
@@ -168,18 +169,30 @@ class RuleEngine:
         )
         for rule in ordered:
             if rule["trigger_type"] == "regex":
-                self._compile_cache[int(rule["id"])] = self._compile_pattern(str(rule["pattern"]))
+                # 历史库里可能存有未过安全闸的旧模式：编译失败就跳过这一条，
+                # 不能让它把整个 Bot 的规则集带崩（P1-02 #7）。
+                try:
+                    self._compile_cache[int(rule["id"])] = self._compile_pattern(str(rule["pattern"]))
+                except RuleError:
+                    continue
         self._rules_cache[bot_id] = (now, ordered)
         if len(self._rules_cache) > self._rules_cache_limit:
             self._rules_cache.pop(next(iter(self._rules_cache)), None)
         return ordered
 
     @staticmethod
-    def _compile_pattern(pattern: str) -> re.Pattern:
+    def _compile_pattern(pattern: str):
         try:
-            return re.compile(pattern, re.IGNORECASE)
-        except re.error as exc:
-            raise RuleError(f"正则表达式不可用：{exc}") from exc
+            return compile_pattern(pattern, ignore_case=True)
+        except SafeRegexError as exc:
+            raise RuleError(f"正则表达式不可用：{exc.description}") from exc
+
+    @staticmethod
+    def _safe_search(compiled: Any, text: str) -> bool:
+        try:
+            return compiled.search(bound_text(text), timeout=MATCH_TIMEOUT_SECONDS) is not None
+        except (TimeoutError, RuntimeError):
+            return False
 
     def _matches(self, rule: Dict[str, Any], message: InboundMessage) -> bool:
         kind = str(rule["trigger_type"])
@@ -192,8 +205,13 @@ class RuleEngine:
         if kind == "prefix":
             return text.casefold().startswith(pattern.casefold())
         if kind == "regex":
-            compiled = self._compile_cache.get(int(rule["id"])) or self._compile_pattern(pattern)
-            return compiled.search(text) is not None
+            compiled = self._compile_cache.get(int(rule["id"]))
+            if compiled is None:
+                try:
+                    compiled = self._compile_pattern(pattern)
+                except RuleError:
+                    return False
+            return self._safe_search(compiled, text)
         return False
 
     def _captures(self, rule: Dict[str, Any], message: InboundMessage) -> Dict[str, str]:
@@ -202,7 +220,10 @@ class RuleEngine:
         compiled = self._compile_cache.get(int(rule["id"]))
         if compiled is None:
             return {}
-        match = compiled.search(message.normalized)
+        try:
+            match = compiled.search(bound_text(message.normalized), timeout=MATCH_TIMEOUT_SECONDS)
+        except (TimeoutError, RuntimeError):
+            return {}
         if not match:
             return {}
         captured: Dict[str, str] = {}

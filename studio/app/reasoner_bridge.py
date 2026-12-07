@@ -35,6 +35,7 @@ from urllib.parse import urlsplit, urlunsplit
 from . import agent_copy
 from .config import Settings, is_loopback_http_url
 from .i18n import FALLBACK_LOCALE, normalize_locale
+from .net_guard import EgressBlocked, request as guarded_request
 from .output_guard import sanitize_payload, sanitize_tool_output, sanitize_tool_text
 
 TRANSPORT = Callable[[str, str, Dict[str, str], Dict[str, Any], float], Awaitable[Tuple[int, Any]]]
@@ -504,7 +505,13 @@ class ReasonerBridge:
             # follow_redirects=False 同理：本机服务返回一个指向公网的 302，若自动跟随就等于
             # 把 Bearer 令牌亲手送到那个外部地址（SSRF + 凭据外送），这里让它降级为模板话术。
             async with httpx.AsyncClient(timeout=timeout, trust_env=False, follow_redirects=False) as client:
-                response = await client.request(method, url, headers=headers, json=body_payload)
+                response = await guarded_request(
+                    client, method, url, headers=headers, json_body=body_payload,
+                    timeout=timeout, allow_loopback=True,
+                    schemes=("http", "https"), max_bytes=2_000_000,
+                )
+        except EgressBlocked as exc:
+            raise ReasonerTransportError(exc.description) from exc
         except httpx.TimeoutException as exc:
             raise ReasonerTransportError(f"推理引擎超时（{timeout:.1f}s）") from exc
         except httpx.HTTPError as exc:

@@ -21,6 +21,7 @@ from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 
 from .config import SECURE_FILE_MODE
 from .field_crypto import FieldCipher, FieldCryptoError
+from .safe_regex import SafeRegexError, validate_pattern
 
 SCHEMA_VERSION = 14
 
@@ -1914,9 +1915,9 @@ class Database:
             raise LedgerError(f"非法触发类型 {trigger_type!r}，可选 {TRIGGER_TYPES}")
         if trigger_type == "regex" and pattern:
             try:
-                re.compile(pattern)
-            except re.error as exc:
-                raise LedgerError(f"正则表达式不可用：{exc}") from exc
+                validate_pattern(pattern)
+            except SafeRegexError as exc:
+                raise LedgerError(f"正则表达式不可用：{exc.description}") from exc
         if trigger_type != "default" and not pattern:
             raise LedgerError(f"{trigger_type} 规则必须提供 pattern")
         if not reply_text.strip():
@@ -2040,9 +2041,9 @@ class Database:
             if keyword_mode == "regex":
                 for keyword in keywords:
                     try:
-                        re.compile(keyword)
-                    except re.error as exc:
-                        raise LedgerError(f"路由正则不可用：{exc}") from exc
+                        validate_pattern(keyword)
+                    except SafeRegexError as exc:
+                        raise LedgerError(f"路由正则不可用：{exc.description}") from exc
         if not target_ref and target_type != "broadcast":
             raise LedgerError("转发目标不能为空")
         payload = json.dumps(list(keywords), ensure_ascii=False)
@@ -4030,3 +4031,176 @@ def connect(settings_db_path: Path | str, *, target_version: int = SCHEMA_VERSIO
     database = Database(settings_db_path)
     database.migrate(target_version=target_version)
     return database
+
+
+# --------------------------------------------------------------- backup / restore
+def _sha256_of(path: Path) -> str:
+    import hashlib
+
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def check_integrity(path: Path | str) -> str:
+    """只读执行 ``PRAGMA integrity_check``；返回 ``"ok"`` 或首行错误明细。"""
+    target = Path(path).expanduser()
+    if not target.is_file():
+        raise LedgerError("数据库文件不存在")
+    try:
+        conn = sqlite3.connect(f"file:{target}?mode=ro", uri=True)
+    except sqlite3.Error as exc:
+        raise LedgerError(f"无法以只读方式打开：{exc}") from exc
+    try:
+        row = conn.execute("PRAGMA integrity_check").fetchone()
+        return str(row[0]) if row else "无结果"
+    except sqlite3.DatabaseError as exc:
+        return f"error: {exc}"
+    finally:
+        conn.close()
+
+
+def _ledger_schema_version(path: Path) -> int:
+    """备份的 schema 版本；``-1`` 表示缺少 ``schema_migrations``（不是本应用的账本）。"""
+    conn = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
+    try:
+        found = conn.execute(
+            "SELECT name FROM sqlite_master WHERE type='table' AND name='schema_migrations'"
+        ).fetchone()
+        if found is None:
+            return -1
+        row = conn.execute("SELECT COALESCE(MAX(version), 0) FROM schema_migrations").fetchone()
+        return int(row[0] or 0)
+    finally:
+        conn.close()
+
+
+def backup_database(source: "Database | Path | str", destination: Path | str) -> Dict[str, Any]:
+    """在线安全备份：``sqlite3`` 备份 API 在 WAL 下取一致快照，落盘 0600。
+
+    * 拒绝覆盖已存在的目标文件（备份名带上时间戳由调用方负责）；
+    * 备份文件先写临时名、``integrity_check`` 通过后才原子改名；
+    * 源可以是打开中的 ``Database``（持它的锁）或一个已关闭的路径。
+    """
+    dest = Path(destination).expanduser()
+    if dest.exists():
+        raise LedgerError(f"备份目标已存在，拒绝覆盖：{dest.name}")
+    source_path = source.path if isinstance(source, Database) else Path(str(source)).expanduser()
+    if not source_path.is_file():
+        raise LedgerError("源数据库不存在")
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    tmp = dest.with_name(f".{dest.name}.tmp-{secrets.token_hex(4)}")
+    owned: Optional[sqlite3.Connection] = None
+    lock = getattr(source, "_lock", None)
+    if lock is not None:
+        lock.acquire()
+    try:
+        if isinstance(source, Database):
+            src = source.conn
+        else:
+            owned = sqlite3.connect(f"file:{source_path}?mode=ro", uri=True)
+            src = owned
+        dest_conn = sqlite3.connect(str(tmp))
+        try:
+            src.backup(dest_conn)
+            try:  # 让快照自包含：不依赖源库旁的 -wal/-shm 文件
+                dest_conn.execute("PRAGMA journal_mode = DELETE")
+            except sqlite3.DatabaseError:
+                pass
+        finally:
+            dest_conn.close()
+        os.chmod(tmp, SECURE_FILE_MODE)
+        integrity = check_integrity(tmp)
+        if integrity != "ok":
+            raise LedgerError(f"备份快照完整性校验失败：{integrity[:200]}")
+        version = _ledger_schema_version(tmp)
+        os.replace(tmp, dest)
+        return {
+            "path": str(dest),
+            "bytes": dest.stat().st_size,
+            "sha256": _sha256_of(dest),
+            "integrity": integrity,
+            "schema_version": version,
+        }
+    finally:
+        if owned is not None:
+            owned.close()
+        if lock is not None:
+            lock.release()
+        if tmp.exists():
+            try:
+                tmp.unlink()
+            except OSError:
+                pass
+
+
+def restore_database(backup: Path | str, destination: Path | str) -> Dict[str, Any]:
+    """用备份覆盖目标账本；恢复前校验、失败自动回滚。
+
+    要求目标账本当前没有被打开（先停服务/关连接）：覆盖前会清掉目标旁的
+    ``-wal``/``-shm``，残留的旧 WAL 会把刚恢复的主文件再改回旧状态。
+    """
+    source = Path(backup).expanduser()
+    dest = Path(destination).expanduser()
+    if not source.is_file():
+        raise LedgerError("备份文件不存在")
+    integrity = check_integrity(source)
+    if integrity != "ok":
+        raise LedgerError(f"恢复前校验失败：{integrity[:200]}")
+    version = _ledger_schema_version(source)
+    if version < 0:
+        raise LedgerError("备份缺少 schema_migrations，不是本应用的账本")
+    if version > SCHEMA_VERSION:
+        raise LedgerError(
+            f"备份 schema v{version} 比当前程序支持的 v{SCHEMA_VERSION} 更新，拒绝降级恢复"
+        )
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    tmp = dest.with_name(f".{dest.name}.restore-{secrets.token_hex(4)}")
+    previous = dest.with_name(
+        f"{dest.name}.pre-restore-{time.strftime('%Y%m%d-%H%M%S')}-{secrets.token_hex(2)}"
+    )
+    had_dest = dest.exists()
+    try:
+        with source.open("rb") as reader, tmp.open("wb") as writer:
+            while True:
+                chunk = reader.read(1024 * 1024)
+                if not chunk:
+                    break
+                writer.write(chunk)
+        os.chmod(tmp, SECURE_FILE_MODE)
+        if had_dest:
+            with dest.open("rb") as reader, previous.open("wb") as writer:
+                while True:
+                    chunk = reader.read(1024 * 1024)
+                    if not chunk:
+                        break
+                    writer.write(chunk)
+            os.chmod(previous, SECURE_FILE_MODE)
+        for suffix in ("-wal", "-shm"):
+            sidecar = dest.parent / (dest.name + suffix)
+            if sidecar.exists():
+                sidecar.unlink()
+        os.replace(tmp, dest)
+        os.chmod(dest, SECURE_FILE_MODE)
+        restored = check_integrity(dest)
+        if restored != "ok":
+            if had_dest and previous.exists():
+                os.replace(previous, dest)
+            raise LedgerError(f"恢复后校验失败，已回滚：{restored[:200]}")
+        return {
+            "path": str(dest),
+            "restored_from": str(source),
+            "previous": str(previous) if had_dest else "",
+            "integrity": restored,
+            "schema_version": version,
+            "bytes": dest.stat().st_size,
+            "sha256": _sha256_of(dest),
+        }
+    finally:
+        if tmp.exists():
+            try:
+                tmp.unlink()
+            except OSError:
+                pass

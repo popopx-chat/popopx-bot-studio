@@ -14,24 +14,25 @@ name: popopx-bot-studio
 
 services:
   studio:
-    image: python:3.11-slim
+    # P1-01：镜像由本仓库 Dockerfile 构建，默认以专用非 Root 用户
+    # popopx（UID/GID 10001，可用环境变量迁移到宿主 UID）运行。
+    # 依赖已固化进镜像，不再在每次启动时联网 pip install。
+    build:
+      context: .
+      dockerfile: Dockerfile
+      args:
+        POPOPX_UID: "${POPOPX_UID:-10001}"
+        POPOPX_GID: "${POPOPX_GID:-10001}"
+    image: popopx-bot-studio:local
     container_name: popopx-bot-studio
     restart: unless-stopped
     init: true
     working_dir: /srv/popopx-bot-studio/studio
-    # 镜像里没有 requirements.txt，因此启动时先装依赖再 exec 服务。
-    # 生产建议：把 pip 层固化进你自己的镜像（FROM python:3.11-slim
-    # + COPY studio/requirements.txt + pip install -r），把本 command 换成
-    # ["python", "-m", "app.main", "--serve"] 以免每次重启都联网。
     command:
-      - sh
-      - -ec
-      - |
-        if ! python -c "import fastapi, uvicorn, pydantic, websockets, httpx, qrcode, cryptography" >/dev/null 2>&1; then
-          echo "[studio] 依赖缺失，正在 pip install -r requirements.txt" >&2
-          pip install --no-cache-dir --disable-pip-version-check -r requirements.txt
-        fi
-        exec python -m app.main --serve --host "$$STUDIO_HOST" --port "$$STUDIO_PORT"
+      - python
+      - -m
+      - app.main
+      - --serve
     environment:
       # 0.0.0.0 只在容器自己的 network namespace 内生效：外部能不能摸到，
       # 完全由下面 ports: 的 127.0.0.1 前缀决定。改回 127.0.0.1 会让
@@ -85,9 +86,11 @@ services:
       options:
         max-size: "10m"
         max-file: "3"
-    # 降权运行需要先把命名卷 chown 给对应 uid（docker volume 属主默认 root）：
-    #   docker run --rm -v popopx-bot-studio_studio-data:/d alpine chown -R 1000:1000 /d
-    # user: "${POPOPX_UID:-1000}:${POPOPX_GID:-1000}"
+    # 非 Root 用户由镜像 USER 指令固定（默认 10001:10001）。两种情况：
+    #   * 全新命名卷：Docker 从镜像目录拷贝属主，首次启动即可写；
+    #   * 旧版本（root 运行）留下的命名卷属主是 root，升级后做一次性迁移——不删数据：
+    #     docker run --rm -v popopx-bot-studio-data:/d --user root alpine chown -R 10001:10001 /d
+    # 若宿主需要绑定挂载且 UID 不同，请用 POPOPX_UID/POPOPX_GID 重新构建镜像（build.args）。
 
 volumes:
   studio-data:

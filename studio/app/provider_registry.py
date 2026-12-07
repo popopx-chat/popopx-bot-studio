@@ -25,6 +25,7 @@ from . import admin_audit
 from .config import Settings, is_loopback_host
 from .database import Database, LedgerError, PROVIDER_KINDS
 from .field_crypto import mask_secret
+from .net_guard import EgressBlocked, request as guarded_request
 
 TRANSPORT = Callable[[str, str, Dict[str, str], Dict[str, Any], float], Awaitable[Tuple[int, Any]]]
 DEFAULT_TIMEOUT = 20.0
@@ -297,12 +298,19 @@ class ProviderRegistry:
             async with httpx.AsyncClient(
                 timeout=timeout, trust_env=False, follow_redirects=False
             ) as client:
-                response = await client.request(
+                response = await guarded_request(
+                    client,
                     method.upper(),
                     url,
                     headers=headers,
-                    json=None if method.upper() == "GET" else payload,
+                    json_body=None if method.upper() == "GET" else payload,
+                    timeout=timeout,
+                    allow_loopback=True,
+                    schemes=("http", "https"),
+                    max_bytes=5_000_000,
                 )
+        except EgressBlocked as exc:
+            raise ProviderError("egress_blocked", exc.description) from exc
         except httpx.TimeoutException as exc:
             raise ProviderError("timeout", "Provider 请求超时", retryable=True) from exc
         except httpx.HTTPError as exc:

@@ -5,3 +5,4 @@ websockets==14.1
 httpx==0.28.1
 qrcode[pil]==8.0
 cryptography==44.0.0
+regex==2024.11.6

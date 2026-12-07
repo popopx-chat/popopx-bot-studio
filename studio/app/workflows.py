@@ -27,8 +27,10 @@ import time
 from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Tuple
 
 from . import output_guard
+from .cron_expr import CronError, parse_cron, validate_timezone
 from .orchestrator import normalize_profile
 from .resource_policy import PolicyDecision, check_resource, default_operation
+from .safe_regex import SafeRegexError, is_soft_match, validate_pattern
 
 WORKFLOW_SCHEMA = "popopx.workflow.v1"
 WORKFLOW_KINDS = (
@@ -57,7 +59,6 @@ _RUN_FAILED = "failed"
 _RUN_CANCELLED = "cancelled"
 _RESULT_STATUSES = ("succeeded", "skipped")
 
-_CRON_RE = re.compile(r"^[0-9*/,\- ]{9,64}$")
 _ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 
 
@@ -131,22 +132,33 @@ def _node_config(kind: str, raw: Mapping[str, Any], node_id: str) -> Dict[str, A
                 )
             if match == "regex" and pattern:
                 try:
-                    re.compile(pattern)
-                except re.error as exc:
+                    validate_pattern(pattern)
+                except SafeRegexError as exc:
                     raise WorkflowError(
                         "bad_config",
-                        f"消息触发器 {node_id} 的正则无效：{exc}",
+                        f"消息触发器 {node_id} 的正则不可用：{exc.description}",
                         node_id=node_id,
                     ) from exc
             return {"match": match, "pattern": pattern}
         cron = _text(config.get("cron"), 64)
-        if not cron or not _CRON_RE.match(cron):
+        try:
+            parse_cron(cron)
+        except CronError as exc:
             raise WorkflowError(
                 "bad_config",
-                f"定时触发器 {node_id} 需要 5 段 cron 表达式",
+                f"定时触发器 {node_id} 的 cron 不可用：{exc.description}",
                 node_id=node_id,
-            )
-        return {"cron": cron, "timezone": _text(config.get("timezone"), 64, "UTC") or "UTC"}
+            ) from exc
+        timezone_name = _text(config.get("timezone"), 64, "UTC") or "UTC"
+        try:
+            validate_timezone(timezone_name)
+        except CronError as exc:
+            raise WorkflowError(
+                "bad_config",
+                f"定时触发器 {node_id} 的时区不可用：{exc.description}",
+                node_id=node_id,
+            ) from exc
+        return {"cron": cron, "timezone": timezone_name}
     if kind == "ai_expert":
         prompt = _text(config.get("prompt"), MAX_TEXT_CHARS)
         if not prompt:
@@ -800,10 +812,8 @@ class WorkflowEngine:
         if match == "prefix":
             return message.startswith(pattern)
         if match == "regex":
-            try:
-                return re.search(pattern, message) is not None
-            except re.error:
-                return False
+            # 静态闸交给保存期；运行期再兜一层真超时，坏模式一律按不命中处理。
+            return is_soft_match(pattern, message)
         return False
 
     async def _run_expert(

@@ -52,6 +52,7 @@ from .logging_utils import (
     register_known_secrets,
     scrub,
 )
+from .net_guard import EgressBlocked, WEBHOOK_PORTS, check_url
 from .security.opaque_invite_codec import OpaqueInviteError
 from .gateway import BotGateway
 from .i18n import (
@@ -1552,17 +1553,15 @@ def _lifecycle_route(app: FastAPI, prefix: str, verb: str, action: str) -> None:
 
 
 def safe_webhook_url(url: str) -> str:
-    """Outbound webhooks may only be https or loopback http."""
+    """Outbound webhooks may only be https or loopback http (net_guard policy)."""
     cleaned = (url or "").strip()
     if not cleaned:
         return ""
-    if cleaned.startswith("https://"):
-        return cleaned
-    if cleaned.startswith("http://"):
-        host = cleaned[len("http://"):].split("/")[0].split(":")[0].lower()
-        if host in {"localhost", "127.0.0.1"} or host.startswith("127."):
-            return cleaned
-    raise ValueError("webhook_url 必须是 https 或回环 http 地址")
+    try:
+        check_url(cleaned, schemes=("http", "https"), ports=WEBHOOK_PORTS, allow_loopback=True)
+    except EgressBlocked as exc:
+        raise ValueError(f"webhook_url 不可用：{exc.description}") from exc
+    return cleaned
 
 
 def _keywords(value: Any) -> List[str]:

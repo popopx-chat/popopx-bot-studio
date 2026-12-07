@@ -27,6 +27,7 @@ from typing import Any, Deque, Dict, List, Optional, Tuple
 
 import httpx
 
+from app.net_guard import EgressBlocked, WEBHOOK_PORTS, request as guarded_request
 from app.plugin_manager import PASS, PluginResult, StudioPlugin
 
 log = logging.getLogger("popopx.studio.plugin.webhook_relay")
@@ -462,10 +463,16 @@ class WebhookRelayPlugin(StudioPlugin):
             headers["X-Popopx-Signature"] = "sha256=" + hmac.new(secret.encode("utf-8"), raw, hashlib.sha256).hexdigest()
         status, error = "ok", ""
         try:
-            async with httpx.AsyncClient(timeout=timeout, trust_env=False) as client:
-                response = await client.post(url, content=raw, headers=headers)
+            async with httpx.AsyncClient(timeout=timeout, trust_env=False, follow_redirects=False) as client:
+                response = await guarded_request(
+                    client, "POST", url, headers=headers, content=raw,
+                    timeout=timeout, allow_loopback=True,
+                    schemes=("http", "https"), ports=WEBHOOK_PORTS, max_bytes=64_000,
+                )
             if response.status_code >= 400:
                 status, error = "error", f"HTTP {response.status_code}"
+        except EgressBlocked as exc:
+            status, error = "error", f"egress_blocked: {exc.description}"[:300]
         except Exception as exc:  # an unreachable endpoint is a failed delivery, not a crash
             status, error = "error", f"{type(exc).__name__}: {exc}"[:300]
         if status == "ok":

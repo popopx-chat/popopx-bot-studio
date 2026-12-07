@@ -116,6 +116,11 @@ SLOT_STEP_MINUTES = 30
 MAX_CANDIDATES = 120
 _TIME_RE = re.compile(r"^([01]?\d|2[0-3]):([0-5]\d)$")
 MAX_SUMMARY_BYTES = 256 * 1024
+#: 允许被摘要的文本类后缀（正向清单：二进制/压缩包不进摘要器）。
+SUMMARY_SUFFIXES = frozenset({
+    ".md", ".markdown", ".txt", ".csv", ".tsv", ".json", ".jsonl",
+    ".yaml", ".yml", ".xml", ".html", ".htm", ".rst", ".log",
+})
 MAX_SUMMARY_ITEMS = 12
 TITLE_MAX = 120
 PEER_REF_MAX = 160

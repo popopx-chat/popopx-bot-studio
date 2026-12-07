@@ -22,6 +22,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 import httpx
 
+from app.net_guard import request as guarded_request
 from app.plugin_manager import PASS, PluginResult, StudioPlugin
 
 log = logging.getLogger("popopx.studio.plugin.llm_bridge")
@@ -285,11 +286,15 @@ class LLMBridgePlugin(StudioPlugin):
             # key and make the client fail in ways the operator cannot debug.
             client = httpx.AsyncClient(timeout=timeout, trust_env=False)
             self._client = client
-        response = await client.post(url, json=payload, headers=headers)
+        response = await guarded_request(
+            client, "POST", url, headers=headers, json_body=payload,
+            timeout=timeout, allow_loopback=True,
+            schemes=("http", "https"), max_bytes=1_000_000,
+        )
         if response.status_code >= 400:
             detail = (response.text or "")[:200]
             log.warning("[llm_bridge] %s -> HTTP %d %s", url, response.status_code, detail)
-            response.raise_for_status()
+            raise ValueError(f"上游 HTTP {response.status_code}")
         try:
             data = response.json()
         except ValueError as exc:

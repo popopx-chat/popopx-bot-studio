@@ -17,6 +17,7 @@ from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple
 
 from .database import Database
 from .rule_engine import InboundMessage, default_context, interpolate
+from .safe_regex import MATCH_TIMEOUT_SECONDS, SafeRegexError, bound_text, compile_pattern
 
 MAX_TICKETS = 2048
 TICKET_PREFIX = "#T"
@@ -225,10 +226,16 @@ class RouterEngine:
         if mode == "regex":
             for keyword in keywords:
                 try:
-                    if re.search(str(keyword), text, re.IGNORECASE):
+                    compiled = compile_pattern(str(keyword), ignore_case=True)
+                except SafeRegexError as exc:
+                    # 历史脏行/直接写库的危险正则：给出明确错误（P1-02 #8），
+                    # plan() 会逐条跳过，不阻塞整个 Bot（P1-02 #7）。
+                    raise RouterError(f"路由正则不可用：{exc.description}") from exc
+                try:
+                    if compiled.search(bound_text(text), timeout=MATCH_TIMEOUT_SECONDS):
                         return True
-                except re.error as exc:
-                    raise RouterError(f"路由正则不可用：{exc}") from exc
+                except (TimeoutError, RuntimeError):
+                    continue
             return False
         return False
 
@@ -261,7 +268,12 @@ class RouterEngine:
         for rule in self.enabled_rules(message.bot_id):
             if not self._source_matches(rule, message):
                 continue
-            if not self._keyword_matches(rule, message):
+            try:
+                matched = self._keyword_matches(rule, message)
+            except RouterError:
+                # 一条规则的正则损坏只牺牲这一条（P1-02 #7 匹配失败不得阻塞 Bot）。
+                continue
+            if not matched:
                 continue
             rule_id = int(rule["id"])
             if self._cooldown_active(message.bot_id, rule_id, message.sender, now):

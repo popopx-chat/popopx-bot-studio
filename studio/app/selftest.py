@@ -1,12 +1,14 @@
 """``python3 -m app.main --self-test`` 的全量自检运行器。
 
-分组设计（36 组，按运行顺序；权威清单见文件末尾的 ``SELF_TEST_GROUPS``）：
+分组设计（37 组，按运行顺序；权威清单见文件末尾的 ``SELF_TEST_GROUPS``）：
 配置与权限、SQLite 账本、WebSocket 协议帧、进程监督、开通初始化、规则引擎、
 路由引擎、网关管线、插件总线、预设模板与破冰引导、开发者 Open API、Web 后台、
 i18n 完整性、Web 实时链路、隐私邀请链接、跨 Agent 编排、二维码诊断降级、冷备往返、
 生态卡片、.ics、安装脚本与交付物纪律、Mac 节点、A2A、访客门户、替身引擎与替身面板、
 安全边界、工作流画布、双人日程协商、外部 IM 官方桥接、治理闸门与审计、
-工具循环、多 Provider 注册表、版本快照与回放、字段加密、capp_t 能力范围、发行打包。
+工具循环、多 Provider 注册表、版本快照与回放、字段加密、capp_t 能力范围、发行打包、
+P1 加固（Docker 非 root、ReDoS、Cron、路径、命令执行、SSRF、数据库可靠性、
+工具隔离、审批、访客门户）。
 
 自检只依赖 ``studio/tests/fake_popopx_cli.py``（一个同样讲真协议的本地替身），
 因此不需要真实的 ``popopx-cli``，也不会连接任何 SMP 服务器。
@@ -4002,7 +4004,10 @@ def group_install(test: SelfTest, h: Harness) -> None:
         line for line in compose_text.splitlines() if not line.lstrip().startswith("#")
     )
     t.contains("Compose 服务名 studio", compose_text, "  studio:")
-    t.contains("Compose 固定 Python 3.11 镜像", compose_text, "image: python:3.11-slim")
+    dockerfile_text = (REPO / "Dockerfile").read_text(encoding="utf-8")
+    t.contains("Compose 用本仓库 Dockerfile 构建镜像", active, "dockerfile: Dockerfile")
+    t.contains("镜像基础固定 Python 3.11", dockerfile_text, "FROM python:3.11-slim")
+    t.contains("镜像以专用非 root 用户运行", dockerfile_text, "USER popopx")
     t.contains("Compose 只在宿主机回环发布端口", compose_text, '"127.0.0.1:${STUDIO_HOST_PORT:-8090}:8090"')
     t.check("未注释的通配端口发布不存在",
             not re.search(r'^\s*-\s*"?\d+-\d+:', active, re.M), "")
@@ -7028,6 +7033,7 @@ SELF_TEST_GROUPS: Dict[str, Callable[[SelfTest, Harness], None]] = {
     "capability_scope": _external_group("selftest_release", "capability_scope"),
     "release_packaging": _external_group("selftest_release", "release_packaging"),
     "hardening": _external_group("selftest_hardening", "hardening"),
+    "p1_hardening": _external_group("selftest_p1", "p1_hardening"),
 }
 
 
