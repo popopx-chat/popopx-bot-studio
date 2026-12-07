@@ -3,10 +3,11 @@
 | 项目 | 值 |
 | --- | --- |
 | 仓库 / 分支 | popopx-chat/popopx-bot-studio / `main` |
-| 推送范围 | `4b857d4..4339b66`（8 个提交，普通 fast-forward 推送） |
-| CI 运行 | [run 47890203328](https://github.com/popopx-chat/popopx-bot-studio/actions/runs/47890203328) |
-| CI 结论 | **FAILURE**（两腿同一断言失败，已定位为测试机制缺陷并修复于本地提交 `999c61f`） |
-| 修复推送 | **未推送**（现有授权仅覆盖到 `4339b66`，修复推送需新的显式授权） |
+| 推送范围 | `4b857d4..4339b66`（8 个提交）；修复 `4339b66..5b4a3af`（2 个提交） |
+| CI 运行（初推） | [run 47890203328](https://github.com/popopx-chat/popopx-bot-studio/actions/runs/47890203328) — FAILURE（见 §2–§4） |
+| CI 运行（修复后） | [run 47944551349](https://github.com/popopx-chat/popopx-bot-studio/actions/runs/47944551349) — **SUCCESS**（见 §5） |
+| 最终远端 | `origin/main` = `5b4a3aff38f75551aedce867797c879b2646200e` |
+| 最终结论 | **ACCEPTED（PASS）** |
 | 验收日期 | 2026-12-08 |
 
 ---
@@ -71,7 +72,7 @@ FAIL [p1:toctou] 竞态探测每次都有确定结果（正控制） -> got=128 
 结论：产品代码（`safe_fs.py`）无缺陷、无泄漏；缺陷在**测试分类器**：
 未分类结果被静默跳过，正控制断言因此偶发红灯。
 
-## 4. 修复 — `999c61f`（本地，未推送）
+## 4. 修复 — `999c61f`（已随 `5b4a3af` 推送）
 
 `studio/app/selftest_p1.py`，17 行增 / 5 行删，仅测试代码：
 
@@ -95,24 +96,51 @@ FAIL [p1:toctou] 竞态探测每次都有确定结果（正控制） -> got=128 
 修复对平台无关：`os.replace` 在 APFS 与 Linux 均原子，CI 上的空窗口
 来源已被消除。
 
-## 5. 待办 — 修复推送（需新授权）
+## 5. 修复推送与最终验收 — PASS
 
-当前远端 `origin/main` 仍停在 `4339b66`（CI 红）。建议的后续推送范围：
-`4339b66..<本报告提交>`，共 2 个提交：
+授权范围 `4339b66..5b4a3af`（2 个提交：`999c61f` 测试机制修复、`5b4a3af`
+本报告）。执行前逐项核对（任一不符即停）：
 
-| # | SHA（预期） | 主题 |
+| 检查 | 实测 | 结论 |
 | --- | --- | --- |
-| 1 | `999c61f` | fix(selftest): publish TOCTOU race flip atomically to remove empty-file window |
-| 2 | 本报告提交 | docs(report): add push acceptance report |
+| 本地 HEAD | `5b4a3aff38f75551aedce867797c879b2646200e` | 预期 `5b4a3af` — 一致 |
+| 远端 main | `4339b6625553b2bf9fda00a6ed76bd1652bde23c` | 预期 `4339b66` — 一致 |
+| 范围 diff | 仅 `studio/app/selftest_p1.py`（+17/−5，测试机制）与 `docs/audit/PUSH-ACCEPTANCE.md`（本报告） | 无产品代码/门禁弱化 — 通过 |
+| 受保护文件 | 三文件 SHA-256 与基线一致（见 §6） | 通过 |
 
-该推送将再次触发 CI（`ci.yml` 有 `concurrency: cancel-in-progress`，
-旧 run 已结束，无取消冲突）。验收步骤与上次相同：两腿全绿、日志含
-`合计 12990 条断言，39/39 组，0 条失败`、无失败 annotations、无 Release。
-推送需用户对上述范围的**新的显式授权**；本报告生成时未执行。
+普通 `git push origin main`，输出 `4339b66..5b4a3af  main -> main`（无
+force/reset/rebase/Tag）。推送后实测：
+
+- `git ls-remote origin refs/heads/main` = `5b4a3aff38f7…6200e` — 与本地一致；
+- Tag 未变：`v1.0.0` → `fad7107`、`v1.1.0` → `4b857d4`（附注对象同上）。
+
+**CI run [47944551349](https://github.com/popopx-chat/popopx-bot-studio/actions/runs/47944551349)
+（headSha `5b4a3af）— 两腿全部 success，无失败 annotations（check-runs
+API 实测两 job annotations_count = 0）：**
+
+| Job | 结论 | 用时 | 关键日志 |
+| --- | --- | --- | --- |
+| `self-test (Python 3.11)` | success | 53 s | `合计 12990 条断言，39/39 组，0 条失败`；`[group] p1_hardening: 断言 305 条，失败 0 条` |
+| `self-test (Python 3.12)` | success | 1 m 4 s | 同上（46.6 s 全量自检）；standalone 冒烟 `6108`/`598` 断言 0 失败 |
+
+- 两条 grep 计数门禁（12990/39/0 与 39/39/12990/0）随步骤 success 通过；
+- **无意外 Release**：runs 列表仅新增本次 CI；`release.yml` 未被触发
+  （最近一次 Release 仍是 v1.1.0 的 `47452085825`）。
+
+**`unexpected` 分类参与失败判定的取证**：推送 SHA 内断言为
+`t.eq(..., (good + handled, unexpected), (150, 0))`（`git show 5b4a3af:studio/app/selftest_p1.py`），
+且 `SelfTest.eq` 以 `got == want` 判定、不匹配即 `failures += 1`。负控制
+实测：`(149, 1)` 与 `(150, 1)` 两种形状均立即判红（failures=2），
+`(150, 0)` 通过（CONTROL PASS）。CI 上该组 305 条断言 0 失败，说明断言
+以 `(150, 0)` 实际参与判定。
+
+**最终状态**：远端 `origin/main` = `5b4a3af`，CI 绿；本文件随 `5b4a3af`
+入库。未执行生产部署。
 
 ## 6. 禁止事项与保护文件确认
 
-- 推送后未再执行任何 push / Tag / reset / rebase / force；
+- 两次推送（`4b857d4..4339b66`、`4339b66..5b4a3af`）均为普通 fast-forward；
+  未执行 force/reset/rebase，未创建或推送任何 Tag；
 - 未修改任何产品代码——唯一的代码改动是测试机制修复（`999c61f`）；
 - 受保护用户文件仍未跟踪，SHA-256 与基线一致：
   - `prompt.md` = `b001f9f1…feab9`
