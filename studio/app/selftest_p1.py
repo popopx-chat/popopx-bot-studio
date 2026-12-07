@@ -1074,15 +1074,24 @@ def _check_toctou(t: SelfTest, h: Harness) -> None:
     stop = threading.Event()
 
     def flipper() -> None:
+        # 原子发布：先把内容/链接完整写到临时名，再 rename 覆盖 flip。
+        # 读侧因此只会看到「完整 SAFE 文件」或「符号链接（拒绝）」，不会
+        # 撞上 unlink→write 之间「已创建、内容为空」的瞬时窗口。
+        link_tmp = work_c / "flip.link.tmp"
+        file_tmp = work_c / "flip.file.tmp"
         while not stop.is_set():
             try:
-                flip.unlink()
-                os.symlink(victim, flip)
+                try:
+                    os.unlink(link_tmp)
+                except OSError:
+                    pass
+                os.symlink(victim, link_tmp)
+                os.replace(link_tmp, flip)
             except OSError:
                 pass
             try:
-                flip.unlink()
-                flip.write_text("SAFE", encoding="utf-8")
+                file_tmp.write_text("SAFE", encoding="utf-8")
+                os.replace(file_tmp, flip)
             except OSError:
                 pass
 
@@ -1091,6 +1100,7 @@ def _check_toctou(t: SelfTest, h: Harness) -> None:
     leaked = 0
     handled = 0
     good = 0
+    unexpected = 0
     try:
         for _ in range(150):
             try:
@@ -1099,13 +1109,15 @@ def _check_toctou(t: SelfTest, h: Harness) -> None:
                     leaked += 1
                 elif text == "SAFE":
                     good += 1
+                else:
+                    unexpected += 1
             except safe_fs.SafeFsError:
                 handled += 1
     finally:
         stop.set()
         thread.join(timeout=5.0)
     t.eq("竞态读从未读到白名单外内容", leaked, 0)
-    t.eq("竞态探测每次都有确定结果（正控制）", good + handled, 150)
+    t.eq("竞态探测每次都有确定结果（正控制）", (good + handled, unexpected), (150, 0))
 
     # 平台降级路径也必须拒绝符号链接，且打开后同一性校验可识破换包。
     t.eq("降级读回普通文件",
