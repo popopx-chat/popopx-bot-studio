@@ -18,6 +18,7 @@ import json
 import os
 import re
 import sqlite3
+import stat
 import subprocess
 import sys
 import threading
@@ -65,6 +66,10 @@ from .resource_policy import (
     canonical_path,
     path_allowed,
 )
+from . import main as main_module
+from . import runtime_lock as runtime_lock_module
+from . import safe_fs
+from .runtime_lock import RuntimeLock, RuntimeLockError
 from .router_engine import RouterEngine, RouterError
 from .rule_engine import InboundMessage
 from .safe_regex import (
@@ -113,6 +118,24 @@ def _policy_code(fn: Any, *args: Any, **kwargs: Any) -> str:
         return "ok"
     except PolicyError as exc:
         return exc.code
+
+
+def _safe_fs_code(fn: Any, *args: Any, **kwargs: Any) -> str:
+    try:
+        result = fn(*args, **kwargs)
+    except safe_fs.SafeFsError as exc:
+        return exc.code
+    if isinstance(result, int):  # 直接调 _open_degraded 时别泄漏 fd
+        os.close(result)
+    return "ok"
+
+
+def _lock_code(fn: Any, *args: Any, **kwargs: Any) -> str:
+    try:
+        fn(*args, **kwargs)
+        return "ok"
+    except RuntimeLockError:
+        return "RuntimeLockError"
 
 
 def _read_text(path: Path) -> str:
@@ -886,21 +909,30 @@ def _check_tool_isolation(t: SelfTest, h: Harness) -> None:
              ToolSpec(name="ab", capability="x", description="", parameters={}))
 
     # 工具返回数据大小受限：读文件执行器在 256 KiB 处拒绝，且小文件有正控制。
+    # 执行器现在只接受分发层规范化后的绝对路径（含 realpath），这里显式走同一步。
     work = h.root / "p1toolread"
     work.mkdir()
+    work_real = Path(os.path.realpath(str(work)))
     reader = object.__new__(ToolLoopEngine)
-    reader.base_dir = lambda bot_id: str(work)  # type: ignore[method-assign]
     (work / "small.txt").write_text("hello", encoding="utf-8")
-    small = h.async_run(reader._exec_read_file, "p1bot", {"path": "small.txt"})
+    small = h.async_run(reader._exec_read_file, "p1bot",
+                        {"path": str(work_real / "small.txt")})
     t.eq("小文件正常读回", (small.get("bytes"), small.get("content")), (5, "hello"))
     (work / "big.txt").write_text(
         "x" * (tool_loop_module.MAX_TOOL_CONTENT_BYTES + 1), encoding="utf-8")
     try:
-        h.async_run(reader._exec_read_file, "p1bot", {"path": "big.txt"})
+        h.async_run(reader._exec_read_file, "p1bot",
+                    {"path": str(work_real / "big.txt")})
         oversized = "read-ok"
     except ToolError as exc:
         oversized = exc.code
     t.eq("工具返回数据大小受限", oversized, "too_large")
+    try:
+        h.async_run(reader._exec_read_file, "p1bot", {"path": "small.txt"})
+        relative = "read-ok"
+    except ToolError as exc:
+        relative = exc.code
+    t.eq("执行器只接受已规范化的绝对路径", relative, "bad_path")
 
 
 def _check_approvals(t: SelfTest) -> None:
@@ -979,6 +1011,286 @@ def _check_guest(t: SelfTest) -> None:
         t.check(f"访客门户没有{label}", _contains(source, needle) is False, needle)
 
 
+# ------------------------------------------------------------------ P3-TOCTOU
+def _check_toctou(t: SelfTest, h: Harness) -> None:
+    t.section("p1:toctou")
+    work = h.root / "p1toctou"
+    work.mkdir()
+    outside = h.root / "p1outside"
+    outside.mkdir()
+    victim = outside / "secret.txt"
+    victim.write_text("TOP_SECRET", encoding="utf-8")
+    # 执行器只接受规范化路径；macOS 的 /var→/private/var 也要先展开。
+    work_c = Path(os.path.realpath(str(work)))
+    note = work_c / "note.txt"
+    note.write_text("SAFE", encoding="utf-8")
+
+    t.eq("当前平台走完整目录 fd 防护", safe_fs.SAFE_WALK, os.name == "posix")
+    t.eq("安全读回普通文件", safe_fs.read_text_secure(str(note), max_bytes=4096), ("SAFE", 4))
+    big = work_c / "big.txt"
+    big.write_text("x" * 32, encoding="utf-8")
+    t.eq("安全读保持字节上限",
+         _safe_fs_code(safe_fs.read_text_secure, str(big), max_bytes=10), "too_large")
+
+    # 授权后把最终分量换成指向白名单外的符号链接：必须拒绝而不是跟随。
+    link = work_c / "link.txt"
+    os.symlink(victim, link)
+    t.eq("最终分量符号链接被拒",
+         _safe_fs_code(safe_fs.read_text_secure, str(link), max_bytes=4096),
+         "symlink_refused")
+    t.eq("普通 POSIX 读仍看得到对照文件（仪器正控制）",
+         victim.read_text(encoding="utf-8"), "TOP_SECRET")
+
+    # 授权后把中间目录换成符号链接：逐段 O_NOFOLLOW 必须拦住。
+    sub = work_c / "sub"
+    sub.mkdir()
+    (sub / "inside.txt").write_text("INSIDE", encoding="utf-8")
+    sub.rename(work_c / "sub-real")
+    os.symlink(outside, sub)
+    t.eq("中间目录被换成符号链接被拒",
+         _safe_fs_code(safe_fs.read_text_secure, str(work_c / "sub" / "inside.txt"),
+                       max_bytes=4096),
+         "symlink_refused")
+
+    # 写入目标被换成符号链接：不许触碰白名单外文件。
+    write_link = work_c / "write-link.txt"
+    os.symlink(victim, write_link)
+    t.eq("写入不跟随符号链接",
+         _safe_fs_code(safe_fs.write_bytes_secure, str(write_link), b"PWNED"),
+         "symlink_refused")
+    t.eq("白名单外文件未被改写", victim.read_text(encoding="utf-8"), "TOP_SECRET")
+
+    # 正控制 + 权限：嵌套目录与文件按最小权限创建。
+    target = work_c / "nested" / "deep" / "out.txt"
+    safe_fs.write_bytes_secure(str(target), b"payload")
+    t.eq("安全写入内容正确", target.read_text(encoding="utf-8"), "payload")
+    t.eq("新文件权限 0600", stat.S_IMODE(target.stat().st_mode), 0o600)
+    t.eq("新建目录权限 0700", stat.S_IMODE((work_c / "nested").stat().st_mode), 0o700)
+
+    # 真实竞态：另一线程反复在「普通文件 / 符号链接」之间切换，读侧只能
+    # 读到 SAFE 或安全拒绝，绝不允许读到白名单外内容。
+    flip = work_c / "flip.txt"
+    flip.write_text("SAFE", encoding="utf-8")
+    stop = threading.Event()
+
+    def flipper() -> None:
+        while not stop.is_set():
+            try:
+                flip.unlink()
+                os.symlink(victim, flip)
+            except OSError:
+                pass
+            try:
+                flip.unlink()
+                flip.write_text("SAFE", encoding="utf-8")
+            except OSError:
+                pass
+
+    thread = threading.Thread(target=flipper, daemon=True)
+    thread.start()
+    leaked = 0
+    handled = 0
+    good = 0
+    try:
+        for _ in range(150):
+            try:
+                text, _size = safe_fs.read_text_secure(str(flip), max_bytes=4096)
+                if text == "TOP_SECRET":
+                    leaked += 1
+                elif text == "SAFE":
+                    good += 1
+            except safe_fs.SafeFsError:
+                handled += 1
+    finally:
+        stop.set()
+        thread.join(timeout=5.0)
+    t.eq("竞态读从未读到白名单外内容", leaked, 0)
+    t.eq("竞态探测每次都有确定结果（正控制）", good + handled, 150)
+
+    # 平台降级路径也必须拒绝符号链接，且打开后同一性校验可识破换包。
+    t.eq("降级读回普通文件",
+         safe_fs._read_degraded(str(note), 4096), ("SAFE", 4))
+    t.eq("降级读拒绝符号链接",
+         _safe_fs_code(safe_fs._read_degraded, str(link), 4096), "symlink_refused")
+    t.eq("降级写拒绝符号链接",
+         _safe_fs_code(safe_fs._write_degraded, str(write_link), b"X"), "symlink_refused")
+    t.eq("降级下白名单外文件仍未被改写", victim.read_text(encoding="utf-8"), "TOP_SECRET")
+    other_stat = os.stat(work_c / "big.txt", follow_symlinks=False)
+    t.eq("open 后同一性校验能识破换包",
+         _safe_fs_code(safe_fs._open_degraded, str(note), os.O_RDONLY, other_stat),
+         "race_detected")
+
+    # 静态闸门：执行器不得在授权之后二次 resolve；分发层必须先规范化。
+    source = _read_text(STUDIO_ROOT / "app" / "tool_loop.py")
+    read_block = source[source.index("async def _exec_read_file"):
+                        source.index("async def _exec_write_file")]
+    write_block = source[source.index("async def _exec_write_file"):
+                         source.index("async def _exec_command")]
+    t.eq("读执行器块内不再二次 resolve", "canonical_path(" in read_block, False)
+    t.eq("写执行器块内不再二次 resolve", "canonical_path(" in write_block, False)
+    dispatch = source[source.index("async def _handle_call"):
+                      source.index("async def _process_queue")]
+    t.eq("分发层在授权前规范化文件目标", "canonical_path(" in dispatch, True)
+
+
+# ------------------------------------------------------------ P3-runtime-lock
+def _check_runtime_lock(t: SelfTest, h: Harness) -> None:
+    t.section("p1:runtime-lock")
+    data_dir = h.root / "p1lock"
+    first = RuntimeLock(data_dir, purpose="serve").acquire()
+    try:
+        t.eq("锁文件名固定", first.path.name, "studio-runtime.lock")
+        t.eq("锁文件记录了持有者 pid", str(os.getpid()) in first.path.read_text(encoding="utf-8"), True)
+        t.eq("同进程第二把锁被拒",
+             _lock_code(RuntimeLock(data_dir, purpose="probe").acquire),
+             "RuntimeLockError")
+        script = (
+            "import sys\n"
+            "from app.runtime_lock import RuntimeLock, RuntimeLockError\n"
+            "try:\n"
+            "    RuntimeLock(sys.argv[1], purpose='probe').acquire()\n"
+            "except RuntimeLockError:\n"
+            "    sys.exit(7)\n"
+            "sys.exit(0)\n"
+        )
+        proc = subprocess.run(
+            [sys.executable, "-c", script, str(data_dir)],
+            cwd=str(STUDIO_ROOT), capture_output=True, text=True, timeout=60,
+        )
+        t.eq("另一进程拿不到同一数据目录的锁", proc.returncode, 7)
+    finally:
+        first.release()
+    again = RuntimeLock(data_dir, purpose="serve").acquire()
+    try:
+        t.eq("释放后可以重新获取", again.held, True)
+    finally:
+        again.release()
+    t.eq("释放后锁文件被清空", again.path.read_text(encoding="utf-8"), "")
+
+    original_fcntl = runtime_lock_module.fcntl
+    warned: List[str] = []
+    try:
+        runtime_lock_module.fcntl = None  # 模拟没有 fcntl 的平台
+        degraded = RuntimeLock(h.root / "p1lock-degraded", warn=warned.append).acquire()
+        try:
+            t.eq("无 fcntl 平台显式降级并告警",
+                 (degraded.degraded, bool(warned)), (True, True))
+        finally:
+            degraded.release()
+    finally:
+        runtime_lock_module.fcntl = original_fcntl
+
+    # cmd_serve 必须全生命周期持锁；cmd_restore 在服务运行时必须被拒绝。
+    conf = h.settings(STUDIO_DATA_DIR=str(h.root / "p1serve"))
+    calls: Dict[str, Any] = {}
+
+    def fake_run(app: Any, **kwargs: Any) -> None:
+        calls["restore_rc"] = main_module.cmd_restore(conf, str(h.root / "missing.db"))
+        calls["second"] = _lock_code(RuntimeLock(conf.data_dir, purpose="probe").acquire)
+        calls["kwargs"] = dict(kwargs)
+        calls["app"] = app
+
+    import uvicorn
+
+    original_run = uvicorn.run
+    original_app = main_module.create_app
+    original_logging = main_module.configure_logging
+    try:
+        uvicorn.run = fake_run  # type: ignore[assignment]
+        main_module.create_app = lambda settings: "fake-app"  # type: ignore[assignment]
+        main_module.configure_logging = lambda **kwargs: None  # type: ignore[assignment]
+        rc = main_module.cmd_serve(conf)
+    finally:
+        uvicorn.run = original_run  # type: ignore[assignment]
+        main_module.create_app = original_app  # type: ignore[assignment]
+        main_module.configure_logging = original_logging  # type: ignore[assignment]
+    t.eq("cmd_serve 正常退出", rc, 0)
+    t.eq("cmd_serve 运行期间持有单实例锁", calls.get("second"), "RuntimeLockError")
+    t.eq("服务运行期间拒绝 restore", calls.get("restore_rc"), 1)
+    t.check("uvicorn 未开启多 worker", "workers" not in (calls.get("kwargs") or {}),
+            str(calls.get("kwargs")))
+    probe = RuntimeLock(conf.data_dir, purpose="probe").acquire()
+    try:
+        t.eq("cmd_serve 退出后释放锁", probe.held, True)
+    finally:
+        probe.release()
+
+    held = RuntimeLock(conf.data_dir, purpose="serve").acquire()
+    try:
+        t.eq("已有实例时第二个 cmd_serve 被拒", main_module.cmd_serve(conf), 75)
+    finally:
+        held.release()
+
+
+# ---------------------------------------------------------------- P3-upgrade
+def _check_upgrade_path(t: SelfTest, h: Harness) -> None:
+    t.section("p1:migrations")
+    legacy_path = h.root / "p1_legacy_v12.db"
+    legacy = Database(legacy_path)
+    seeded = legacy.migrate(target_version=12)
+    t.eq("基线库按需迁到 schema 12",
+         (len(seeded), seeded[-1] if seeded else 0), (12, 12))
+    legacy.conn.execute(
+        "INSERT INTO bots (id, name, display_name, port, status, contact_address,"
+        " permanent_link, bot_token, created_at, updated_at)"
+        " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        ("bot_legacy", "legacy", "Legacy", 5590, "draft", "", "", "legacy-token", 1.0, 1.0),
+    )
+    legacy.conn.commit()
+    t.eq("基线库自己报告版本 12", legacy.schema_version(), 12)
+    legacy.close()
+
+    upgraded = Database(legacy_path)
+    try:
+        applied = upgraded.migrate()
+        t.eq("12→15 迁移链全部应用", (len(applied), applied[-1] if applied else 0), (3, 15))
+        t.eq("升级后版本为 15", upgraded.schema_version(), 15)
+        row = upgraded.conn.execute(
+            "SELECT name, bot_token, bot_token_hash FROM bots WHERE id = ?",
+            ("bot_legacy",),
+        ).fetchone()
+        t.eq("旧版本数据原样保留", (row["name"], row["bot_token"]), ("legacy", "legacy-token"))
+        t.eq("升级新增列取默认值", row["bot_token_hash"], "")
+        t.eq("升级后重复迁移是幂等的", upgraded.migrate(), [])
+        t.eq("升级后账本仍可正常读写",
+             [item["name"] for item in upgraded.list_bots()], ["legacy"])
+    finally:
+        upgraded.close()
+
+    # 迁移中途被强杀：SQLite 事务必须整体回滚，版本停在 12，重启后可续迁。
+    kill_path = h.root / "p1_kill_migration.db"
+    seed = Database(kill_path)
+    seed.migrate(target_version=12)
+    seed.close()
+    script = (
+        "import os, sys\n"
+        f"sys.path.insert(0, {json.dumps(str(STUDIO_ROOT))})\n"
+        "from app import database as database_module\n"
+        "from app.database import Database\n"
+        f"db = Database({json.dumps(str(kill_path))})\n"
+        "db.conn.create_function('p1_kill', 0, lambda: os._exit(9))\n"
+        "never = database_module._MIGRATIONS\n"
+        "database_module._MIGRATIONS = [m for m in never if m[0] <= 12] + [\n"
+        "    (13, 'kill-probe', ('CREATE TABLE p1_kill_probe (x INTEGER)', 'SELECT p1_kill()'))\n"
+        "]\n"
+        "db.migrate(target_version=13)\n"
+        "sys.exit(0)\n"
+    )
+    proc = subprocess.run(
+        [sys.executable, "-c", script],
+        cwd=str(STUDIO_ROOT), capture_output=True, text=True, timeout=60,
+    )
+    t.eq("迁移执行中途进程被强杀", proc.returncode, 9)
+    recovered = Database(kill_path)
+    try:
+        t.eq("中断迁移整体回滚：版本停在 12", recovered.schema_version(), 12)
+        t.eq("中断迁移的建表没有残留", "p1_kill_probe" in recovered.table_names(), False)
+        follow = recovered.migrate()
+        t.eq("中断后可继续迁移到 15", (len(follow), follow[-1] if follow else 0), (3, 15))
+    finally:
+        recovered.close()
+
+
 def group_p1_hardening(test: SelfTest, h: Harness) -> None:
     """P1 十项加固的回归闸门；全部打在真实实现上（Docker 仅静态）。"""
     _check_docker(test, h)
@@ -988,9 +1300,12 @@ def group_p1_hardening(test: SelfTest, h: Harness) -> None:
     _check_shell(test, h)
     _check_ssrf(test, h)
     _check_database(test, h)
+    _check_upgrade_path(test, h)
     _check_tool_isolation(test, h)
     _check_approvals(test)
     _check_guest(test)
+    _check_toctou(test, h)
+    _check_runtime_lock(test, h)
 
 
 GROUPS = {"p1_hardening": group_p1_hardening}

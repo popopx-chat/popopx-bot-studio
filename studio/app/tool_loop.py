@@ -24,9 +24,9 @@ import re
 import secrets
 import time
 from dataclasses import dataclass
-from pathlib import Path
 from typing import Any, Awaitable, Callable, Dict, List, Mapping, Optional, Tuple
 
+from . import safe_fs
 from .agent_task_cards import (
     AGENT_RECEIPT_MARKER,
     parse_agent_receipt,
@@ -480,30 +480,25 @@ class ToolLoopEngine:
         )
 
     async def _exec_read_file(self, bot_id: str, args: Mapping[str, Any]) -> Dict[str, Any]:
-        target = canonical_path(args.get("path"), base_dir=self.base_dir(bot_id))
-        path = Path(target)
-        if not path.is_file():
-            raise ToolError("not_a_file", "目标不是普通文件")
-        size = path.stat().st_size
-        if size > MAX_TOOL_CONTENT_BYTES:
-            raise ToolError("too_large", f"文件 {size} 字节，超过读取上限")
-        text = path.read_text(encoding="utf-8", errors="replace")
+        # 路径由调用方（_handle_call / 审批续跑）规范化为绝对路径后传入；
+        # 这里不再 resolve，避免授权后目录被换成符号链接时被二次跟随。
+        target = str(args.get("path") or "")
+        try:
+            text, size = safe_fs.read_text_secure(target, max_bytes=MAX_TOOL_CONTENT_BYTES)
+        except safe_fs.SafeFsError as exc:
+            raise ToolError(exc.code, exc.detail) from exc
         return {"path": target, "content": text, "bytes": size}
 
     async def _exec_write_file(self, bot_id: str, args: Mapping[str, Any]) -> Dict[str, Any]:
-        target = canonical_path(args.get("path"), base_dir=self.base_dir(bot_id))
+        target = str(args.get("path") or "")
         content = str(args.get("content") or "")
         data = content.encode("utf-8")
         if len(data) > MAX_TOOL_CONTENT_BYTES:
             raise ToolError("too_large", "写入内容超过上限")
-        path = Path(target)
-        path.parent.mkdir(parents=True, exist_ok=True)
-        descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
         try:
-            os.write(descriptor, data)
-        finally:
-            os.close(descriptor)
-        os.chmod(path, 0o600)
+            safe_fs.write_bytes_secure(target, data)
+        except safe_fs.SafeFsError as exc:
+            raise ToolError(exc.code, exc.detail) from exc
         return {"path": target, "bytes": len(data), "sha256": hashlib.sha256(data).hexdigest()}
 
     async def _exec_command(self, bot_id: str, args: Mapping[str, Any]) -> Dict[str, Any]:
@@ -849,6 +844,17 @@ class ToolLoopEngine:
             )
             return "continue"
         args = call.get("arguments") if isinstance(call.get("arguments"), Mapping) else {}
+        if spec.resource and spec.resource[0] == "file" and spec.target_arg:
+            # 授权与执行必须落在同一个规范化路径上：这里解析一次，把结果写回
+            # 队列（审批摘要也基于它），执行器只按该路径做不跟随符号链接的打开。
+            try:
+                canonical = canonical_path(args.get(spec.target_arg), base_dir=self.base_dir(bot_id))
+            except PolicyError:
+                canonical = ""
+            if canonical and canonical != args.get(spec.target_arg):
+                args = {**dict(args), spec.target_arg: canonical}
+                queue[0] = {**call, "arguments": args}
+                call = queue[0]
         target = _clean(args.get(spec.target_arg), 2048) if spec.target_arg else ""
         if spec.target_arg and not target:
             self._event(run_id, "decision", tool=name, capability=spec.capability,

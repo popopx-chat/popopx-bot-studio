@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import base64
 import json
+import os
 import time
 from pathlib import Path
 from typing import Any, Dict, List, Mapping, Optional, Tuple
@@ -984,6 +985,10 @@ def _tamper_loop(test: SelfTest, h: Harness) -> None:
     run = db.get_tool_loop_run(pending["run_id"])
     state = dict(run["state"])
     queue = list(state.get("queue") or [])
+    dispatched_path = str((queue[0].get("arguments") or {}).get("path") or "")
+    t.eq("审批队列里存的是规范化绝对路径", os.path.isabs(dispatched_path), True)
+    t.eq("规范化路径落在工作区内",
+         dispatched_path.startswith(str(workspace) + os.sep), True)
     queue[0] = dict(queue[0])
     queue[0]["arguments"] = {"path": "swapped.txt", "content": "swapped"}
     state["queue"] = queue

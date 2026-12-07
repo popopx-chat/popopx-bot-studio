@@ -81,6 +81,21 @@ docker compose exec studio python -m app.main --backup
 
 命名卷数据请同时做卷级快照；恢复命令与校验流程见 [`BACKUP.md`](./BACKUP.md)。
 
+### 1.7 单实例运行约束（适用于全部部署方式）
+
+同一个数据目录（`STUDIO_DATA_DIR`）同一时刻只允许一个 Studio 进程：启动时
+对 `<数据目录>/studio-runtime.lock` 取 `flock` 排他锁，取不到就向 stderr
+打印当前持有者（PID 与用途）并以退出码 75 拒绝启动；`--restore` 也持同一
+把锁，因此恢复前必须先停服务。审批令牌、A2A nonce、限流计数与访客配额账
+本保存在进程内存里，多进程同时服务会让这些一次性状态彼此不可见——这条约
+束是安全边界，不是性能开关。
+
+不支持 `flock` 的平台会打印降级警告后以单实例假设继续运行，此时必须由部
+署层保证只有一个实例（systemd/launchd 单进程、容器 1 副本）。横向扩容
+（多实例）当前**不受支持**；未来若需要，应先做基于 SQLite 的原子领取改造
+（例如访客配额的 `UPDATE … WHERE uses < max_uses` 条件更新），而不是只加
+进程内锁。
+
 ## 2. macOS（launchd）
 
 ```bash

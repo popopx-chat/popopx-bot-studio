@@ -86,7 +86,9 @@ from .orchestrator_local import attach_local_capabilities
 from .plugin_manager import PluginError, PluginManager, retention_log_text
 from . import presets
 from . import rate_limit
+from . import safe_fs
 from .presets import PresetError
+from .runtime_lock import RuntimeLock, RuntimeLockError
 from .router_engine import RouterEngine
 from .rule_engine import InboundMessage, RuleEngine
 from . import agent_admin
@@ -1749,16 +1751,29 @@ def cmd_serve(settings: Settings, *, reload: bool = False) -> int:
     if not is_loopback_host(settings.host) and not settings.allow_lan:
         print(f"拒绝启动：{settings.host} 非回环地址（如需对外暴露请显式 STUDIO_ALLOW_LAN=1）", file=sys.stderr)
         return 78
-    configure_logging(
-        level="INFO",
-        json_mode=str(settings.log_format or "").lower() == "json",
-        secrets=[settings.admin_token, settings.reasoner_api_key, settings.mac_node_token],
-    )
-    for warning in settings.startup_warnings:
-        print(f"[warn] {warning}", file=sys.stderr)
-    app = create_app(settings)
-    uvicorn.run(app, host=settings.host, port=settings.port, log_level="info", reload=False)
-    return 0
+    try:
+        runtime_lock = RuntimeLock(settings.data_dir, purpose="serve").acquire()
+    except RuntimeLockError as exc:
+        print(f"拒绝启动：{exc}", file=sys.stderr)
+        return 75
+    try:
+        configure_logging(
+            level="INFO",
+            json_mode=str(settings.log_format or "").lower() == "json",
+            secrets=[settings.admin_token, settings.reasoner_api_key, settings.mac_node_token],
+        )
+        if not safe_fs.SAFE_WALK:
+            print(
+                "[warn] 当前平台不支持 dir_fd + O_NOFOLLOW，文件工具降级为打开后同一性校验",
+                file=sys.stderr,
+            )
+        for warning in settings.startup_warnings:
+            print(f"[warn] {warning}", file=sys.stderr)
+        app = create_app(settings)
+        uvicorn.run(app, host=settings.host, port=settings.port, log_level="info", reload=False)
+        return 0
+    finally:
+        runtime_lock.release()
 
 
 def cmd_self_test(settings: Optional[Settings] = None, *, groups: Optional[List[str]] = None) -> int:
@@ -1796,10 +1811,17 @@ def cmd_backup(settings: Settings, destination: str = "", keep: int = -1) -> int
 def cmd_restore(settings: Settings, source: str) -> int:
     """恢复前校验 + 失败回滚；要求目标服务已停止（覆盖 WAL 前先清旁车文件）。"""
     try:
+        runtime_lock = RuntimeLock(settings.data_dir, purpose="restore").acquire()
+    except RuntimeLockError as exc:
+        print(json.dumps({"ok": False, "error": str(exc)}, ensure_ascii=False), file=sys.stderr)
+        return 1
+    try:
         info = restore_database(Path(source).expanduser(), settings.db_file)
     except (LedgerError, OSError) as exc:
         print(json.dumps({"ok": False, "error": f"{type(exc).__name__}: {exc}"}, ensure_ascii=False), file=sys.stderr)
         return 1
+    finally:
+        runtime_lock.release()
     print(json.dumps({"ok": True, "restore": info}, ensure_ascii=False, indent=2))
     return 0
 
