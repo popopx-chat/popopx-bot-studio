@@ -203,7 +203,12 @@ Releases 开启后已发布 Release 的标签与资产不可移动/删除。
 - **约束遵守**：治理开启轮未新增/修改协作者权限；未触碰 `v1.0.0`/`v1.1.0`/`v1.2.0`
   Tag 对象（ruleset 只约束未来更新/删除）；未创建任何新 Tag/Release；三个受保护未跟踪
   文件的 SHA-256 与开工时一致。
-- **协作者与审批流（2026-12-08，所有者操作）**：仓库新增协作者 `rwadep`（角色 `write`，
+- **协作者与审批流（2026-12-08，实测闭环）**：仓库新增协作者 `rwadep`（角色 `write`，
   邀请已接受；`GET /collaborators?affiliation=all` 实测），恢复「非作者批准」的合入
-  路径；本文件所在 PR 即该审批流的实测：需 `rwadep` 批准后合入，合并动作不使用
-  `--admin` 旁路。
+  路径。审批流以 PR #2（`docs/collaborator-approval-flow`，tip `762bf30`）端到端
+  实测：`rwadep` 于 2026-12-08T13:51:36Z 提交 `APPROVED`（`reviewDecision:
+  APPROVED`），7 项必需检查全绿（run `48074561313`）后由 **`rwadep` 本人**以普通
+  merge 合入（`merged_by: rwadep`，13:53:47Z，合并提交
+  `4c0a53fde27fed62c829f0fbe7d49de1cb424ade`；无 `--admin` 旁路）；main 推送 run
+  `48075153748` 复核 7/7、annotations 0。测试分支已删除（远端+本地），本地 main
+  同步至 `4c0a53fd`。
