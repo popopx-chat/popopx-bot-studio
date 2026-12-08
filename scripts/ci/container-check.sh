@@ -47,8 +47,11 @@ expect "镜像默认用户为非 Root popopx" "popopx" "$(docker image inspect -
 health="$(docker image inspect -f '{{json .Config.Healthcheck}}' "$IMAGE")"
 expect "镜像内置 HEALTHCHECK" "true" "$([ "$health" != "null" ] && echo true || echo false)"
 
+# 镜像默认 STUDIO_HOST=0.0.0.0（容器 netns 内），而应用在非回环地址上要求
+# 显式 STUDIO_ALLOW_LAN=1 才启动；compose 已设置，裸 docker run 必须同样设置。
 docker run -d --name "$NAME" \
   -e STUDIO_ADMIN_TOKEN="$TOKEN" \
+  -e STUDIO_ALLOW_LAN=1 \
   -p "127.0.0.1::8090" \
   "$IMAGE" >/dev/null
 PORT="$(docker port "$NAME" 8090/tcp | head -1 | awk -F: '{print $NF}')"
@@ -64,6 +67,9 @@ if wait_http /healthz; then
   expect "健康检查 /healthz" "200" "200"
 else
   expect "健康检查 /healthz" "200" "timeout"
+  # 启动失败必须在 CI 日志里直接可见，否则只剩 curl 超时无从归因。
+  echo "--- docker logs（最近 80 行）---" >&2
+  docker logs --tail 80 "$NAME" >&2 2>&1 || true
 fi
 expect "/ready 就绪" "200" "$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:${PORT}/ready")"
 expect "未授权访问返回 401" "401" \
