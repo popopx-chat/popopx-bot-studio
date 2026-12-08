@@ -9,7 +9,25 @@ single source of the version, and `.github/workflows/release.yml` refuses a tag 
 
 ### Added — post-v1.2.0 hardening
 
-- Console CI gate: `npm ci`, 24 Vitest tests (session exchange, CSRF header,
+- RTL/bidi completion for the glass console: every `.lg-mono` node (15 sites) and
+  every `.lg-kv dd` value carry `dir="auto"` alongside `direction: ltr;
+  unicode-bidi: isolate`; the locale picker switches languages live, and a
+  cross-tab `storage` write or an in-app picker change updates the toolbar,
+  `html lang/dir` and translations without a reload.
+- Interaction coverage: 7 new Vitest cases (`locale.test.tsx`: cross-tab sync,
+  picker switch with persistence, unknown-locale ignore; `bidi.test.tsx`: KV/
+  capsule attributes plus a source census of all `.lg-mono` nodes) and browser
+  harness assertions for the native 21-locale selector, the CSRF double-submit
+  flow (bare cookie POST → 403 `csrf_failed`; readable `studio_csrf` +
+  `X-CSRF-Token` → validation 400) and HttpOnly `studio_token` invisibility.
+  The layout matrix grows from 1027 to 1126 assertions.
+- Supply-chain visibility: the blocking Trivy gate is unchanged (`ignore-unfixed:
+  true`), and two non-blocking full scans (`ignore-unfixed: false`, JSON + table)
+  upload a `trivy-full-report` artifact so vendor-unfixed CVEs remain auditable.
+- `docs/audit/STAGING_INTEGRATION_PLAN.md` defines the isolated staging matrix
+  (test Bots, real CLI start/stop, two-ended SMP pairing, IM platforms, online
+  models, rollback drill) to run once credentials and callbacks exist.
+- Console CI gate: `npm ci`, Vitest tests (session exchange, CSRF header,
   same-origin base, logout), production build compared byte-for-byte against the
   committed `lg-console.js`, and `npm audit --audit-level=high`.
 - Security scan job: `pip-audit --strict`, Bandit (high severity) and Gitleaks 8.30.1
@@ -43,6 +61,10 @@ single source of the version, and `.github/workflows/release.yml` refuses a tag 
 
 ### Changed
 
+- Console test suite is now 5 files / 31 cases (was 3 / 24).
+- `docs/DEPLOYMENT.md` §5 requires a reverse proxy to overwrite
+  `X-Forwarded-Proto` (the cookie `Secure` attribute derives from it) and to keep
+  the app port reachable only from the proxy.
 - Browser console authentication is now a cookie session in both skins: the token is
   exchanged once via `POST /api/admin/session/cookie` for an HttpOnly `studio_token`
   cookie plus a readable `studio_csrf` double-submit token; the token never enters
@@ -55,6 +77,9 @@ single source of the version, and `.github/workflows/release.yml` refuses a tag 
 
 ### Fixed
 
+- The locale-picker browser assertion waits for the toolbar to converge on the
+  target language before sampling; the first run otherwise caught a one-frame
+  stale label (1/1126).
 - `narrow_layout_check.mjs` waits for the async token gate before measuring the cold
   start, removing a race that failed 2/1027 assertions on a slow first paint.
 - The shell-deliverable assertion accepts additional `scripts/ci/*.sh` tooling while

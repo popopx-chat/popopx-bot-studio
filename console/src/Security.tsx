@@ -241,8 +241,8 @@ export default function Security(props: {
           </div>
           <KV
             items={[
-              { label: "Data dir", value: <span className="lg-mono">{config.data_dir}</span> },
-              { label: "CLI binary", value: <span className="lg-mono">{config.cli_bin_path}</span> },
+              { label: "Data dir", value: <span className="lg-mono" dir="auto">{config.data_dir}</span> },
+              { label: "CLI binary", value: <span className="lg-mono" dir="auto">{config.cli_bin_path}</span> },
               { label: "Default locale", value: config.default_locale || "en" },
             ]}
           />
@@ -266,7 +266,7 @@ export default function Security(props: {
             <Card
               key={id}
               title={bot.display_name || bot.name || id}
-              subtitle={<span className="lg-mono">{id}</span>}
+              subtitle={<span className="lg-mono" dir="auto">{id}</span>}
               actions={<Chip tone={stateTone(String(bot.status || "draft"))}>{String(bot.status || "draft")}</Chip>}
             >
               <div className="lg-chips">
@@ -305,7 +305,7 @@ export default function Security(props: {
               <div className="lg-row">
                 <div className="lg-row-main">
                   <div className="lg-field-label">{t("field_token")}</div>
-                  <div className="lg-mono">
+                  <div className="lg-mono" dir="auto">
                     {token ? token.token_masked : "…"}
                     {token?.revoked && <Chip tone="bad">revoked</Chip>}
                   </div>
@@ -371,7 +371,7 @@ export default function Security(props: {
                   {provider.model && <Chip>{provider.model}</Chip>}
                   <Chip tone={provider.enabled ? "ok" : undefined}>{provider.enabled ? "enabled" : "disabled"}</Chip>
                 </div>
-                <div className="lg-note lg-mono">
+                <div className="lg-note lg-mono" dir="auto">
                   {provider.base_url || "default endpoint"} · {provider.api_key || "no key"}
                   {provider.last_probe_status ? ` · probe ${provider.last_probe_status}` : ""}
                 </div>
@@ -478,7 +478,7 @@ export default function Security(props: {
         <div className="lg-stack">
           <p className="lg-warn">Shown once — store it now. The ledger and audit log only keep the mask.</p>
           <Input aria-label="New bot token" value={freshToken?.token || ""} readOnly onValueChange={() => undefined} />
-          <p className="lg-note lg-mono">{freshToken?.bot}</p>
+          <p className="lg-note lg-mono" dir="auto">{freshToken?.bot}</p>
         </div>
       </Modal>
     </div>

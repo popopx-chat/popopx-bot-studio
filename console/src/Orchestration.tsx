@@ -238,9 +238,9 @@ export default function Orchestration(props: {
                 <div className="lg-row" key={grant.id}>
                   <div className="lg-row-main">
                     <div className="lg-row-title">
-                      <span className="lg-mono">{grant.origin_bot_id}</span>
+                      <span className="lg-mono" dir="auto">{grant.origin_bot_id}</span>
                       <span className="lg-arrow">→</span>
-                      <span className="lg-mono">{grant.target_bot_id}</span>
+                      <span className="lg-mono" dir="auto">{grant.target_bot_id}</span>
                     </div>
                     <div className="lg-chips">
                       <Chip tone="info">{grant.capability}</Chip>
@@ -312,7 +312,7 @@ export default function Orchestration(props: {
                 {t("orch_dispatch")}
               </Button>
               {origin && target && origin === target && <span className="lg-note">{t("orch_same_bot")}</span>}
-              {result && <span className="lg-mono lg-note">{result}</span>}
+              {result && <span className="lg-mono lg-note" dir="auto">{result}</span>}
             </div>
           </Card>
 
@@ -334,9 +334,9 @@ export default function Orchestration(props: {
               {audit.length === 0 && <Empty>{t("a2a_empty")}</Empty>}
               {audit.map((row) => (
                 <div className="lg-feed-row" key={row.id}>
-                  <span className="lg-mono lg-feed-time">{fmtTime(row.created_at || row.ts)}</span>
+                  <span className="lg-mono lg-feed-time" dir="auto">{fmtTime(row.created_at || row.ts)}</span>
                   <span className="lg-feed-action">{row.action}</span>
-                  <span className="lg-mono">{row.bot_id || row.target || "—"}</span>
+                  <span className="lg-mono" dir="auto">{row.bot_id || row.target || "—"}</span>
                   <span className="lg-note">{(row.fields || []).join(", ")}</span>
                 </div>
               ))}
@@ -365,7 +365,7 @@ export default function Orchestration(props: {
                         <Chip tone={stateTone(String(task.status))}>{task.status}</Chip>
                         <Chip tone="info">{task.capability}</Chip>
                       </div>
-                      <div className="lg-note lg-mono">
+                      <div className="lg-note lg-mono" dir="auto">
                         {task.origin_bot_id} → {task.target_bot_id} · {fmtTime(task.created_at)}
                         {task.correlation_id ? ` · ${shortId(task.correlation_id, 14)}` : ""}
                       </div>

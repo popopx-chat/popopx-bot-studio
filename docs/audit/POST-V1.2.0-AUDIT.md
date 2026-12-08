@@ -65,12 +65,12 @@
 | A-17 | Gitleaks 三条路径白名单 | `selftest_hardening.py` / `selftest_bridge.py` / `opaque_invite_vectors.json` 全部为公开假值与测试向量；白名单改动需在审计报告记录原因（见 `.gitleaks.toml` 头注释） |
 | A-18 | `_cookie_secure` 信任反代 `X-Forwarded-Proto` | 与「TLS 由反代终结」的部署模型一致；直连回环时 Cookie 不带 Secure（HTTP 才可用），文档已写明前提 |
 
-### OPEN（待裁定）
+### 已关闭（2026-12-08，ROUND_BS2）
 
-| ID | 事项 | 说明 |
+| ID | 原事项 | 关闭证据 |
 | --- | --- | --- |
-| A-19 | 玻璃控制台 UI 层浏览器覆盖仍为零（契约层由 `p2:api-contract` 覆盖） | 本轮补了单测与布局矩阵；组件级视觉/交互回归是否投入，需要裁定 |
-| A-20 | 玻璃语种只在挂载时读取一次；`.lg-mono`/`.lg-kv dd` 无 bidi 隔离 | 前者是行为缺陷候选（跨标签页切换不同步），后者是 RTL 显示细节；改它们需要同提交重构建入库 bundle |
+| A-19 | 玻璃控制台 UI 层浏览器覆盖为零（契约层由 `p2:api-contract` 覆盖） | **CLOSED**：Vitest 从 24 条扩到 **31 条**（`locale.test.tsx` 4 条运行时语种同步；`bidi.test.tsx` 3 条 `dir="auto"`/CSS 普查）；`studio/tests/narrow_layout_check.mjs` 新增交互断言：原生 21 语种选择器真实切换（en→ar 标签、`aria-label`、持久化）、无 CSRF 头写请求 403 `csrf_failed`、带可读 `studio_csrf` 通过 CSRF 门、HttpOnly `studio_token` 不可见。矩阵从 1027 增至 **1126 条断言**。组件级视觉像素回归仍不做（本轮只覆盖交互与布局） |
+| A-20 | 玻璃语种只在挂载时读取一次；`.lg-mono`/`.lg-kv dd` 无 bidi 隔离 | **CLOSED**：跨标签页 `storage` 事件同步与 CSS `direction: ltr; unicode-bidi: isolate` 已在 `8550b68` 落地；本轮补齐全部 15 个 `.lg-mono` 源节点与 `.lg-kv dd` 的 `dir="auto"`（Vitest 源码普查锁回归，运行时由矩阵逐语种断言），并同提交重构建入库 bundle：675,833 B / SHA-256 `0f2c875a7d8d6e8489902b6383b8ac6ee1c07a983cb518b2de5aa1fd47ff70e2` |
 
 ## 2. 本机不可验证面（BLOCKED）
 
@@ -79,7 +79,7 @@
 | Docker build / compose up / 容器运行 / Trivy | 本机无 `docker` 二进制 | `container-check.sh` 以退出码 3 报 BLOCKED；CI `container` job 为首次真实执行点 |
 | Python 3.12 腿 | 本机只有 3.11.18 | CI 矩阵跑 3.11/3.12；代码保持 3.11 兼容语法 |
 | 真实 `popopx-cli` 启停 / 真实 IM 平台 / 在线模型 | 无生产凭据、无外部授权 | 既有协议替身与自检组；本报告不冒充已验证 |
-| Safari / Firefox | 本机矩阵用无头 Chrome（CDP） | 21 语种 × 4 宽度 × 2 套皮肤 1027 条断言 |
+| Safari / Firefox | 本机矩阵用无头 Chrome（CDP） | 21 语种 × 4 宽度 × 2 套皮肤 1126 条断言 |
 
 ## 3. 结论
 

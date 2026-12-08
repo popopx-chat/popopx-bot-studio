@@ -27,8 +27,8 @@
   `/healthz` `/ready`、未授权 401、重启后数据保留、无 CLI 二进制），最后用 Trivy 扫
   HIGH/CRITICAL。Trivy 只对**有修复可用**的 CVE 失败关闭（`ignore-unfixed: true`）：
   Debian vendor 标记 `will_not_fix` / `fix_deferred` / `affected` 的条目不计入门禁
-  （该开关会从报告中排除它们；需要盘点时以不带此开关的扫描复核），本镜像无法修复，
-  不永久阻塞门禁。镜像构建时执行 `apt-get upgrade` 应用
+  （完整清单由 CI 的非阻塞完整扫描导出为 `trivy-full-report` 工件，随时可审计），
+  本镜像无法修复，不永久阻塞门禁。镜像构建时执行 `apt-get upgrade` 应用
   bookworm-security 补丁，并删除运行期不需要的 pip/setuptools/wheel（缩小攻击面，
   同时清除其 vendored 组件的已知 CVE）。本机无 Docker 时该脚本以退出码 3 报 BLOCKED，
   不伪造通过。
@@ -147,9 +147,14 @@ cd studio
 Studio 自带令牌门禁但没有 TLS 与多用户模型。确需远程访问时：
 
 1. 保持 Studio 监听回环（或仅在容器网络内监听），由 Nginx/Caddy 终结 TLS；
-2. 代理层加 IP 允许清单、请求体上限与访问日志；
-3. `STUDIO_ALLOW_LAN=1` 只在确实需要非回环监听时开启；
-4. 不要把 Bot 控制端口段（`5230..5299`）发布到任何公网接口。
+2. 代理层必须**覆盖**（不是透传/追加）`X-Forwarded-Proto`。会话 Cookie 的
+   `Secure` 属性取自该头（`studio/app/main.py` 的 `_cookie_secure`）；若客户端
+   自带的伪造头被原样转发，攻击者可诱导 `Secure` 判定错误。Nginx 用
+   `proxy_set_header X-Forwarded-Proto $scheme;`（Caddy 默认覆盖），并保证应用
+   端口只对反代可达（回环或容器网络），禁止客户端直连 —— 直连时该头同样可被伪造；
+3. 代理层加 IP 允许清单、请求体上限与访问日志；
+4. `STUDIO_ALLOW_LAN=1` 只在确实需要非回环监听时开启；
+5. 不要把 Bot 控制端口段（`5230..5299`）发布到任何公网接口。
 
 ## 6. 探针
 

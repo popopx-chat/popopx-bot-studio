@@ -41,7 +41,7 @@ cd studio && ../.venv/bin/python -m app.main --self-test
 | 数据库升级 v12→v15 | `python tests/db_upgrade_drill.py` | 65 条断言，退出码 0 | 0.11 s |
 | 安全回归 | `python tests/security_regression.py` | 82 条断言，退出码 0 | 0.33 s |
 | 发行资产校验夹具 | `bash scripts/ci/tests/test-verify-release-assets.sh` | 12 条断言，退出码 0 | <1 s |
-| 窄屏/RTL 浏览器矩阵 | `node studio/tests/narrow_layout_check.mjs` | 1027 条断言，退出码 0 | 17.8 s |
+| 窄屏/RTL 浏览器矩阵 | `node studio/tests/narrow_layout_check.mjs` | 1126 条断言，退出码 0 | 17–20 s |
 
 覆盖要点（逐项均含负控制，详见修复记录 §6/§7）：
 
@@ -57,24 +57,43 @@ cd studio && ../.venv/bin/python -m app.main --self-test
   只放行一个；经典控制台存储不变量（零 `sessionStorage`、唯一 `setItem` 是语言偏好、
   令牌字面量只出现在声明/清除处、同源基址、CSRF 头）。
 - 浏览器矩阵：2 套皮肤 × 21 语种 × 4 宽度，真实 Cookie 登录、冷启动 DOM/URL 无令牌、
-  Web Storage 为空、RTL `dir`、技术字段 bidi 隔离、无横向溢出、触摸目标 ≥22px。
+  Web Storage 为空、RTL `dir`、技术字段 bidi 计算样式隔离与 `dir="auto"` 属性、
+  无横向溢出、触摸目标 ≥22px；另有交互段：原生 21 语种选择器真实切换（标签/`aria-label`/
+  持久化）、无 CSRF 头写请求 403 `csrf_failed`、带可读 `studio_csrf` 通过 CSRF 门、
+  HttpOnly `studio_token` 不出现在 `document.cookie`。
+
+### 3.1 ROUND_BS2 新增交互覆盖（A-19 / A-20）
+
+| 面 | 断言 | 结果 |
+| --- | --- | --- |
+| 运行时语种同步（Vitest） | 跨标签页 `storage` 事件把按钮/选择器切到 `تحديث`/`اللغة`，`html.lang/dir` 跟随；未知/空语种忽略 | 4 条全过 |
+| bidi 属性（Vitest） | KV 的 `<dd dir="auto">`、胶囊 `.lg-mono` 全部 `dir="auto"`；全部组件源里 `.lg-mono` 节点 ≥12 处逐一含 `dir="auto"` | 3 条全过 |
+| 选择器真实路径（浏览器） | 原生 `<select>` 21 个选项；en→ar 后工具条阿拉伯化、旧标签消失、`popopx.locale` 持久化 | 全过 |
+| CSRF 双重提交（浏览器） | 同源 cookie 会话裸 POST → 403 `csrf_failed`；读 `studio_csrf` 后带 `X-CSRF-Token` → 400 参数校验（CSRF 门放行） | 全过 |
+| HttpOnly 令牌（浏览器） | `document.cookie` 含 `studio_csrf`、不含 `studio_token` | 全过 |
+
+矩阵新增断言后总数 1027 → **1126**（其中玻璃页在 21 语种 × 4 宽度下逐条断言
+技术字段 `dir="auto"`，刷新恢复后再断言一次；交互段 14 条）。
 
 ## 3. 前端（玻璃控制台）
 
 ```
 cd console
 npm ci                                            → 退出码 0
-npm test -- --run                                 → 3 个文件 / 24 条全过，950 ms，退出码 0
-npm run build                                     → Vite built in 432 ms，退出码 0
-shasum -a 256 studio/static/liquid/lg-console.js  → e3285292693fdd465d49a895ab5503fcbcb64363039efd899921741cee6e1c2e
+npm test -- --run                                 → 5 个文件 / 31 条全过，<1 s，退出码 0
+npm run build                                     → Vite built in <1 s，退出码 0
+shasum -a 256 studio/static/liquid/lg-console.js  → 0f2c875a7d8d6e8489902b6383b8ac6ee1c07a983cb518b2de5aa1fd47ff70e2
 ```
 
-- 入库 bundle 675,575 B（gzip 161.01 kB）；**连续两次独立构建哈希相同**，满足 CI
-  `git diff --exit-code` 门禁（当前工作树相对 `093ec62` 显示修改是本次 Cookie 迁移的
-  预期变更，不是构建漂移）。
+- 入库 bundle 675,833 B（gzip 161.03 kB）；**连续两次独立构建哈希相同**，满足 CI
+  `git diff --exit-code` 门禁（当前工作树相对 `093ec62` 显示修改是 Cookie 迁移与
+  ROUND_BS2 的 `dir="auto"` 变更的预期结果，不是构建漂移）。
 - `npm audit --audit-level=high`：0 个漏洞，退出码 0。
 - 单测覆盖：Cookie 换取请求只带一次 `X-Studio-Token`、GET 无 CSRF、POST/DELETE 带
-  CSRF、拒绝 `https://…` 与 `//…` 敌意基址、遗留键清理、401 事件与门禁重开、登出。
+  CSRF、拒绝 `https://…` 与 `//…` 敌意基址、遗留键清理、401 事件与门禁重开、登出；
+  ROUND_BS2 新增 `locale.test.tsx`（跨标签页 `storage` 同步、选择器切换与持久化、
+  未知语种忽略）与 `bidi.test.tsx`（KV/胶囊 `dir="auto"`、全部 `.lg-mono` 源节点
+  静态普查 ≥12 处零违例）。
 - 浏览器端零令牌断言由上面的矩阵在真实页面内复核（冷启动读取 DOM/URL/Web Storage）。
 
 ## 4. 安全扫描（本地，与 CI 同参数）
@@ -162,7 +181,7 @@ Runtime checks、Trivy scan、Post Trivy。Trivy 口径见修复记录 §4：`ig
 | --- | --- | --- |
 | Docker build / compose up / 容器运行 / Trivy（本机） | 本机无 `docker` | CI `container` job 已真实执行并通过（run 47978361726）：构建、compose 加固断言、14 条运行断言、Trivy 0 发现 |
 | Python 3.12（本机） | 本机只有 3.11.18 | CI 3.12 腿已真实执行：12996 条断言 / 39 组 / 0 失败（run 47978361726） |
-| Safari / Firefox | 本机矩阵为无头 Chrome（CDP） | 21 语种 × 4 宽度 × 2 皮肤 1027 条断言（Chrome；CI 与本地同口径） |
+| Safari / Firefox | 本机矩阵为无头 Chrome（CDP） | 21 语种 × 4 宽度 × 2 皮肤 1126 条断言（Chrome；CI 与本地同口径） |
 | 真实 `popopx-cli` 启停、真实 IM 平台、在线模型 | 无生产凭据/外部授权 | 既有协议替身与自检组；不冒充已验证 |
 | 生产部署、真机 | 任务边界禁止 | — |
 
@@ -182,5 +201,7 @@ Runtime checks、Trivy scan、Post Trivy。Trivy 口径见修复记录 §4：`ig
 | CI `container` 二次失败于重启后健康检查 | `docker restart` 重新分配随机宿主端口，脚本继续用旧端口 | 重启后重新读取 `docker port` 并断言映射存在 |
 | CI `container` 三次失败于 Trivy（3.11.14） | 基座包存在已修复与 vendor 未修复的 HIGH/CRITICAL | 升至 3.11.18；构建时 `apt-get upgrade`；删除运行期 pip/setuptools/wheel；Trivy 只对可修复 CVE 失败关闭 |
 | browser-layout 绿但空转 | `existsSync("python3")` 对 PATH 命令名恒假，harness 打印 SKIP 并以 0 退出 | 解释器改为真实 `--version` 探测；CI 设 `NARROW_LAYOUT_REQUIRE=1` 使跳过即失败；本地正/负控制实测（1027 过 / strict 跳过 RC=1 / 非 strict RC=0） |
+| ROUND_BS2：语种选择器交互断言首跑 1/1126 红（ar 生效后仍捕到英文 Refresh） | 采样早于工具条标签收敛：`html.lang` 已更新，但 glisse 工具条存在极短过渡窗口 | 测量前提从「等 `html.lang`」升级为「等被测工具条收敛到目标语种」（en/ar 两向 `waitFor`）；修复后连续多轮 1126 全过 |
+| ROUND_BS2：bidi 单测读源码/ CSS 失败 | Vitest 的 `import.meta.url` 是虚拟地址；`?raw` CSS 在单测环境被置空 | 源码普查改用 Vite `import.meta.glob(?raw)`；CSS `direction/unicode-bidi` 改由浏览器矩阵按计算样式断言（端到端证据强于文本匹配） |
 
 上述修复全部落在产品/测试脚本侧；`VERSION` 保持 `1.2.0`，未修改任何测试预期来掩盖缺陷。

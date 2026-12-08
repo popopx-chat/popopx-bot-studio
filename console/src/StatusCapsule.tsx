@@ -34,7 +34,7 @@ export default function StatusCapsule(props: {
         <span className="lg-cap-item" key={index}>
           {index > 0 && <span className="lg-cap-divider" aria-hidden="true" />}
           <Dot tone={part.tone} />
-          <span className={part.mono ? "lg-mono" : ""}>{part.label}</span>
+          {part.mono ? <span className="lg-mono" dir="auto">{part.label}</span> : <span>{part.label}</span>}
         </span>
       ))}
     </Glass>

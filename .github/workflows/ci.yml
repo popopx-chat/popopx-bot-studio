@@ -251,6 +251,44 @@ jobs:
           severity: HIGH,CRITICAL
           exit-code: "1"
           # 只对「有修复可用」的 CVE 失败关闭；Debian vendor 标记
-          # will_not_fix / fix_deferred / affected 的条目仍打印在日志中，
-          # 但本镜像无法修复，不应永久阻塞门禁。
+          # will_not_fix / fix_deferred / affected 的条目被该开关从报告中排除，
+          # 本镜像无法修复，不应永久阻塞门禁；含未修复项的完整清单由下方
+          # 非阻塞步骤导出并上传为 trivy-full-report 工件。
           ignore-unfixed: true
+
+      # 审计可见性：阻塞门禁排除的 vendor 未修复项不能只消失——完整报告
+      # （ignore-unfixed=false）导出为 JSON + 表格并作为 Actions 工件保留。
+      - name: Trivy full report (JSON, non-blocking, includes unfixed)
+        if: always()
+        continue-on-error: true
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          image-ref: popopx-bot-studio:ci
+          format: json
+          output: trivy-full.json
+          severity: HIGH,CRITICAL
+          exit-code: "0"
+          ignore-unfixed: false
+
+      - name: Trivy full report (table, non-blocking, includes unfixed)
+        if: always()
+        continue-on-error: true
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          image-ref: popopx-bot-studio:ci
+          format: table
+          output: trivy-full.txt
+          severity: HIGH,CRITICAL
+          exit-code: "0"
+          ignore-unfixed: false
+
+      - name: Upload Trivy full reports
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: trivy-full-report
+          path: |
+            trivy-full.json
+            trivy-full.txt
+          if-no-files-found: warn
+          retention-days: 14

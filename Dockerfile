@@ -54,7 +54,8 @@ COPY --from=builder /install /usr/local
 
 # Debian 基础镜像在 tag 发布后仍会收到 bookworm-security 修复；构建时应用可修复的
 # 补丁（vendor 标记 will_not_fix/fix_deferred/affected 的 CVE 由 Trivy 的
-# ignore-unfixed 排除，明细仍打印在 CI 日志中）。
+# ignore-unfixed 排除，不进阻塞门禁；含未修复项的完整清单见 CI 上传的
+# trivy-full-report 工件）。
 RUN apt-get update \
  && apt-get -y upgrade \
  && rm -rf /var/lib/apt/lists/*

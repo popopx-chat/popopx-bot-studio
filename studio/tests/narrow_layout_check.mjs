@@ -146,6 +146,8 @@ function overflowProbe(selector) {
       stored: localStorage.getItem("popopx.locale"),
       samples: samples.length,
       bidiViolations: bad,
+      dirAttrViolations: samples.filter((el) => el.getAttribute("dir") !== "auto")
+        .map((el) => (el.id || el.className || el.tagName).toString().slice(0, 50)),
       offenders: [...document.querySelectorAll("body *")].filter((el) => {
         const r = el.getBoundingClientRect();
         return r.width > 0 && (r.right > window.innerWidth + 1 || r.left < -1);
@@ -313,6 +315,10 @@ async function main() {
             `${got.scrollWidth} > ${got.innerWidth} [${got.offenders.join(" | ")}]`);
           expect(`${tag} 技术字段 LTR 隔离`,
             got.bidiViolations.length === 0, got.bidiViolations.join(","));
+          if (page.samples === GLASS_SAMPLES) {
+            expect(`${tag} 技术字段 dir=auto 属性`,
+              got.dirAttrViolations.length === 0, got.dirAttrViolations.join(","));
+          }
           expect(`${tag} 存在技术字段样本`, got.samples > 0, String(got.samples));
         }
       }
@@ -347,6 +353,10 @@ async function main() {
       expect(`${page.name} 刷新后无横向溢出`,
         restored.scrollWidth <= restored.innerWidth + 1,
         `${restored.scrollWidth} > ${restored.innerWidth}`);
+      if (page.samples === GLASS_SAMPLES) {
+        expect(`${page.name} 刷新后仍保留 dir=auto`,
+          restored.dirAttrViolations.length === 0, restored.dirAttrViolations.join(","));
+      }
 
       if (process.env.SHOTS_DIR) {
         await mkdir(process.env.SHOTS_DIR, { recursive: true });
@@ -370,6 +380,105 @@ async function main() {
       }
     }
 
+    // ---- 交互断言（A-19）：语种选择器真实切换、CSRF 双重提交、HttpOnly 令牌 ----
+    await cdp.send("Page.navigate", { url: `${base}/` });
+    await waitFor(() => evaluate(cdp, "!!window.__LG_MOUNTED__"), 20000, "玻璃控制台挂载（交互）");
+    await waitFor(
+      () => evaluate(cdp, `document.querySelectorAll("${GLASS_SAMPLES}").length > 0`),
+      20000, "玻璃技术字段样本（交互）",
+    );
+    await settle(cdp);
+
+    const picker = await evaluate(cdp, `(() => {
+      const select = document.querySelector("#lg-console-root select");
+      if (!select) return { found: false, options: 0 };
+      const setter = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "value").set;
+      setter.call(select, "en");
+      select.dispatchEvent(new Event("change", { bubbles: true }));
+      return { found: true, options: select.options.length };
+    })()`);
+    expect("语种选择器是原生 select", picker.found === true, JSON.stringify(picker));
+    expect("语种选择器包含全部 21 个语种", picker.options === 21, String(picker.options));
+    await waitFor(() => evaluate(cdp, `document.documentElement.lang === "en"`), 5000, "选择器切回 en");
+    // 语种状态与工具条标签的提交存在极短过渡窗口：以「工具条已收敛到英文」
+    // 为测量前提，而不是只等 html.lang（首轮实测曾在此窗口捕到旧标签）。
+    await waitFor(() => evaluate(cdp, `(() => {
+      const buttons = [...document.querySelectorAll("#lg-console-root button")]
+        .map((b) => b.textContent.trim());
+      return buttons.includes("Refresh") && !buttons.includes("تحديث");
+    })()`), 5000, "工具条收敛到英文");
+    await settle(cdp);
+    const en = await evaluate(cdp, `(() => {
+      const select = document.querySelector("#lg-console-root select");
+      return {
+        refresh: [...document.querySelectorAll("#lg-console-root button")]
+          .some((b) => b.textContent.trim() === "Refresh"),
+        label: select ? select.getAttribute("aria-label") : "",
+      };
+    })()`);
+    expect("en 下工具条显示 Refresh", en.refresh, en.label);
+    expect("en 下选择器 aria-label 为 Language", en.label === "Language", String(en.label));
+
+    await evaluate(cdp, `(() => {
+      const select = document.querySelector("#lg-console-root select");
+      const setter = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "value").set;
+      setter.call(select, "ar");
+      select.dispatchEvent(new Event("change", { bubbles: true }));
+    })()`);
+    await waitFor(() => evaluate(cdp, `document.documentElement.lang === "ar"`), 5000, "选择器切到 ar");
+    await waitFor(() => evaluate(cdp, `(() => {
+      const buttons = [...document.querySelectorAll("#lg-console-root button")]
+        .map((b) => b.textContent.trim());
+      return buttons.includes("تحديث") && !buttons.includes("Refresh");
+    })()`), 5000, "工具条收敛到阿拉伯语");
+    await settle(cdp);
+    const ar = await evaluate(cdp, `(() => {
+      const buttons = [...document.querySelectorAll("#lg-console-root button")]
+        .map((b) => b.textContent.trim());
+      const select = document.querySelector("#lg-console-root select");
+      return {
+        dir: document.documentElement.getAttribute("dir"),
+        stored: localStorage.getItem("popopx.locale"),
+        translated: buttons.includes("تحديث"),
+        englishGone: !buttons.includes("Refresh"),
+        label: select ? select.getAttribute("aria-label") : "",
+      };
+    })()`);
+    expect("选择器切换后根节点 dir=rtl", ar.dir === "rtl", String(ar.dir));
+    expect("选择器切换写入 popopx.locale=ar", ar.stored === "ar", String(ar.stored));
+    expect("选择器切换后工具条显示阿拉伯语（تحديث）", ar.translated, String(ar.label));
+    expect("选择器切换后英文 Refresh 消失", ar.englishGone, String(ar.translated));
+    expect("选择器 aria-label 随语种翻译（اللغة）", ar.label === "اللغة", String(ar.label));
+
+    // 浏览器内真实同源 fetch（cookie 认证）：无 CSRF 头 → 403 csrf_failed；
+    // 带可读 studio_csrf → 通过 CSRF 门进入参数校验 400；HttpOnly 令牌不可见。
+    const csrf = await evaluate(cdp, `(async () => {
+      const post = (extra, body) => fetch("/api/admin/bots", {
+        method: "POST", credentials: "same-origin", redirect: "error",
+        headers: { "content-type": "application/json", ...extra },
+        body: JSON.stringify(body),
+      }).then(async (res) => ({ status: res.status, json: await res.json().catch(() => ({})) }));
+      const bare = await post({}, { name: "csrf-probe", start: false });
+      const match = document.cookie.match(/(?:^|;\\s*)studio_csrf=([^;]*)/);
+      const csrfValue = match ? decodeURIComponent(match[1]) : "";
+      const guarded = await post({ "X-CSRF-Token": csrfValue }, { name: "" });
+      return {
+        bareStatus: bare.status,
+        bareError: String(bare.json.error || ""),
+        guardedStatus: guarded.status,
+        csrfLength: csrfValue.length,
+        cookie: document.cookie,
+      };
+    })()`);
+    expect("Cookie 会话下无 CSRF 头的写请求被 403 拒绝",
+      csrf.bareStatus === 403, String(csrf.bareStatus));
+    expect("CSRF 拒绝使用 csrf_failed 错误码", csrf.bareError === "csrf_failed", csrf.bareError);
+    expect("studio_csrf 可被脚本读取且非空", csrf.csrfLength >= 16, String(csrf.csrfLength));
+    expect("HttpOnly studio_token 不出现在 document.cookie",
+      !csrf.cookie.includes("studio_token"), csrf.cookie);
+    expect("带 CSRF 头的同源写请求通过 CSRF 门（进入参数校验 400）",
+      csrf.guardedStatus === 400, String(csrf.guardedStatus));
+
     if (failures.length) {
       console.error(`窄屏/RTL 实测失败 ${failures.length}/${checks} 条：`);
       for (const line of failures) console.error(`  - ${line}`);
@@ -377,7 +486,7 @@ async function main() {
     } else {
       console.log(
         `窄屏/RTL 实测通过：${checks} 条断言`
-        + `（2 页 × ${locales.length} 语种 × ${WIDTHS.length} 宽度 + 登录/模态/触摸目标）`,
+        + `（2 页 × ${locales.length} 语种 × ${WIDTHS.length} 宽度 + 登录/模态/触摸目标/交互）`,
       );
     }
   } finally {

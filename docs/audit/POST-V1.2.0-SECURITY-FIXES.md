@@ -39,7 +39,8 @@ DOM/URL 无令牌、Web Storage 为空。
 `.github/workflows/ci.yml` 新增 `console` job：
 
 1. `npm ci`；
-2. `npm test`（Vitest 24 条）；
+2. `npm test`（Vitest，ROUND_BS2 后 **31 条**：24 条会话/契约 + 4 条语种运行时同步 +
+   3 条 `dir="auto"`/源码普查）；
 3. `npm run build`；
 4. `git diff --exit-code -- studio/static/liquid/lg-console.js`——入库 bundle 必须与源码
    重建结果逐字节一致；
@@ -47,7 +48,7 @@ DOM/URL 无令牌、Web Storage 为空。
    `session/cookie` 与 `X-CSRF-Token` 契约串；
 6. `npm audit --audit-level=high`。
 
-本地实测：重建 bundle 675,575 B，SHA-256 `e3285292…1c2e`，连续两次构建哈希相同。
+本地实测：重建 bundle 675,833 B，SHA-256 `0f2c875a…70e2`，连续两次构建哈希相同。
 
 `browser-layout` job 跑重写后的 `narrow_layout_check.mjs`：2 套皮肤 × 21 语种 ×
 4 个宽度，真实 Cookie 登录、冷启动无令牌、RTL 方向与 bidi 隔离、无横向溢出、
@@ -173,4 +174,28 @@ WAL 在线快照（含最新提交、自包含、拒绝覆盖）→ 恢复（pre
 | `Secure` 依赖 `X-Forwarded-Proto` | 与反代终结 TLS 的部署模型一致，文档写明 |
 | 发行包不可逐字节复现 | 时间戳导致；对已发布 Tag 以差异失败关闭 |
 | 限流/单实例为进程内语义 | 文档已明示；横向扩容不支持（设计约束） |
-| 玻璃 UI 层浏览器覆盖 | OPEN（待裁定，见审计报告 A-19/A-20） |
+| 玻璃 UI 层浏览器覆盖 | CLOSED（2026-12-08）：Vitest 31 条 + 浏览器交互断言（选择器/CSRF/HttpOnly/`dir="auto"`），见 §10；组件级视觉像素回归仍不做 |
+
+## 10. ROUND_BS2 补记（2026-12-08，A-19/A-20 关闭）
+
+- **A-20（语种与 bidi）**：跨标签页 `storage` 事件同步和 `direction: ltr;
+  unicode-bidi: isolate` 已在此前 `8550b68` 落地；本轮补齐全部 15 个 `.lg-mono`
+  源节点与 `.lg-kv dd` 的 `dir="auto"`，新增 `console/src/__tests__/locale.test.tsx`
+  （4 条：跨标签页切换、选择器切换与持久化、未知语种忽略）与 `bidi.test.tsx`
+  （3 条：KV/胶囊属性、全部组件源码 `.lg-mono` 普查 ≥12 处零违例），并同提交重构建
+  入库 bundle：675,833 B / SHA-256
+  `0f2c875a7d8d6e8489902b6383b8ac6ee1c07a983cb518b2de5aa1fd47ff70e2`。
+- **A-19（交互层覆盖）**：`studio/tests/narrow_layout_check.mjs` 新增交互段——
+  原生 21 语种 `<select>` 真实切换（工具条阿拉伯化、英文标签消失、`aria-label`
+  翻译、`popopx.locale` 持久化）、同源 cookie 会话裸写请求 403 `csrf_failed`、
+  读取可读 `studio_csrf` 后带 `X-CSRF-Token` 通过 CSRF 门（400 参数校验）、
+  HttpOnly `studio_token` 不在 `document.cookie`；矩阵 1027 → **1126 条断言**
+  （玻璃页逐语种/宽度断言 `dir="auto"`）。语种切换断言先等工具条收敛再采样，
+  消除首轮 1/1126 的过渡窗口假红。
+- **供应链可见性**：`ci.yml` 的 Trivy 阻塞门禁（`ignore-unfixed: true`）保持不变，
+  新增两个非阻塞完整扫描（`ignore-unfixed: false`，JSON + 表格）并上传
+  `trivy-full-report` 工件（`upload-artifact` 钉 `v7.0.2` 提交
+  `cf430e03…`），被门禁排除的 vendor 未修复项仍可审计；`Dockerfile` 与 CI 注释
+  同步改为「完整清单见工件」。
+- **反代头**：`docs/DEPLOYMENT.md` §5 明确反代必须覆盖 `X-Forwarded-Proto`
+  （Cookie `Secure` 依赖该头），且应用端口只对反代可达。

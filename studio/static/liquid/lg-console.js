@@ -16723,7 +16723,7 @@ function F2(r) {
 function br(r) {
   return /* @__PURE__ */ g.jsx("dl", { className: "lg-kv", children: r.items.map((o, s) => /* @__PURE__ */ g.jsxs("div", { children: [
     /* @__PURE__ */ g.jsx("dt", { children: o.label }),
-    /* @__PURE__ */ g.jsx("dd", { children: o.value })
+    /* @__PURE__ */ g.jsx("dd", { dir: "auto", children: o.value })
   ] }, s)) });
 }
 function za(r) {
@@ -16935,9 +16935,9 @@ function I2(r) {
               /* @__PURE__ */ g.jsx("div", { className: "lg-list", children: T.map((A) => /* @__PURE__ */ g.jsxs("div", { className: "lg-row", children: [
                 /* @__PURE__ */ g.jsxs("div", { className: "lg-row-main", children: [
                   /* @__PURE__ */ g.jsxs("div", { className: "lg-row-title", children: [
-                    /* @__PURE__ */ g.jsx("span", { className: "lg-mono", children: A.origin_bot_id }),
+                    /* @__PURE__ */ g.jsx("span", { className: "lg-mono", dir: "auto", children: A.origin_bot_id }),
                     /* @__PURE__ */ g.jsx("span", { className: "lg-arrow", children: "→" }),
-                    /* @__PURE__ */ g.jsx("span", { className: "lg-mono", children: A.target_bot_id })
+                    /* @__PURE__ */ g.jsx("span", { className: "lg-mono", dir: "auto", children: A.target_bot_id })
                   ] }),
                   /* @__PURE__ */ g.jsxs("div", { className: "lg-chips", children: [
                     /* @__PURE__ */ g.jsx(Re, { tone: "info", children: A.capability }),
@@ -17022,7 +17022,7 @@ function I2(r) {
               }
             ),
             w && x && w === x && /* @__PURE__ */ g.jsx("span", { className: "lg-note", children: s("orch_same_bot") }),
-            O && /* @__PURE__ */ g.jsx("span", { className: "lg-mono lg-note", children: O })
+            O && /* @__PURE__ */ g.jsx("span", { className: "lg-mono lg-note", dir: "auto", children: O })
           ] })
         ] }),
         /* @__PURE__ */ g.jsxs(
@@ -17050,9 +17050,9 @@ function I2(r) {
               /* @__PURE__ */ g.jsxs("div", { className: "lg-scrollbox", children: [
                 m.length === 0 && /* @__PURE__ */ g.jsx(za, { children: s("a2a_empty") }),
                 m.map((A) => /* @__PURE__ */ g.jsxs("div", { className: "lg-feed-row", children: [
-                  /* @__PURE__ */ g.jsx("span", { className: "lg-mono lg-feed-time", children: Rs(A.created_at || A.ts) }),
+                  /* @__PURE__ */ g.jsx("span", { className: "lg-mono lg-feed-time", dir: "auto", children: Rs(A.created_at || A.ts) }),
                   /* @__PURE__ */ g.jsx("span", { className: "lg-feed-action", children: A.action }),
-                  /* @__PURE__ */ g.jsx("span", { className: "lg-mono", children: A.bot_id || A.target || "—" }),
+                  /* @__PURE__ */ g.jsx("span", { className: "lg-mono", dir: "auto", children: A.bot_id || A.target || "—" }),
                   /* @__PURE__ */ g.jsx("span", { className: "lg-note", children: (A.fields || []).join(", ") })
                 ] }, A.id))
               ] })
@@ -17079,7 +17079,7 @@ function I2(r) {
                       /* @__PURE__ */ g.jsx(Re, { tone: pf(String(A.status)), children: A.status }),
                       /* @__PURE__ */ g.jsx(Re, { tone: "info", children: A.capability })
                     ] }),
-                    /* @__PURE__ */ g.jsxs("div", { className: "lg-note lg-mono", children: [
+                    /* @__PURE__ */ g.jsxs("div", { className: "lg-note lg-mono", dir: "auto", children: [
                       A.origin_bot_id,
                       " → ",
                       A.target_bot_id,
@@ -17295,7 +17295,7 @@ function tw(r) {
         /* @__PURE__ */ g.jsx("h1", { children: u("nav_dashboard") }),
         /* @__PURE__ */ g.jsxs("p", { className: "lg-view-sub", children: [
           "Live state of every ",
-          /* @__PURE__ */ g.jsx("span", { className: "lg-mono", children: "popopx-cli" }),
+          /* @__PURE__ */ g.jsx("span", { className: "lg-mono", dir: "auto", children: "popopx-cli" }),
           " instance: connection, loopback control port, runtime counters and the capability scope that gates it."
         ] })
       ] }),
@@ -17307,7 +17307,7 @@ function tw(r) {
         At,
         {
           title: E.display_name || E.name || R,
-          subtitle: /* @__PURE__ */ g.jsx("span", { className: "lg-mono", children: R }),
+          subtitle: /* @__PURE__ */ g.jsx("span", { className: "lg-mono", dir: "auto", children: R }),
           actions: /* @__PURE__ */ g.jsx(Re, { tone: pf(V), children: V }),
           children: [
             /* @__PURE__ */ g.jsxs("div", { className: "lg-chips", children: [
@@ -17547,8 +17547,8 @@ function lw(r) {
         br,
         {
           items: [
-            { label: "Data dir", value: /* @__PURE__ */ g.jsx("span", { className: "lg-mono", children: f.data_dir }) },
-            { label: "CLI binary", value: /* @__PURE__ */ g.jsx("span", { className: "lg-mono", children: f.cli_bin_path }) },
+            { label: "Data dir", value: /* @__PURE__ */ g.jsx("span", { className: "lg-mono", dir: "auto", children: f.data_dir }) },
+            { label: "CLI binary", value: /* @__PURE__ */ g.jsx("span", { className: "lg-mono", dir: "auto", children: f.cli_bin_path }) },
             { label: "Default locale", value: f.default_locale || "en" }
           ]
         }
@@ -17561,7 +17561,7 @@ function lw(r) {
         At,
         {
           title: K.display_name || K.name || oe,
-          subtitle: /* @__PURE__ */ g.jsx("span", { className: "lg-mono", children: oe }),
+          subtitle: /* @__PURE__ */ g.jsx("span", { className: "lg-mono", dir: "auto", children: oe }),
           actions: /* @__PURE__ */ g.jsx(Re, { tone: pf(String(K.status || "draft")), children: String(K.status || "draft") }),
           children: [
             /* @__PURE__ */ g.jsxs("div", { className: "lg-chips", children: [
@@ -17593,7 +17593,7 @@ function lw(r) {
             /* @__PURE__ */ g.jsxs("div", { className: "lg-row", children: [
               /* @__PURE__ */ g.jsxs("div", { className: "lg-row-main", children: [
                 /* @__PURE__ */ g.jsx("div", { className: "lg-field-label", children: c("field_token") }),
-                /* @__PURE__ */ g.jsxs("div", { className: "lg-mono", children: [
+                /* @__PURE__ */ g.jsxs("div", { className: "lg-mono", dir: "auto", children: [
                   ce ? ce.token_masked : "…",
                   ce?.revoked && /* @__PURE__ */ g.jsx(Re, { tone: "bad", children: "revoked" })
                 ] }),
@@ -17662,7 +17662,7 @@ function lw(r) {
                   K.model && /* @__PURE__ */ g.jsx(Re, { children: K.model }),
                   /* @__PURE__ */ g.jsx(Re, { tone: K.enabled ? "ok" : void 0, children: K.enabled ? "enabled" : "disabled" })
                 ] }),
-                /* @__PURE__ */ g.jsxs("div", { className: "lg-note lg-mono", children: [
+                /* @__PURE__ */ g.jsxs("div", { className: "lg-note lg-mono", dir: "auto", children: [
                   K.base_url || "default endpoint",
                   " · ",
                   K.api_key || "no key",
@@ -17772,7 +17772,7 @@ function lw(r) {
           /* @__PURE__ */ g.jsx("p", { className: "lg-warn", children: "Shown once — store it now. The ledger and audit log only keep the mask." }),
           /* @__PURE__ */ g.jsx(gl, { "aria-label": "New bot token", value: se?.token || "", readOnly: !0, onValueChange: () => {
           } }),
-          /* @__PURE__ */ g.jsx("p", { className: "lg-note lg-mono", children: se?.bot })
+          /* @__PURE__ */ g.jsx("p", { className: "lg-note lg-mono", dir: "auto", children: se?.bot })
         ] })
       }
     )
@@ -17855,7 +17855,7 @@ function nw(r) {
   return /* @__PURE__ */ g.jsx(gf, { className: "lg-capsule", style: { borderRadius: 999 }, children: y.map((w, p) => /* @__PURE__ */ g.jsxs("span", { className: "lg-cap-item", children: [
     p > 0 && /* @__PURE__ */ g.jsx("span", { className: "lg-cap-divider", "aria-hidden": "true" }),
     /* @__PURE__ */ g.jsx(F2, { tone: w.tone }),
-    /* @__PURE__ */ g.jsx("span", { className: w.mono ? "lg-mono" : "", children: w.label })
+    w.mono ? /* @__PURE__ */ g.jsx("span", { className: "lg-mono", dir: "auto", children: w.label }) : /* @__PURE__ */ g.jsx("span", { children: w.label })
   ] }, p)) });
 }
 function iw(r) {

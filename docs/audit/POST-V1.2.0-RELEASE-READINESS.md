@@ -14,11 +14,11 @@
 
 | 条目 | 状态 | 证据要点 |
 | --- | --- | --- |
-| P1-01 两套前端迁移 Cookie 会话 | **PASS** | 令牌只在换取请求头出现一次；HttpOnly `studio_token` + `studio_csrf`；24 条前端单测；浏览器矩阵真实 Cookie 登录 |
+| P1-01 两套前端迁移 Cookie 会话 | **PASS** | 令牌只在换取请求头出现一次；HttpOnly `studio_token` + `studio_csrf`；前端单测 31 条（含迁移/CSRF/语种同步）；浏览器矩阵真实 Cookie 登录 |
 | P1-02 同源 API 基址、忽略敌意 `popopx.apiBase` | **PASS** | 前端固定 `location.origin`；外部 Base 输入移除；单测拒绝 `https://…`/`//…`；遗留键只清除不读取 |
 | P1-03 独立复验（并发/负控制） | **PASS** | 安全回归 82 条：16 线程 nonce 并发只放行一个、SSRF 缓存命中仍按本次策略重判、符号链接目标字节不变等负控制 |
-| P2-01 CI 前端构建门禁 | **PASS（CI 实测）** | `npm ci`→`test`→`build`→`git diff --exit-code` 比对入库 bundle→单文件/无 sourcemap→`npm audit`；bundle 两次构建同哈希；CI run 47979287476（最终 tip `a22e5ba`）的 console job 真实执行全过（24 条测试、构建成功、无漂移） |
-| P2-02 最小前端测试 + 走查脚本重写 | **PASS** | Vitest 3 文件 24 条；矩阵 1027 条断言（2 皮肤 × 21 语种 × 4 宽度，含 RTL/bidi/触摸目标）；browser-layout job 设 `NARROW_LAYOUT_REQUIRE=1`，跳过即失败（首轮曾因 `existsSync` 误判跳过，已修，见 TEST-RESULTS §8）；最终 run 47979287476 严格模式实测 1027 条全过 |
+| P2-01 CI 前端构建门禁 | **PASS（CI 实测）** | `npm ci`→`test`→`build`→`git diff --exit-code` 比对入库 bundle→单文件/无 sourcemap→`npm audit`；ROUND_BS2 本地 5 个测试文件 / 31 条全过，重建 bundle 675,833 B / SHA-256 `0f2c875a…f70e2`，连续两次构建同哈希；最近一次 CI 真实全绿为 run 47979287476（tip `a22e5ba`，当时 24 条测试；新 tip 推送后由 CI 复核 31 条） |
+| P2-02 最小前端测试 + 走查脚本重写 | **PASS** | Vitest 5 文件 **31 条**（新增 `locale.test.tsx` 运行时语种同步 4 条、`bidi.test.tsx` 的 dir/CSS 普查 3 条）；矩阵 **1126 条断言**（2 皮肤 × 21 语种 × 4 宽度，新增原生选择器切换、CSRF 403/400、HttpOnly 令牌不可见、逐样本 `dir="auto"`），本地连续多轮全过；browser-layout job 设 `NARROW_LAYOUT_REQUIRE=1`，跳过即失败（最终 run 47979287476 严格模式曾以 1027 条全过；新 tip 推送后由 CI 复核 1126 条） |
 | P2-03 CI 安全扫描 | **PASS（CI 实测）** | pip-audit 0 漏洞、bandit high 0 条、gitleaks 36 提交 0 泄漏；CI run 47979287476 的 security job 真实执行全过；扫描器活性用植入假 token 验证 |
 | P2-04 容器 CI + 运行验证 + 基础镜像钉 digest + Trivy | **PASS（CI 实测；本机仍 BLOCKED）** | 两段 `FROM` 已钉 manifest digest（3.11.18）并由自检逐字钉住；CI run 47979287476（最终 tip `a22e5ba`）真实执行 `docker build` + compose 加固断言 + `container-check.sh` 14 条运行断言 + Trivy；构建时 `apt-get upgrade` 并移除 pip/setuptools/wheel，Trivy 以 `ignore-unfixed: true` 只拦可修复 CVE（0 条）。本机无 docker，仍以退出码 3 报 BLOCKED |
 | P2-05 发行资产不可变性 | **PASS（离线）/ NOT EXECUTED（在线分支）** | `--clobber`/`gh release edit` 移除；离线逐文件 SHA-256 + 规范化正文比对，夹具 12 条断言；「已存在 Release」分支无法在本地对真实 GitHub 演练（任务禁止创建/修改 Release） |
@@ -31,13 +31,17 @@
 
 ## 2. 变更集概要（未提交前）
 
-- 安全与功能：Cookie 会话双端迁移、同源基址、遗留键清理、经典端登出入口、i18n 156 键。
-- 测试：前端 Vitest 24 条；`db_upgrade_drill.py` 65；`security_regression.py` 82；
-  走查脚本重写（1027 条断言）；自检 12990 → **12996（+6）**。
+- 安全与功能：Cookie 会话双端迁移、同源基址、遗留键清理、经典端登出入口、i18n 156 键；
+  ROUND_BS2：玻璃语种运行时同步回归（跨标签页 `storage` 事件 + 选择器路径）、
+  全部 `.lg-mono`/`.lg-kv dd` 补 `dir="auto"` 并重构建入库 bundle。
+- 测试：前端 Vitest **31 条**（5 文件）；`db_upgrade_drill.py` 65；`security_regression.py` 82；
+  走查脚本重写并新增交互断言（**1126 条**）；自检 12990 → **12996（+6）**（39 组不变）。
 - CI/发布：`console`、`security`、`container`、`browser-layout`、`drills` 门禁；
+  Trivy 阻塞门禁（`ignore-unfixed: true`）不变，另增非阻塞完整报告（JSON + 表格，
+  `ignore-unfixed: false`）上传为 `trivy-full-report` 工件；
   Release 资产不可变（下载→离线比对，一致=幂等成功，差异=失败）。
-- 容器：基础镜像 manifest digest 固定。
-- 文档：4 份审计文件 + 7 份现有文档同步。
+- 文档：4 份审计文件 + 新增 `STAGING_INTEGRATION_PLAN.md` + 7 份现有文档同步
+  （含 `DEPLOYMENT.md` §5 反代 `X-Forwarded-Proto` 清洗要求）。
 - 刻意不做：VERSION 不变、不 push、不建 Tag/Release、不部署。
 
 ## 3. 未验证面（不得标为通过）
@@ -46,7 +50,7 @@
 | --- | --- | --- |
 | Docker build / compose / 容器运行 / Trivy（本机） | 本机无 docker | CI 已真实执行并通过（最终 run 47979287476，tip `a22e5ba`）；本机脚本仍以退出码 3 报 BLOCKED |
 | Python 3.12（本机） | 本机无 3.12 | CI 3.12 腿已真实执行：12996 条断言 / 39 组 / 0 失败（run 47979287476） |
-| Safari / Firefox | NOT EXECUTED | 仅无头 Chrome 实测（本地与 CI 同口径 1027 条） |
+| Safari / Firefox | NOT EXECUTED | 仅无头 Chrome 实测（本地 1126 条；CI 上次为 1027 条，新 tip 待复核） |
 | 真实 `popopx-cli` 启停、真实 IM 平台、在线模型 | NOT CONFIGURED | 无凭据/授权 |
 | 生产部署、真机 | 任务边界禁止 | — |
 | Release「已存在」在线分支 | NOT EXECUTED | 本地夹具覆盖同一比对逻辑；在线分支需真实 Tag 重跑场景，任务禁止 |
@@ -64,15 +68,21 @@
 | 镜像构建时 `apt-get upgrade` 引入仓库漂移 | 最终镜像内容 = 钉住基座 + 构建时刻的 bookworm-security；与「发布包不可复现」同一口径接受，CI 每次重新扫描 |
 | 限流/单实例为进程内语义 | 文档明示；不支持横向扩容 |
 
-## 5. 待用户裁定（OPEN）
+## 5. A-19 / A-20 关闭与剩余待裁定（OPEN）
 
-1. **A-19**：玻璃控制台 UI 层浏览器覆盖是否继续投入（本轮已补单测 + 布局矩阵，
-   组件级视觉/交互回归仍为零）。
-2. **A-20**：玻璃语种只在挂载时读取一次（跨标签页不同步）；`.lg-mono`/`.lg-kv dd`
-   无 bidi 隔离。改动需同提交重构建入库 bundle。
-3. **外部集成**：若有 staging 凭据/真实平台授权，另行安排 P2-08 分层集成。
-4. **推送与合入**：分支推送与 CI 首次执行已完成（草案 PR #1，未合入）；是否合入
-   main 并发布下一版本（建议 v1.3.0）仍需用户裁定。
+1. **A-19 — CLOSED（2026-12-08）**：玻璃控制台交互层已有 Vitest（31 条，含语种运行时
+   同步与 `dir="auto"` 普查）与真实浏览器交互断言（原生 21 语种选择器切换、CSRF 双重
+   提交 403/400、HttpOnly 令牌不可见），矩阵扩至 1126 条；组件级视觉像素回归仍不做。
+   证据见 `POST-V1.2.0-AUDIT.md` 与 `POST-V1.2.0-TEST-RESULTS.md`。
+2. **A-20 — CLOSED（2026-12-08）**：跨标签页语种同步（`storage` 事件）与选择器路径
+   均为绿色回归；全部 `.lg-mono` 源节点（15 处）与 `.lg-kv dd` 携带 `dir="auto"`，
+   CSS `direction: ltr; unicode-bidi: isolate` 由矩阵按计算样式逐样本断言。入库 bundle
+   同提交重构建：675,833 B / SHA-256
+   `0f2c875a7d8d6e8489902b6383b8ac6ee1c07a983cb518b2de5aa1fd47ff70e2`。
+3. **外部集成**：若有 staging 凭据/真实平台授权，按
+   [`STAGING_INTEGRATION_PLAN.md`](./STAGING_INTEGRATION_PLAN.md) 另行安排 P2-08 分层集成。
+4. **推送与合入**：分支推送与 CI 已按轮次执行（草案 PR #1，未合入）；本轮（ROUND_BS2）
+   变更停在本地提交、**尚未推送**；是否合入 main 并发布下一版本（建议 v1.3.0）仍需用户裁定。
 
 ## 6. 上线与回滚（本变更集）
 
@@ -86,12 +96,72 @@
 
 ## 7. 发布建议
 
-- 本分支在本机与 CI 可执行的全部门禁为绿（自检 39/39、12996 断言、0 失败；五项演练
-  全过；最终 run 47979287476 七个 job 全 success、annotations 全 0），可作为**下一版本（建议 v1.3.0，
-  语义化 minor：新增 CI/安全门禁、控制台认证行为变更、发布流程不可变）的
-  Release Candidate**。
+- 本分支在本机与 CI 可执行的全部门禁为绿（自检 39/39、12996 断言、0 失败；前端 31 条
+  单测；矩阵 1126 条断言；五项演练全过；最近一次 CI run 47979287476 七个 job 全
+  success、annotations 全 0），可作为**下一版本（建议 v1.3.0，语义化 minor：新增
+  CI/安全门禁、控制台认证行为变更、发布流程不可变）的 Release Candidate**。
 - 发版前必须先完成：① 用户对 A-19/A-20 的裁定；② 版本号 bump 与 CHANGELOG 定版提交
   （`Unreleased` → `[1.3.0]`），Tag 必须打在 bump 提交上；③ 合入 main（草案 PR #1
   当前未合入）。CI 七个 job 的首次真实全绿已完成。
 - 不建议在本分支直接发版：`VERSION` 仍为 1.2.0（按任务约束保持），且任务边界禁止
   Tag/Release/生产部署。
+
+## 8. GitHub 治理现状（只读盘点，2026-12-08）与建议命令
+
+本轮用 `gh api` 只读核查，**未修改任何仓库设置**：
+
+| 项 | 现状 | 证据（read-only GET） |
+| --- | --- | --- |
+| `main` 分支保护 | **未启用**（`protected:false`） | `GET /repos/popopx-chat/popopx-bot-studio/branches/main/protection` → 404 `Branch not protected` |
+| 仓库规则集（rulesets） | 空数组 `[]` | `GET /repos/popopx-chat/popopx-bot-studio/rulesets` |
+| `v1.*` 标签保护 | 未配置 | `GET /repos/popopx-chat/popopx-bot-studio/tags/protection` → 404 |
+| Release 不可变性 | **关闭**：`{"enabled":false,"enforced_by_owner":false}` | `GET /repos/popopx-chat/popopx-bot-studio/immutable-releases` |
+| 分支自动删除 | 关闭（`delete_branch_on_merge:false`） | 仓库 JSON |
+
+含义：当前「Tag/Release 不可变」只由 `release.yml` 的离线比对**流程层**保证；GitHub
+服务端没有兜底——标签仍可被封禁账号或管理员移动，Release 资产仍可被 UI 覆盖。
+建议由你裁定后执行（**本轮未执行**）：
+
+```bash
+# 1) Release 不可变性（一次开关；开启后已发布 Release 的标签与资产不可移动/删除）
+gh api -X PUT repos/popopx-chat/popopx-bot-studio/immutable-releases
+
+# 2) main 分支保护：PR + 7 个 CI 检查 + 评审（contexts 与 ci.yml 的 job name 一一对应；
+#    先让一次 PR run 产生这些 check，合并前也可把 required_approving_review_count 调 0）
+gh api -X PUT repos/popopx-chat/popopx-bot-studio/branches/main/protection \
+  --input - <<'JSON'
+{
+  "required_status_checks": {
+    "strict": true,
+    "contexts": [
+      "self-test (Python 3.11)",
+      "self-test (Python 3.12)",
+      "console (unit tests, bundle reproducibility, npm audit)",
+      "security scans (pip-audit, bandit, gitleaks)",
+      "upgrade and security drills",
+      "browser layout (320/375/768/1440, 21 locales, RTL)",
+      "container build, runtime and trivy"
+    ]
+  },
+  "enforce_admins": true,
+  "required_pull_request_reviews": {"required_approving_review_count": 1},
+  "restrictions": null,
+  "allow_force_pushes": false,
+  "allow_deletions": false
+}
+JSON
+
+# 3) v* 标签保护（ruleset，GitHub 现行机制；legacy tags/protection 已弃用）
+gh api -X POST repos/popopx-chat/popopx-bot-studio/rulesets --input - <<'JSON'
+{
+  "name": "protect-release-tags",
+  "target": "tag",
+  "enforcement": "active",
+  "conditions": {"ref_name": {"include": ["refs/tags/v*"], "exclude": []}},
+  "rules": [{"type": "deletion"}, {"type": "update"}]
+}
+JSON
+```
+
+注意：三条命令都需要仓库管理员权限；标签 ruleset 只约束将来对 `v*` 的更新/删除，
+不改变 `v1.0.0`/`v1.1.0`/`v1.2.0` 现有对象；执行后建议用同上的 GET 复核生效状态。
