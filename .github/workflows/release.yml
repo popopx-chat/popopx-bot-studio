@@ -71,6 +71,25 @@ jobs:
             exit 1
           fi
 
+      - name: Extract release notes from CHANGELOG
+        shell: bash
+        run: |
+          set -euo pipefail
+          version="${GITHUB_REF_NAME#v}"
+          python3 - "$version" <<'PY'
+          import re, sys
+          from pathlib import Path
+          ver = sys.argv[1]
+          text = Path("CHANGELOG.md").read_text(encoding="utf-8")
+          head = re.search(rf"^## \[{re.escape(ver)}\][^\n]*$", text, re.M)
+          if not head:
+              sys.exit(f"CHANGELOG.md 中没有 [{ver}] 条目")
+          nxt = re.search(r"^## \[", text[head.end():], re.M)
+          section = text[head.end(): head.end() + nxt.start()] if nxt else text[head.end():]
+          Path("release-notes.md").write_text(section.strip() + "\n", encoding="utf-8")
+          PY
+          test -s release-notes.md
+
       - name: Build offline release archive
         shell: bash
         run: |
@@ -88,7 +107,8 @@ jobs:
           files=(dist/popopx-bot-studio-*.tar.gz dist/SHA256SUMS.txt dist/BUILD-MANIFEST.json)
           if gh release view "$tag" >/dev/null 2>&1; then
             gh release upload "$tag" "${files[@]}" --clobber
+            gh release edit "$tag" --notes-file release-notes.md
           else
             gh release create "$tag" "${files[@]}" --verify-tag \
-              --title "$tag" --generate-notes
+              --title "$tag" --notes-file release-notes.md
           fi

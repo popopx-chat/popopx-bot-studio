@@ -110,6 +110,7 @@ docker-compose.yml         容器编排（只发布 127.0.0.1，cap_drop + no-ne
 VERSION                    唯一版本号来源（/api/health、--version、发行包共用）
 scripts/build-release.sh   离线发行包构建（只收 git 跟踪文件 + 清单 + SHA256SUMS）
 .github/workflows/         CI 全量自检门禁与 v* 标签发行流水线
+console/                   液态玻璃控制台源码（React 19 + TypeScript + Vite，glisse@1.0.2）
 site/index.html            产品站与教程
 .env.example               30 个键的配置模板（含替身机器人、Mac Node、访客门户、大模型话术端点）
 official_tools/
@@ -120,7 +121,8 @@ studio/
   assets/models/           内置模型资产：needle3.cact + 清单 + config + 许可原文 + 说明
   plugins/                 六个内置插件
   presets/                 内置 Bot 预设（welcome_guide_bot：21 语种破冰引导）
-  static/index.html        Web 控制台（零构建单页，21 语种）
+  static/index.html        Web 控制台页面：零构建经典单页 + 内联玻璃引导脚本
+  static/liquid/           玻璃控制台构建产物（lg-console.js 入库，CI 不装 Node）
   tests/fake_popopx_cli.py 自检用的协议替身
   requirements.txt         依赖锁定
 ```
@@ -190,7 +192,8 @@ Bot 控制端口不对外发布，源码卷只读挂载，状态存命名卷 `st
 
 ## 4. Web 控制台与 API
 
-控制台 `http://127.0.0.1:8090/`：Bot 工厂（创建/启停/冷备）、自动回复规则、消息路由、
+控制台 `http://127.0.0.1:8090/` 有两套皮肤：默认是液态玻璃控制台，`?classic=1` 回到零构建的经典
+控制台（见 4.1 节）。两者调用的是同一批接口：Bot 工厂（创建/启停/冷备）、自动回复规则、消息路由、
 插件配置、消息日志、Open API 文档页，外加三块新面板——**替身机器人**（抽取引擎与端侧权重状态、
 「试一句」抽取器、五个工具槽位、每 Bot 偏好规则编辑器、对端配对、待确认提案、协商启动、
 全流程审计日志）、**访客链接**（一次性链接生成与列表、撤销、按需取回完整链接、访问/领取计数）
@@ -249,6 +252,43 @@ Bot 不存在是 404，存在但还没有永久联系地址是 409，封装被�
 | GET | `/getUpdates` | 长轮询读取缓冲更新（`offset` `limit≤500` `timeout≤30s`） |
 
 入站 Webhook 派发：`POST /api/v1/hooks/<bot_id>/<secret>`，由声明该 `secret` 的插件认领。
+
+### 4.1 液态玻璃控制台（默认）与经典皮肤
+
+`/` 启动的是**液态玻璃控制台**：React 19 + TypeScript + Vite，视觉层用 `glisse@1.0.2`，构建成单个
+ES2020 模块 `studio/static/liquid/lg-console.js`，由同一个 Python 进程从 `/static/liquid/` 提供。
+运行不需要 Node.js，CI 也不需要：产物入库，因此重新构建的 bundle 必须与源码进同一个提交。
+
+玻璃分段工具栏后面是三块视图：
+
+- **总览** —— Bot 卡片（`GET /api/admin/bots`、`POST /api/admin/bots/{id}/start|stop|restart`）、
+  端口与事件计数、收发消息总量，以及每个 Bot 的 `capp_t` 标签：未声明范围时显示 *Default-deny*
+  （`GET /api/admin/bots/{id}/scope`）。
+- **编排** —— 授权表与策略上限（跳数、并发、扇出、超时窗口）、任务派发、任务账本与 correlation
+  回放（`/api/agent/orch`、`orch/grants`、`orch/dispatch`、`orch/replay?correlation_id=`、
+  `/api/v1/tasks/…`）。
+- **安全** —— 控制台配置、插件启停、密钥只回显末 4 位的模型 Provider、需确认对话框的 Bot 令牌
+  轮换/撤销，以及服务端生成 CSV/JSON 的审计导出（`/api/admin/config`、`plugins`、`providers`、
+  `tokens/…`、`audit-logs`、`audit-logs/export`）。
+
+工具栏下方的状态胶囊显示的 `host:port`、回环状态、`v<VERSION>` 与 `schema v<N>` 全部
+**取自 `/api/admin/overview` 与 `/api/admin/status`**，不会与进程实际状态漂移；此外还有运行/总数、
+消息计数与 `popopx-cli` 是否就位。数据每 8 秒刷新一次，每 Bot 的范围读取跟随 Bot 列表。
+
+令牌只需在玻璃对话框里输入一次，先经 `GET /api/admin/status` 校验，再存入 `localStorage`
+（`popopx.adminToken`）并以 `X-Studio-Token` 发送；任何 401 都会重新打开对话框。文案复用服务端注入的
+同一份 21 语种目录（`ar` 是唯一 RTL 语种），解析顺序为 `localStorage` → `navigator.languages` →
+目录回退。页面对外零请求：React、glisse 与全部样式都在包内，极光背景由 `<canvas>` 现画而不是加载
+图片，页面带 `referrer: no-referrer`，`studio/static/index.html` 里没有任何外部 `src`/`href`。
+
+**经典皮肤没有被删掉。** 两套皮肤在同一个文档里：内联的 `lg-boot` 脚本提供 `?classic=1` 退出开关，
+只在 bundle 挂载成功时隐藏经典标记，若 6 秒内没有挂载成功会自动回到 `?classic=1`。玻璃视图尚未吸收
+的面板——自动回复规则编辑器、消息路由、消息日志、Open API 文档页、替身机器人面板、访客链接、
+工作流画布与离线冷备——都在经典皮肤里。
+
+构建：`cd console && npm ci && npm run build`（`tsc --noEmit && vite build`，`base: "/static/liquid/"`，
+动态 import 内联、不出 sourcemap）。`process.env.NODE_ENV` 必须在 `vite define` 里钉死，因为 glisse
+在运行时读它，而浏览器包里没有 `process` 对象。
 
 ## 5. 替身机器人（24 小时全天候）
 
@@ -435,9 +475,14 @@ HTML 转义，21 语种文案齐全且占位符完全一致，阿拉伯语页面
 - 替身机器人另有一套独立话术目录：`agent_copy.py` 的 22 类话术 × 21 语种，键集、占位符集合、
   数字（时间窗/天数/时长都来自事实而非译文）与文字族（拉丁句里蹦出汉字即判定串语种）四项
   全部由 `agent_copy.assert_catalog()` 把门；访客页文案同样要求 21 语种齐全且占位符完全一致。
-- 窄屏与 RTL 另有一份可跳过的浏览器实测：`node studio/tests/narrow_layout_check.mjs`，
-  在 320px 下逐语种切换控制台与官网，校验无横向溢出、`dir`/`lang`、本地存储持久化，以及
-  技术字段的 `direction:ltr` + `unicode-bidi:isolate`。
+- 窄屏与 RTL 另有一份可跳过的浏览器实测：`node studio/tests/narrow_layout_check.mjs`，在 320px 下
+  逐语种切换官网与控制台首页（`/`，即默认的玻璃皮肤），校验无横向溢出、`dir`/`lang` 与本地存储持久化。
+  其中的 `direction:ltr` + `unicode-bidi:isolate` 读的是经典标记——玻璃页面把同一批节点留在文档里只是
+  隐藏——因此不覆盖 `.lg-*` 字段。
+- 玻璃控制台通过 `#i18n-catalog` 这段 JSON 读同一份目录，不另建第二套词条。方向相关的间距一律用逻辑
+  属性（`margin-inline-end`、`padding-inline-end`），样式表里没有 left/right 的 margin/padding；唯一
+  的物理偏移是 toast 的 `left: 50%` + `translateX(-50%)` 居中，它左右对称、不随方向翻转；根元素的
+  `dir`/`lang` 跟随所选语种。
 
 ## 8. 离线冷备
 

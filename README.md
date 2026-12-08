@@ -126,6 +126,7 @@ docker-compose.yml         orchestration (loopback publish only, cap_drop + no-n
 VERSION                    single version source (health, --version, release archive)
 scripts/build-release.sh   offline release build (tracked files + manifest + SHA256SUMS)
 .github/workflows/         CI self-test gate and v* tag release pipeline
+console/                   Liquid Glass console sources (React 19 + TypeScript + Vite, glisse@1.0.2)
 site/index.html            product site and tutorial
 .env.example               configuration template, 30 keys (stand-in, Mac Node, guest portal, reasoner)
 official_tools/
@@ -136,7 +137,8 @@ studio/
   assets/models/           bundled model assets: needle3.cact, manifest, config, licence text, notes
   plugins/                 the six built-in plugins
   presets/                 bundled Bot presets (welcome_guide_bot: 21-locale onboarding)
-  static/index.html        web console (zero-build single page, 21 locales)
+  static/index.html        web console page: classic zero-build SPA + inline glass boot loader
+  static/liquid/           built glass bundle (lg-console.js, committed — CI never runs Node)
   tests/fake_popopx_cli.py protocol stand-in used by the self-test
   requirements.txt         pinned dependencies
 ```
@@ -214,7 +216,9 @@ mounts the sources read-only and keeps state in the named volume `studio-data`.
 
 ## 4. Console and APIs
 
-Console at `http://127.0.0.1:8090/`: Bot factory (create/start/stop/cold backup),
+Console at `http://127.0.0.1:8090/` — served in two skins: the Liquid Glass console by
+default, and the classic zero-build console behind `?classic=1` (section 4.1). Both drive the
+same APIs: Bot factory (create/start/stop/cold backup),
 auto-reply rules, message routing, plugin configuration, message log and the Open API
 reference, plus three new panels — **Stand-in robot** (extraction engine and on-device weight
 state, a try-a-sentence box, the five tool slots, the per-Bot preference rule editor, peer
@@ -284,6 +288,50 @@ Developer API (Telegram-style, prefix `/api/v1`, each method mounted twice: bare
 
 Inbound webhook delivery: `POST /api/v1/hooks/<bot_id>/<secret>`, claimed by whichever
 enabled plugin owns that `secret`.
+
+### 4.1 Liquid Glass console (default) and the classic skin
+
+`/` boots the **Liquid Glass console**: React 19 + TypeScript + Vite on top of `glisse@1.0.2`,
+built as one ES2020 module, `studio/static/liquid/lg-console.js`, and served from `/static/liquid/`
+by the same Python process. No Node.js is needed to run it, and none is needed in CI: the bundle is
+committed, so a rebuilt bundle has to land in the same commit as its sources.
+
+Three views sit behind the glass segmented toolbar:
+
+- **Dashboard** — Bot cards (`GET /api/admin/bots`, `POST /api/admin/bots/{id}/start|stop|restart`),
+  port and event counters, incoming/outgoing message totals, and a `capp_t` chip per Bot that reads
+  *Default-deny* while no scope is declared (`GET /api/admin/bots/{id}/scope`).
+- **Orchestration** — the grant table and policy limits (hops, concurrency, fanout, timeout window),
+  dispatch, the task ledger and correlation replay (`/api/agent/orch`, `orch/grants`,
+  `orch/dispatch`, `orch/replay?correlation_id=`, `/api/v1/tasks/…`).
+- **Security** — studio configuration, plugin enable/disable, model providers with keys masked to
+  the last 4 characters, Bot token rotate/revoke behind a confirmation dialog, and the audit log
+  with server-side CSV/JSON export (`/api/admin/config`, `plugins`, `providers`, `tokens/…`,
+  `audit-logs`, `audit-logs/export`).
+
+A status capsule under the toolbar shows `host:port`, loopback state, `v<VERSION>` and
+`schema v<N>` **read from `/api/admin/overview` and `/api/admin/status`**, so it cannot drift from
+what the process reports, plus running/total Bots, message counters and whether `popopx-cli` is
+present. Data refreshes on an 8 s interval; the per-Bot scope reads follow the Bot list.
+
+The token is typed once into a glass dialog, checked against `GET /api/admin/status`, kept in
+`localStorage` (`popopx.adminToken`) and sent as `X-Studio-Token`; any 401 reopens the dialog. Copy
+comes from the same server-injected 21-locale catalog (`ar` is the only RTL locale), resolved as
+`localStorage` → `navigator.languages` → catalog fallback. Nothing leaves the origin: React, glisse
+and every style are inlined, the aurora backdrop is painted on a `<canvas>` rather than loaded as an
+image, the page carries `referrer: no-referrer`, and `studio/static/index.html` contains no external
+`src`/`href`.
+
+**The classic skin is not deleted.** Both skins live in the same document: the inline `lg-boot`
+script sets `?classic=1` opt-out, hides the classic markup only while the bundle is mounted, and
+reverts to `?classic=1` on its own if the bundle has not mounted within 6 seconds. The panels the
+glass views have not absorbed yet — the auto-reply rule editor, message routing, message log, the
+Open API reference page, the stand-in robot panel, guest links, the workflow canvas and cold backup —
+are reached there.
+
+Build: `cd console && npm ci && npm run build` (`tsc --noEmit && vite build`, `base: "/static/liquid/"`,
+dynamic imports inlined, no sourcemap). `process.env.NODE_ENV` is pinned in `vite define` because
+glisse reads it at runtime and a browser bundle has no `process` object.
 
 ## 5. The stand-in robot (24/7)
 
@@ -519,9 +567,15 @@ the chain. `password` fields are masked as `********` on both read and write pat
   Han character inside a Hungarian sentence is a copy-paste accident the placeholder check cannot
   see). The guest page requires the same 21-locale parity with matching placeholders.
 - A skippable browser check covers narrow screens and RTL:
-  `node studio/tests/narrow_layout_check.mjs` walks all 21 locales on the console and the site at
-  320px, asserting no horizontal overflow, correct `dir`/`lang`, persisted choice, and
-  `direction:ltr` + `unicode-bidi:isolate` on technical fields.
+  `node studio/tests/narrow_layout_check.mjs` walks all 21 locales on the site and on `/` — which
+  boots the glass console — at 320px, asserting no horizontal overflow, correct `dir`/`lang` and
+  persisted choice. Its `direction:ltr` + `unicode-bidi:isolate` check reads the classic markup,
+  which the glass page keeps in the same document but hides, so it does not cover the `.lg-*` fields.
+- The glass console reads the same catalog through the `#i18n-catalog` JSON block, so it adds no
+  second translation table. Its stylesheet keeps direction in logical properties
+  (`margin-inline-end`, `padding-inline-end`) with no left/right margins or paddings; the only
+  physical offset is the toast's symmetric `left: 50%` + `translateX(-50%)` centering, which does
+  not flip, and `dir`/`lang` on the root element follow the selected locale.
 
 ## 8. Offline cold backup
 

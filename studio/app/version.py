@@ -10,7 +10,7 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
-FALLBACK_VERSION = "1.1.0"
+FALLBACK_VERSION = "1.2.0"
 VERSION_FILE = Path(__file__).resolve().parents[2] / "VERSION"
 VERSION_RE = re.compile(r"^\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?$")
 

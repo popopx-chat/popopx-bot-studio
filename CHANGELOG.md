@@ -5,6 +5,80 @@ order under [Semantic Versioning](https://semver.org/spec/v2.0.0.html). The root
 single source of the version, and `.github/workflows/release.yml` refuses a tag that does not equal
 `v$(cat VERSION)`.
 
+## [1.2.0] - 2026-12-08
+
+### Added — release engineering and operations
+
+- `GET /ready` reports whether the instance can actually serve (SQLite readable, schema
+  version matches the program) while `GET /healthz` stays a liveness probe; optional
+  dependencies such as the CLI or an unreachable provider appear as `checks` fields and
+  never fail the instance.
+- `python -m app.main --backup` takes an online SQLite snapshot, and `--restore` validates
+  the source's integrity and schema version, keeps a pre-restore snapshot, removes stale
+  `-wal`/`-shm` files and swaps the database atomically; a backup from a newer schema is
+  refused.
+- A multi-stage `Dockerfile` runs as a dedicated non-root user (UID/GID 10001) with a
+  `/healthz` healthcheck, and `docker-compose.yml` publishes on loopback only with
+  `cap_drop: ALL` and `no-new-privileges`.
+- `docs/DEPLOYMENT.md`, `docs/ENVIRONMENT.md` and `docs/BACKUP.md` document installation,
+  the environment variables, both probes, backup/restore and the single-instance rule.
+
+### Changed — engineering hardening
+
+- The monolithic `main.py` facades were split into `i18n`, `db`, `guest`, `im` and `agent`
+  modules; behaviour is unchanged and the self-test gate pins the same output.
+- Workflow runs accept an `Idempotency-Key`: a retried dispatch returns the existing run
+  (deterministic `wr_<hash>` primary key) instead of duplicating work.
+- Repeated authentication failures are capped (`STUDIO_AUTH_FAILURE_LIMIT/WINDOW`) and
+  the admin surface is rate limited; limits fail closed.
+- Dependencies: `fastapi 0.165.2`, `uvicorn[standard] 0.56.0`, `cryptography 51.0.1` and
+  `regex==2024.11.6`; `pip-audit` reports 0 known vulnerabilities across the 29 installed
+  packages.
+
+### Security
+
+- The query-string admin token is off by default (`STUDIO_ALLOW_QUERY_TOKEN` opts in);
+  header auth is the norm, and enabled query auth answers with `deprecation`/`warning`
+  headers plus an `auth_source` marker.
+- Admin state-changing calls are CSRF-protected, and credential fields (webhook secrets,
+  provider keys) are encrypted at rest with AES-256-GCM, legacy plaintext rows migrating
+  idempotently.
+- A2A nonces are consumed atomically under a lock; an approved tool call re-verifies the
+  digest of its persisted arguments with `hmac.compare_digest` before the single-use
+  token is consumed.
+- File tools reach the workspace only through `safe_fs`: an `O_NOFOLLOW` dirfd walk from
+  `/`, fd-bound reads/writes, `fstat` regular-file checks with a byte cap, `0600`/`0700`
+  creation, and a loud startup warning on platforms without `dir_fd`/`O_NOFOLLOW`, which
+  fall back to `lstat`→open→`fstat` identity checks.
+- Outbound URL validation resolves the host and re-applies the IP policy (including the
+  per-call loopback decision) on every request; the resolution cache stores only IPs.
+- Operator-supplied regular expressions run on a ReDoS-safe engine, and untrusted XML is
+  rejected with entity expansion disabled (XXE).
+- A runtime `flock` pins one Studio process per data directory: a second instance exits
+  with code 75, and `--restore` takes the same lock, so recovery always happens with the
+  service stopped.
+
+### Migration — v1.1.0 → v1.2.0
+
+- The ledger schema moves from v12 to v15. All three migrations (13, 14, 15) are
+  additive (`ALTER TABLE` plus indexes), each in its own transaction; the upgrade was
+  tested on a v12 database copy, is idempotent, and an interruption mid-transaction
+  leaves no partial state. Downgrades are not supported — take a `--backup` first.
+- One-time state (pending approvals, A2A nonces, rate-limit counters, guest quota ledger)
+  lives in process memory and resets on restart; the direction is fail-closed (approvals
+  must be redone, nothing is allowed by default).
+- Multi-instance operation is not supported, and this is now enforced rather than
+  assumed.
+
+### Testing
+
+- The self-test gate grows from 35 groups / 12,164 assertions to **39 groups / 12,990
+  assertions / 0 failures** (`python3 -m app.main --self-test`, ~30 s offline); CI pins
+  the same counts on Python 3.11 and 3.12.
+- New coverage includes the TOCTOU race harness (150 publish/read flips, zero leaks), a
+  migration interrupted with `os._exit(9)` and resumed cleanly, backup/restore
+  round-trips, XXE rejection, SSRF cache-policy tests and the approval-digest gate.
+
 ## [1.1.0] - 2026-12-05
 
 ### Added — Liquid Glass administration console
