@@ -82,9 +82,10 @@
 3. **外部集成**：若有 staging 凭据/真实平台授权，按
    [`STAGING_INTEGRATION_PLAN.md`](./STAGING_INTEGRATION_PLAN.md) 另行安排 P2-08 分层集成。
 4. **推送与合入**：ROUND_BS2 变更已推送至 `origin hardening/post-v1.2.0`
-   （tip `570e6e1`），并由 run 47983742053 完成 7/7 严格全绿复核（annotations 全 0）；
-   PR #1 已转为 **Ready for Review**（未合入）。是否合入 main 并发布下一版本
-   （建议 v1.3.0）仍需用户裁定。
+   （tip `570e6e1`；文档收尾 `d86d15d`，run 48019739289 复核 7/7 全绿、annotations 全 0）；
+   PR #1 已转为 **Ready for Review**。2026-12-08 用户裁定「分步零旁路」：PR #1 以
+   普通 merge（无管理员旁路）合入 main，三项服务端治理同步开启（§8）；是否发布下一
+   版本（建议 v1.3.0）仍需用户裁定。
 
 ## 6. 上线与回滚（本变更集）
 
@@ -103,44 +104,42 @@
   success、annotations 全 0），可作为**下一版本（建议 v1.3.0，语义化 minor：新增
   CI/安全门禁、控制台认证行为变更、发布流程不可变）的 Release Candidate**。
 - 发版前必须先完成：① 用户对 A-19/A-20 的裁定；② 版本号 bump 与 CHANGELOG 定版提交
-  （`Unreleased` → `[1.3.0]`），Tag 必须打在 bump 提交上；③ 合入 main（草案 PR #1
-  当前未合入）。CI 七个 job 的首次真实全绿已完成。
+  （`Unreleased` → `[1.3.0]`），Tag 必须打在 bump 提交上；③ 合入 main（PR #1 于
+  2026-12-08 按「分步零旁路」以普通 merge 合入，服务端治理见 §8）。CI 七个 job 的
+  首次真实全绿已完成。
 - 不建议在本分支直接发版：`VERSION` 仍为 1.2.0（按任务约束保持），且任务边界禁止
   Tag/Release/生产部署。
 
 ## 8. 正式发版前仓库治理核查清单（管理员动作）
 
-本轮用 `gh api` 只读核查，**未修改任何仓库设置**。正式发版前，以下三项 GitHub 治理
-开关与一项验证前置条件必须由仓库管理员执行/确认；第 4 项在获得 staging 凭据前
-保持 **NOT CONFIGURED**，不得标为通过：
+**2026-12-08 执行状态**：按用户裁定「分步零旁路」，下表三项服务端治理已由仓库管理员
+执行并 GET 复核生效；执行前的只读基线（三项全部未启用）保留在 §8.1 供对照。第 4 项
+在获得 staging 凭据前保持 **NOT CONFIGURED**，不得标为通过。
 
-| # | 动作 | 目的 | 当前状态（2026-12-08 只读） | 判定 |
+| # | 动作 | 目的 | 当前状态（2026-12-08 执行后实测） | 判定 |
 | --- | --- | --- | --- | --- |
-| 1 | 启用 `main` 分支保护：**7 项必需状态检查 + ≥1 独立审查**（`enforce_admins: true`，禁 force push/删除） | 合入前强制全部 CI 门禁 + 人工审查 | `protected:false`（404 `Branch not protected`） | **未启用** |
-| 2 | 创建 `v*` 标签 Ruleset：禁止更新/删除 | 服务端兜底 Tag 不可移动 | `rulesets=[]`；`tags/protection` 404 | **未配置** |
-| 3 | 启用 GitHub Immutable Releases | 已发布 Release 的标签与资产不可变 | `{"enabled":false,"enforced_by_owner":false}` | **关闭** |
+| 1 | 启用 `main` 分支保护：**7 项必需状态检查 + PR 审核**（`enforce_admins: true`，禁 force push/删除） | 合入前强制全部 CI 门禁 + 人工审查 | `strict:true`；7 个 contexts 与 `ci.yml` job 一一对应；`enforce_admins:true`；`required_approving_review_count`：合入 PR #1 期间 **0**，合入后立即升 **1**；`allow_force_pushes:false`；`allow_deletions:false` | **已启用** |
+| 2 | 创建 `v*` 标签 Ruleset：禁止更新/删除 | 服务端兜底 Tag 不可移动 | id `29022032`，`protect-release-tags`，`target: tag`，`enforcement: active`，rules `deletion` + `update`，include `refs/tags/v*` | **已配置** |
+| 3 | 启用 GitHub Immutable Releases | 已发布 Release 的标签与资产不可变 | `{"enabled":true,"enforced_by_owner":false}` | **已开启** |
 | 4 | 保留真实集成验证为 NOT CONFIGURED：真实 CLI 启停 / IM 回调 / 在线模型 / Staging 回滚 | 发布前不得把替身与自检组当作已验证 | 无 staging 凭据/外部授权 | **NOT CONFIGURED**（按 `STAGING_INTEGRATION_PLAN.md` 执行后才可改判） |
 
-现状明细（只读盘点，2026-12-08）：
+现状明细（2026-12-08 执行后 GET 实测）：
 
-| 项 | 现状 | 证据（read-only GET） |
+| 项 | 实测值 | 证据（read-only GET） |
 | --- | --- | --- |
-| `main` 分支保护 | **未启用**（`protected:false`） | `GET /repos/popopx-chat/popopx-bot-studio/branches/main/protection` → 404 `Branch not protected` |
-| 仓库规则集（rulesets） | 空数组 `[]` | `GET /repos/popopx-chat/popopx-bot-studio/rulesets` |
-| `v1.*` 标签保护 | 未配置 | `GET /repos/popopx-chat/popopx-bot-studio/tags/protection` → 404 |
-| Release 不可变性 | **关闭**：`{"enabled":false,"enforced_by_owner":false}` | `GET /repos/popopx-chat/popopx-bot-studio/immutable-releases` |
-| 分支自动删除 | 关闭（`delete_branch_on_merge:false`） | 仓库 JSON |
+| `main` 分支保护 | **已启用**：`strict:true`；7 contexts（self-test 3.11/3.12、console、security scans、drills、browser layout、container）；`enforce_admins:true`；review 数 0（合入期间）→ 1（合入后）；禁 force push/删除 | `GET /repos/popopx-chat/popopx-bot-studio/branches/main/protection` |
+| 仓库规则集（rulesets） | `protect-release-tags`（id 29022032）：tag、active、deletion+update、`refs/tags/v*` | `GET /repos/popopx-chat/popopx-bot-studio/rulesets` |
+| Release 不可变性 | **已开启**：`{"enabled":true,"enforced_by_owner":false}` | `GET /repos/popopx-chat/popopx-bot-studio/immutable-releases` |
+| 分支自动删除 | 关闭（`delete_branch_on_merge:false`）；`hardening/post-v1.2.0` 于合入后由本机删除（远端+本地） | 仓库 JSON + 本轮收尾记录 |
 
-含义：当前「Tag/Release 不可变」只由 `release.yml` 的离线比对**流程层**保证；GitHub
-服务端没有兜底——标签仍可被封禁账号或管理员移动，Release 资产仍可被 UI 覆盖。
-建议由你裁定后执行（**本轮未执行**）：
+含义：现在「Tag/Release 不可变」由 **流程层**（`release.yml` 离线比对）与 **服务端**
+（Immutable Releases + `v*` ruleset）双层兜底；`main` 由 `enforce_admins` + 7 项必需
+检查保护，**管理员同样不可绕过**，唯一入口是 PR 且 7 项检查全绿。
+
+执行命令（2026-12-08 已执行，留作复核记录）：
 
 ```bash
-# 1) Release 不可变性（一次开关；开启后已发布 Release 的标签与资产不可移动/删除）
-gh api -X PUT repos/popopx-chat/popopx-bot-studio/immutable-releases
-
-# 2) main 分支保护：PR + 7 个 CI 检查 + 评审（contexts 与 ci.yml 的 job name 一一对应；
-#    先让一次 PR run 产生这些 check，合并前也可把 required_approving_review_count 调 0）
+# A-1 合入前：review=0，保证所有者可正常合并 PR #1（合入后立即执行 A-2）
 gh api -X PUT repos/popopx-chat/popopx-bot-studio/branches/main/protection \
   --input - <<'JSON'
 {
@@ -157,14 +156,16 @@ gh api -X PUT repos/popopx-chat/popopx-bot-studio/branches/main/protection \
     ]
   },
   "enforce_admins": true,
-  "required_pull_request_reviews": {"required_approving_review_count": 1},
+  "required_pull_request_reviews": {"required_approving_review_count": 0},
   "restrictions": null,
   "allow_force_pushes": false,
   "allow_deletions": false
 }
 JSON
 
-# 3) v* 标签保护（ruleset，GitHub 现行机制；legacy tags/protection 已弃用）
+# A-2 合入后升配：同一请求体，required_approving_review_count 改为 1
+
+# B v* 标签保护（ruleset，GitHub 现行机制；legacy tags/protection 已弃用）
 gh api -X POST repos/popopx-chat/popopx-bot-studio/rulesets --input - <<'JSON'
 {
   "name": "protect-release-tags",
@@ -174,7 +175,31 @@ gh api -X POST repos/popopx-chat/popopx-bot-studio/rulesets --input - <<'JSON'
   "rules": [{"type": "deletion"}, {"type": "update"}]
 }
 JSON
+
+# C Release 不可变性
+gh api -X PUT repos/popopx-chat/popopx-bot-studio/immutable-releases
 ```
 
-注意：三条命令都需要仓库管理员权限；标签 ruleset 只约束将来对 `v*` 的更新/删除，
-不改变 `v1.0.0`/`v1.1.0`/`v1.2.0` 现有对象；执行后建议用同上的 GET 复核生效状态。
+注意：以上命令均需仓库管理员权限（本轮已由所有者账号执行）；标签 ruleset 只约束
+`refs/tags/v*` 的更新/删除，**不改变** `v1.0.0`/`v1.1.0`/`v1.2.0` 现有对象；Immutable
+Releases 开启后已发布 Release 的标签与资产不可移动/删除。
+
+### 8.1 执行记录与顺序说明（2026-12-08）
+
+- **顺序**：A-1（review=0）→ B → C → 提交本文档并等待 PR #1 新 head 7 项 CI 全绿 →
+  普通 merge 合入 main（`gh pr merge 1 --merge`，**无 `--admin` 旁路**）→ 同步本地
+  main → 删除远端与本地 `hardening/post-v1.2.0` → A-2（review=1）→ 三项 GET 终验。
+- **为何 B/C 在合入前开启**：本节要求记录三项治理的「已配置实测值」，而合入后分支
+  即删、review 升 1 且仓库无第二协作者，之后将不存在任何可合入的文档入口；故 B/C 在
+  本文档提交前先行开启（仅顺序前移，均为用户授权动作，不回退任何门禁，不影响普通
+  merge 路径）。A 的 review 升配严格在合入后执行。
+- **合入前基线（只读）**：`main` 保护 404 `Branch not protected`；`rulesets=[]`；
+  `tags/protection` 404；`immutable-releases`
+  `{"enabled":false,"enforced_by_owner":false}`；协作者仅 `popopx-chat`（所有者，
+  `permissions.admin=true`）；PR #1 的 7 个 check-run 名称与上述 contexts 逐字一致。
+- **执行后实测**：A-1 PUT rc 0，GET 复核 strict / 7 contexts / `enforce_admins` /
+  review 0 / 禁 force push 与删除全部符合；B POST rc 0（id 29022032），GET 复核生效；
+  C PUT rc 0，GET 复核 `enabled:true`。A-2 于合入完成后立即执行并同样 GET 复核。
+- **约束遵守**：未新增/修改协作者权限；未触碰 `v1.0.0`/`v1.1.0`/`v1.2.0` Tag 对象
+  （ruleset 只约束未来更新/删除）；未创建任何新 Tag/Release；三个受保护未跟踪文件的
+  SHA-256 与开工时一致。
