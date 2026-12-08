@@ -5,6 +5,52 @@ order under [Semantic Versioning](https://semver.org/spec/v2.0.0.html). The root
 single source of the version, and `.github/workflows/release.yml` refuses a tag that does not equal
 `v$(cat VERSION)`.
 
+## [Unreleased]
+
+### Added — post-v1.2.0 hardening
+
+- Console CI gate: `npm ci`, 24 Vitest tests (session exchange, CSRF header,
+  same-origin base, logout), production build compared byte-for-byte against the
+  committed `lg-console.js`, and `npm audit --audit-level=high`.
+- Security scan job: `pip-audit --strict`, Bandit (high severity) and Gitleaks 8.30.1
+  over the full history, with the binary downloaded and checksum-verified; the only
+  allowlist entries are the self-test fixtures and the published invite test vectors.
+- Executed drills in CI: `studio/tests/db_upgrade_drill.py` (real SQLite v12 → v15:
+  per-migration transactions, idempotent re-open, interrupted-migration rollback,
+  WAL-consistent backup and integrity, pre-restore copy, restore rollback, downgrade
+  refusal, `field.key` custody) and `studio/tests/security_regression.py` (SSRF
+  categories incl. mapped IPv6 and metadata hosts, cache/policy isolation,
+  `safe_fs` symlink refusal, runtime lock → exit 75, A2A nonce single-use under
+  concurrency, classic-console storage invariants).
+- Browser layout job (320/375/768/1440 px × 21 locales, RTL + bidi isolation) and a
+  container job (real `docker build`, compose hardening asserts,
+  `scripts/ci/container-check.sh`, Trivy HIGH/CRITICAL fail).
+- Release workflow now enforces immutability: for an existing tag it downloads the
+  published assets and body and compares them offline — identical is an idempotent
+  success, any difference fails with named diffs; there is no `--clobber` and no
+  `gh release edit`.
+- Both `Dockerfile` stages pin `python:3.11.14-slim-bookworm` to its manifest-list
+  digest, and a self-test assertion pins the exact `FROM` lines.
+
+### Changed
+
+- Browser console authentication is now a cookie session in both skins: the token is
+  exchanged once via `POST /api/admin/session/cookie` for an HttpOnly `studio_token`
+  cookie plus a readable `studio_csrf` double-submit token; the token never enters
+  `localStorage`, `sessionStorage`, the URL or the DOM, legacy keys are purged at
+  boot, and the admin API base is strictly same-origin. Header/Bearer clients are
+  unchanged.
+- Self-test total is **12996** assertions (39 groups, 0 failures): +6 come from the
+  three new CI shell scripts, which the existing install-group loop now checks for
+  TODO residue and `set -euo pipefail`.
+
+### Fixed
+
+- `narrow_layout_check.mjs` waits for the async token gate before measuring the cold
+  start, removing a race that failed 2/1027 assertions on a slow first paint.
+- The shell-deliverable assertion accepts additional `scripts/ci/*.sh` tooling while
+  still verifying the four installer scripts and every shell file's content rules.
+
 ## [1.2.0] - 2026-12-08
 
 ### Added — release engineering and operations

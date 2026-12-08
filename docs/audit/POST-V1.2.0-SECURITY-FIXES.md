@@ -1,0 +1,158 @@
+# POST-v1.2.0 安全与工程修复记录
+
+基线 `093ec62`（v1.2.0），分支 `hardening/post-v1.2.0`，日期 2026-12-08。
+对应问题清单见 [`POST-V1.2.0-AUDIT.md`](./POST-V1.2.0-AUDIT.md)，实测数字见
+[`POST-V1.2.0-TEST-RESULTS.md`](./POST-V1.2.0-TEST-RESULTS.md)。
+
+## 1. 浏览器会话（P1-01，对应 A-01/A-02/A-03）
+
+后端在 v1.2.0 已经提供 `POST/DELETE /api/admin/session/cookie` 与
+`GET /api/admin/session`（`studio/app/main.py:864,892`），但两套前端都绕开了它。
+本次把前端完整迁移到 Cookie 会话：
+
+- **玻璃控制台**（`console/src/api.ts` 重写，`TokenGate.tsx`/`App.tsx` 配套）：
+  - `POST /api/admin/session/cookie`，令牌只出现在这一次请求的 `X-Studio-Token` 头里；
+  - 服务端下发 HttpOnly `studio_token`（`SameSite=Strict`）+ 可读 `studio_csrf`；
+  - 之后所有请求 `credentials: "same-origin"`、`redirect: "error"`；GET 不带 CSRF，
+    POST/PUT/PATCH/DELETE 自动附加 `X-CSRF-Token`；
+  - 401 统一派发 `lg-console-unauthorized` 事件并重新打开令牌门；
+  - `purgeLegacyAuthStorage()` 在启动时清除 `popopx.adminToken`/`popopx.apiBase`；
+  - 令牌不进入 `localStorage`/`sessionStorage`/URL/DOM（单测逐条断言）。
+- **经典控制台**（`studio/static/index.html`）：同一套换取/登出流程；
+  新增真实「退出登录」按钮（`action_logout`），`purgeLegacyAuth()` 启动即清理遗留键；
+  `apiBase()` 固定 `location.origin`，不再读取外部 Base。
+- **后端不变的部分**：请求头/Bearer 客户端与 `capp_t` 契约不变；
+  `STUDIO_ALLOW_QUERY_TOKEN` 仍默认关闭；CSRF 校验只作用于 Cookie 认证的状态修改请求，
+  失败为 403 `csrf_failed`；会话固定 8 小时（`COOKIE_SESSION_MAX_AGE`），
+  `Secure` 由请求协议或反代 `X-Forwarded-Proto` 决定。
+
+单元测试 `console/src/__tests__/api.test.ts`（16 条）覆盖：同源基址忽略敌意
+`popopx.apiBase`、遗留键清理、拒绝 `https://…` 与 `//…` 输入、GET 无 CSRF、
+POST/DELETE 带 CSRF、无 Cookie 时不发明 Header、401 事件与错误描述透出、
+登出吞掉网络错误、导出下载等；`TokenGate.test.tsx`（3 条）与 `App.test.tsx`（5 条）
+覆盖门禁/登录/401/登出全链路。浏览器实测由 `studio/tests/narrow_layout_check.mjs`
+执行真实 Cookie 登录（不再向 `localStorage` 播种令牌），并断言冷启动时
+DOM/URL 无令牌、Web Storage 为空。
+
+## 2. 前端 CI 门禁（P2-01/02，对应 A-04）
+
+`.github/workflows/ci.yml` 新增 `console` job：
+
+1. `npm ci`；
+2. `npm test`（Vitest 24 条）；
+3. `npm run build`；
+4. `git diff --exit-code -- studio/static/liquid/lg-console.js`——入库 bundle 必须与源码
+   重建结果逐字节一致；
+5. 单文件（`find … | wc -l` = 1）、禁止 `.js.map`、bundle 内含
+   `session/cookie` 与 `X-CSRF-Token` 契约串；
+6. `npm audit --audit-level=high`。
+
+本地实测：重建 bundle 675,575 B，SHA-256 `e3285292…1c2e`，连续两次构建哈希相同。
+
+`browser-layout` job 跑重写后的 `narrow_layout_check.mjs`：2 套皮肤 × 21 语种 ×
+4 个宽度，真实 Cookie 登录、冷启动无令牌、RTL 方向与 bidi 隔离、无横向溢出、
+触摸目标 ≥22px；本轮修掉了「先量门、后会话探测返回」的冷启动竞态。
+
+## 3. 安全扫描（P2-03，对应 A-05）
+
+`.github/workflows/ci.yml` 新增 `security` job（全部固定版本）：
+
+- `pip-audit --requirement requirements.txt --strict --desc`（2.10.1）——本地 0 漏洞；
+- `bandit -q -r app -lll`（1.9.4，仅 high）——本地 0 high；唯一 high 命中
+  `selftest_bridge.py` 企业微信协议 SHA1 已加 `# nosec B324` 与理由（协议固定算法，
+  只用于复算回调签名，不用于口令存储）；
+- Gitleaks 8.30.1：下载二进制后用官方 `checksums.txt` 校验再执行
+  `gitleaks git --config .gitleaks.toml --redact --no-banner --exit-code 1 .`。
+  本地全历史扫描 36 个提交 / ≈5.56 MB，0 泄漏。
+- `.gitleaks.toml` 只白名单三条路径（两个自检夹具 + 公开邀请加密测试向量），
+  文件头写明每条理由与「修改需在审计报告记录」。
+
+另验证了扫描器活性：植入一个 Slack `xoxb-` 形态的假 token 能被检测到，
+证明「0 泄漏」不是扫描器空转。
+
+## 4. 容器与基础镜像（P2-04，对应 A-06）
+
+- `Dockerfile` 两个阶段钉同一 manifest digest：
+  `python:3.11.14-slim-bookworm@sha256:65a93d69fa75478d554f4ad27c85c1e69fa184956261b4301ebaf6dbb0a3543d`
+  （2026-12-08 取自 Docker Hub registry 的 `Docker-Content-Digest`）。
+  `selftest_p3.py` 的 `容器：基础镜像固定补丁版本与 digest` 逐字钉住两个 `FROM` 行，
+  只改一处会立即红灯。
+- CI `container` job：真实 `docker build` → `docker compose config` 断言
+  `no-new-privileges:true` / `127.0.0.1` / `cap_drop: ALL` → 运行
+  `scripts/ci/container-check.sh`（镜像 User、HEALTHCHECK、UID 10001、无 CLI 二进制、
+  数据目录属主、`/healthz`、`/ready`、未授权 401、宿主只监听回环、重启后数据保留）
+  → Trivy HIGH/CRITICAL 失败关闭。
+- 本机无 `docker`，`container-check.sh` 以退出码 3 报 BLOCKED；
+  该 job 的首次真实执行点是 CI runner（未伪造本地结果）。
+
+## 5. 发行资产不可变性（P2-05，对应 A-07）
+
+旧 `release.yml` 对已存在的 Release 使用 `gh release upload --clobber` +
+`gh release edit --notes-file`，已发布资产可被静默替换。新流程：
+
+1. `Detect an existing release`（输出 `present`）；
+2. 存在时 `gh release download` 取回资产与正文；
+3. `scripts/ci/verify-release-assets.sh --existing … --new …` 离线比对：
+   资产名集合精确相等、逐文件 SHA-256 相等、正文按「去行尾空白/去尾部空行」规范化后相等；
+   退出码 0 一致 / 2 差异（逐项列名）/ 1 用法；
+4. 一致＝幂等成功；差异＝失败，不覆盖、不改写；
+5. 不存在时 `gh release create --verify-tag` 首次发布。
+
+`scripts/ci/tests/test-verify-release-assets.sh` 7 个用例 12 条断言覆盖：
+一致、篡改归档（列名）、多资产、缺清单、正文差异、正文仅空白差异、两个归档（用法错误）。
+
+**已知边界（fail-closed，不是缺陷）**：`build-release.sh` 的 `BUILD-MANIFEST.json`
+含 `created_at` 时间戳，同提交两次打包不可能逐字节相同；对已发布 Tag 重跑会以
+「差异」失败退出。发新内容必须发新版本号，禁止移动/删除已发布 Tag。
+
+## 6. 升级/备份/恢复演练（P2-07，对应 A-08）
+
+`studio/tests/db_upgrade_drill.py`（65 条断言，CI `drills` job 执行）在临时目录用真实
+SQLite 覆盖：v12 冷备 → 升级 v12→v15（返回 `[13,14,15]`，迁移行 1..15 无重复）→
+幂等重开 → 注入失败语句的单迁移整体回滚 + 重试成功 + 跨进程时段续跑 →
+WAL 在线快照（含最新提交、自包含、拒绝覆盖）→ 恢复（pre-restore 副本字节一致、
+清理残留 WAL/SHM）→ 恢复后前滚 → 注入恢复后校验失败自动回滚 → 降级拒绝
+（v16 备份、非本应用账本）→ 字段加密密钥托管（`field.key` 0600 独立落盘、
+账本只有 `enc:v1:` 信封、无明文无主密钥、错误密钥解密失败关闭）。
+
+回滚方式已写入 `docs/BACKUP.md` §6：**停止 → 旧程序 → 恢复升级前 v12 冷备份**；
+新程序对更高 schema 的备份一律拒绝（`拒绝降级恢复`）。
+
+## 7. 安全回归演练（P1-03/P2-03，对应 A-09）
+
+`studio/tests/security_regression.py`（82 条断言）覆盖：
+
+- **SSRF 出网守卫**：http 远端/协议相对 URL/userinfo/空白拒绝；metadata 主机名、
+  IPv4-mapped IPv6（`::ffff:127.0.0.1`、`::ffff:169.254.169.254`）、私有/保留地址分类；
+  端口白名单（443/Webhook 8443）；`pinned_target` 改写连接地址但保留 Host/SNI；
+  DNS 缓存只缓存解析结果，命中缓存仍按本次 `allow_loopback` 重新判策略；
+  受控出网拒绝 3xx、超限中断、成功/失败都关闭流（假客户端注入）。
+- **safe_fs**：符号链接读取/写入拒绝且目标字节不变、目录链符号链接拒绝、
+  相对路径/`..` 拒绝、目录读取拒绝、超限拒绝，均有负控制。
+- **单实例运行锁**：第二次获取被拒、同实例重复获取被拒、占用时 `cmd_serve` 返回 75
+  （非回环未授权返回 78）、释放后可重取、锁文件 0600 且释放后截断。
+- **A2A nonce**：空值/重放拒绝；16 线程 barrier 并发只允许一个成功；FIFO 逐出与上限。
+- **经典控制台静态不变量**：零 `sessionStorage`、`localStorage.setItem` 只写语言偏好、
+  遗留键只经变量清除、同源基址、`credentials`/`redirect`/CSRF 头、令牌只出现在
+  门禁输入与换取请求。
+
+## 8. 自检断言调整（全部为真实增量，无掩盖）
+
+- i18n 目录扩到 156 键后，英文基准由 154 改为 **156**；经典控制台补真实登出按钮，
+  使 `data-i18n` 集合与目录重新相等（不是加标记骗断言）。
+- `四个 shell 交付物齐备` 由「集合完全相等」改为「至少包含四个安装脚本」，
+  新增的 `scripts/ci/*.sh` 自动纳入既有的「无 TODO 残留 + `set -euo pipefail`」检查。
+- 总数 **12990 → 12996（+6）**：三个新 shell 脚本 × 2 条内容检查；
+  39 个分组不变。CI/Release 的两条 grep 计数门禁同提交重钉为 12996。
+
+## 9. 残余风险与已接受项
+
+| 项 | 状态 |
+| --- | --- |
+| Bandit B608 medium（SQL 拼接） | 复核接受：拼接片段为常量/白名单键，值全部参数化 |
+| Bandit B324 nosec（企业微信 SHA1） | 协议固定算法，加理由注释，high 门禁仍生效 |
+| Gitleaks 三条路径白名单 | 全部为测试假值/公开向量，头注释记录理由 |
+| `Secure` 依赖 `X-Forwarded-Proto` | 与反代终结 TLS 的部署模型一致，文档写明 |
+| 发行包不可逐字节复现 | 时间戳导致；对已发布 Tag 以差异失败关闭 |
+| 限流/单实例为进程内语义 | 文档已明示；横向扩容不支持（设计约束） |
+| 玻璃 UI 层浏览器覆盖 | OPEN（待裁定，见审计报告 A-19/A-20） |

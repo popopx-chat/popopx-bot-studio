@@ -17,7 +17,7 @@
   `/usr/local/bin/popopx-cli`，或用 `--no-node-download` 完全跳过。
 - 模型零下载：`needle3.cact`（33.7 MiB，<50 MB）随仓库内置，加载前做 SHA-256 完整性校验，
   部署启动后即刻可用；没有 C 运行时或 SDK 时自动退回本仓自带的确定性抽取器（第 5 节）。
-- 自检门禁：`python3 -m app.main --self-test` → **39 组 / 12990 条真实断言 / 0 失败 / 约 31 秒 / 退出码 0**，
+- 自检门禁：`python3 -m app.main --self-test` → **39 组 / 12996 条真实断言 / 0 失败 / 约 31 秒 / 退出码 0**，
   只依赖 `studio/tests/fake_popopx_cli.py`（同样讲真协议、且把 profile 存在 `bot_chat.db` 里的有状态替身），不联网、不连 SMP。
 - 文档索引：[SECURITY.md](./SECURITY.md)（信任边界、能力契约、审计保留）、
   [CONTRIBUTING.md](./CONTRIBUTING.md)，以及 `docs/` 下的
@@ -109,7 +109,7 @@ start_macos.sh             macOS 日常启动器（自动 venv + 随机令牌 + 
 docker-compose.yml         容器编排（只发布 127.0.0.1，cap_drop + no-new-privileges）
 VERSION                    唯一版本号来源（/api/health、--version、发行包共用）
 scripts/build-release.sh   离线发行包构建（只收 git 跟踪文件 + 清单 + SHA256SUMS）
-.github/workflows/         CI 全量自检门禁与 v* 标签发行流水线
+.github/workflows/         CI：自检、控制台构建与单测、安全扫描、演练、布局与容器；v* 标签发行（资产不可变）
 console/                   液态玻璃控制台源码（React 19 + TypeScript + Vite，glisse@1.0.2）
 site/index.html            产品站与教程
 .env.example               30 个键的配置模板（含替身机器人、Mac Node、访客门户、大模型话术端点）
@@ -122,7 +122,7 @@ studio/
   plugins/                 六个内置插件
   presets/                 内置 Bot 预设（welcome_guide_bot：21 语种破冰引导）
   static/index.html        Web 控制台页面：零构建经典单页 + 内联玻璃引导脚本
-  static/liquid/           玻璃控制台构建产物（lg-console.js 入库，CI 不装 Node）
+  static/liquid/           玻璃控制台构建产物（lg-console.js 入库；CI 只做重建比对）
   tests/fake_popopx_cli.py 自检用的协议替身
   requirements.txt         依赖锁定
 ```
@@ -257,7 +257,8 @@ Bot 不存在是 404，存在但还没有永久联系地址是 409，封装被�
 
 `/` 启动的是**液态玻璃控制台**：React 19 + TypeScript + Vite，视觉层用 `glisse@1.0.2`，构建成单个
 ES2020 模块 `studio/static/liquid/lg-console.js`，由同一个 Python 进程从 `/static/liquid/` 提供。
-运行不需要 Node.js，CI 也不需要：产物入库，因此重新构建的 bundle 必须与源码进同一个提交。
+运行不需要 Node.js；CI 会装 Node（`npm ci && npm test && npm run build`）重建产物并逐字节比对，
+入库的 bundle 与源码不一致即失败。因此重新构建的 bundle 必须与源码进同一个提交。
 
 玻璃分段工具栏后面是三块视图：
 
@@ -275,8 +276,10 @@ ES2020 模块 `studio/static/liquid/lg-console.js`，由同一个 Python 进程�
 **取自 `/api/admin/overview` 与 `/api/admin/status`**，不会与进程实际状态漂移；此外还有运行/总数、
 消息计数与 `popopx-cli` 是否就位。数据每 8 秒刷新一次，每 Bot 的范围读取跟随 Bot 列表。
 
-令牌只需在玻璃对话框里输入一次，先经 `GET /api/admin/status` 校验，再存入 `localStorage`
-（`popopx.adminToken`）并以 `X-Studio-Token` 发送；任何 401 都会重新打开对话框。文案复用服务端注入的
+令牌只需在玻璃对话框里输入一次，并当场换取会话：`POST /api/admin/session/cookie` 把
+`X-Studio-Token`（只在这个请求头里）换成 HttpOnly `studio_token` Cookie（`SameSite=Strict`）
+与可读的 `studio_csrf` 双提交令牌；令牌不进入 `localStorage`/`sessionStorage`/URL/DOM，
+任何 401 都会重新打开对话框。两套控制台唯一写入的存储键是 `popopx.locale`。文案复用服务端注入的
 同一份 21 语种目录（`ar` 是唯一 RTL 语种），解析顺序为 `localStorage` → `navigator.languages` →
 目录回退。页面对外零请求：React、glisse 与全部样式都在包内，极光背景由 `<canvas>` 现画而不是加载
 图片，页面带 `referrer: no-referrer`，`studio/static/index.html` 里没有任何外部 `src`/`href`。
@@ -606,7 +609,7 @@ cd studio
 | `p1_hardening` | 305 | P1 加固（真实实现）：Docker 非 Root/回环/零捆绑静态契约、ReDoS 安全正则、Cron 语法、路径沙箱、命令执行限制、SSRF 阻断、崩溃安全 SQLite、工具隔离、审批安全与访客门户边界 |
 | `p2_engineering` | 173 | P2 工程化：滑动窗口限流（真实 429 与 `Retry-After`）、工具/工作流可靠性、模块 Facade 与 API 契约断言 |
 | `p3_engineering` | 174 | P3 工程化：多阶段容器契约、配置加固（掩码、生产环境弱令牌拒绝）、`/health` `/ready` 语义、真实 CLI 备份/恢复往返（0600/完整性/保留策略/拒绝降级）、审计操作者指纹与工作流/工具审计行、文档契约 |
-| 合计 | **12990** | 39/39 组 0 失败，退出码 0 |
+| 合计 | **12996** | 39/39 组 0 失败，退出码 0 |
 
 ## 11. 运维与安全注意
 

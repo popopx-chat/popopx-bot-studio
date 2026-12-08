@@ -24,6 +24,11 @@ HttpOnly 的 `studio_token` 与可读的 `studio_csrf`。此后：
 
   任一不满足返回 `csrf_failed`。退出登录：`DELETE /api/admin/session/cookie`。
 
+两套浏览器控制台（玻璃与 `?classic=1`）都只在换取请求的 `X-Studio-Token` 头里携带令牌：
+不写入 `localStorage`/`sessionStorage`/URL/DOM，唯一持久化的键是语言偏好 `popopx.locale`；
+管理 API 基址固定为同源 `location.origin`，不读取任何外部 Base。`Secure` Cookie 仅在
+请求经 HTTPS（或反代给出 `X-Forwarded-Proto: https`）时设置。
+
 ## 2. 失败响应
 
 认证依赖层（FastAPI `HTTPException`）：

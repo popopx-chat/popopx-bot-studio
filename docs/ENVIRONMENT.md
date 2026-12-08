@@ -24,6 +24,11 @@ chmod 600 .env`）。解析顺序：真实环境变量优先，其次 `.env`；`
 | `STUDIO_WEBHOOK_RATE_WINDOW` | `60` | Webhook 窗口（秒，正整数）。 |
 | `STUDIO_ENV_FILE` | 空 | 显式 `.env` 路径；不设时从 `studio/app` 向上查找仓库根，其次 cwd。 |
 
+浏览器会话没有独立开关：`POST /api/admin/session/cookie` 换取的是 8 小时有效的
+HttpOnly `studio_token`（`SameSite=Strict`）与可读 `studio_csrf`，有效期是代码常量
+（`COOKIE_SESSION_MAX_AGE`），不读环境变量；`Secure` 由请求协议（或反代
+`X-Forwarded-Proto`）决定。详见 [`API-AUTH.md`](./API-AUTH.md)。
+
 ## 2. 数据、日志与备份
 
 | 变量 | 默认 | 说明 |

@@ -11,14 +11,21 @@
 - **多阶段构建**：`builder` 阶段只安装 `studio/requirements.txt`（运行期依赖，
   全部精确版本），`runtime` 阶段用 `COPY --from=builder /install /usr/local`
   只带安装产物，不携带 pip 缓存、源码编译中间件或开发依赖。
-- **固定基础镜像**：`python:3.11.14-slim-bookworm`（构建与运行两个阶段同标）。
-- **生产建议再固定 digest**（不要离线猜哈希）：
+- **固定基础镜像**：`python:3.11.14-slim-bookworm`，构建与运行两个阶段**同时钉住 manifest
+  list digest**（`@sha256:65a93d69fa75478d554f4ad27c85c1e69fa184956261b4301ebaf6dbb0a3543d`，
+  2026-12-08 取自 Docker Hub registry）。升级时两处 `FROM` 一起替换：
 
   ```bash
   docker pull python:3.11.14-slim-bookworm
   docker inspect --format '{{index .RepoDigests 0}}' python:3.11.14-slim-bookworm
-  # 然后把两个 FROM 改成 FROM python@sha256:<digest> ...
+  # 把两处 FROM 的 @sha256:... 同步替换；不要在离线环境猜哈希
   ```
+
+  `studio/app/selftest_p3.py` 有一条断言逐字钉住这两个 `FROM` 行，改一处不改另一处会立刻红灯。
+- **CI 容器验证**：`.github/workflows/ci.yml` 的 `container` job 会真实 `docker build`、
+  `docker compose config` 断言加固开关、跑 `scripts/ci/container-check.sh`（非 Root、回环发布、
+  `/healthz` `/ready`、未授权 401、重启后数据保留、无 CLI 二进制），最后用 Trivy 扫
+  HIGH/CRITICAL（有则失败）。本机无 Docker 时该脚本以退出码 3 报 BLOCKED，不伪造通过。
 
 - **明确运行用户**：专用非 Root 用户 `popopx`（默认 UID/GID 10001，可用
   `--build-arg POPOPX_UID/POPOPX_GID` 对齐宿主）。
@@ -148,3 +155,21 @@ Studio 自带令牌门禁但没有 TLS 与多用户模型。确需远程访问�
 `/ready` 只在 SQLite 不可读或 schema 版本与程序不一致时失败；CLI 缺失、外部
 Provider 不可达等可选依赖只作为 `checks.cli` 等信息字段，不会让实例被判死。
 两个探针都不返回数据目录路径、异常堆栈或任何 Secret。
+
+## 7. 发行（tag）流程与不可变性
+
+`.github/workflows/release.yml` 只在推送 `v*` 标签时运行，顺序是：
+
+1. 全量自检门禁（39 组 / 12996 条断言 / 0 失败），计数 grep 硬断言；
+2. 校验标签与根 `VERSION` 一致、检出提交与 `GITHUB_SHA` 一致；
+3. 从 `CHANGELOG.md` 抽取 `## [x.y.z]` 段落作为发行说明；
+4. `scripts/build-release.sh` 离线打包并 `sha256sum --check`；
+5. 若该标签**已有** Release：用 `gh release download` 取回既有资产与正文，交给
+   `scripts/ci/verify-release-assets.sh` 逐文件比对 SHA-256 与规范化后的正文——
+   完全一致 = 幂等成功，任何差异 = 失败并列出差异项，**不覆盖、不改写**；
+6. 若不存在：`gh release create --verify-tag` 首次发布，附件为归档、`SHA256SUMS.txt`、
+   `BUILD-MANIFEST.json`。
+
+注意：`build-release.sh` 的清单包含 `created_at` 时间戳，因此同一条提交的两次打包**不会**逐字节
+相同。对已发布的标签刻意重跑会以「差异」失败关闭（fail-closed），而不是静默覆盖；这是设计选择，
+不是缺陷。要发新内容就发新版本号，永远不要移动或删除已发布的标签。

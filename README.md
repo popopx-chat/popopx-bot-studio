@@ -22,7 +22,7 @@ account and no e-mail address.
 - Zero model downloads: `needle3.cact` (33.7 MiB, under 50 MB) ships inside the repository, is
   SHA-256 verified before loading, and is usable the moment the service starts. Without a C
   runtime or SDK the runtime falls back to the deterministic extractor in this repo (section 5).
-- Self-test gate: `python3 -m app.main --self-test` → **39 groups / 12990 real assertions /
+- Self-test gate: `python3 -m app.main --self-test` → **39 groups / 12996 real assertions /
   0 failures / ~31 s / exit code 0**. It only needs `studio/tests/fake_popopx_cli.py`
   (a local stand-in that speaks the same wire protocol and keeps profiles in `bot_chat.db`,
   so it survives a restart like the real CLI) — no network, no SMP server.
@@ -125,7 +125,7 @@ start_macos.sh             everyday macOS launcher (venv, random token, --check/
 docker-compose.yml         orchestration (loopback publish only, cap_drop + no-new-privileges)
 VERSION                    single version source (health, --version, release archive)
 scripts/build-release.sh   offline release build (tracked files + manifest + SHA256SUMS)
-.github/workflows/         CI self-test gate and v* tag release pipeline
+.github/workflows/         CI: self-test, console build/tests, security scans, drills, layout, container; v* tag release (immutable assets)
 console/                   Liquid Glass console sources (React 19 + TypeScript + Vite, glisse@1.0.2)
 site/index.html            product site and tutorial
 .env.example               configuration template, 30 keys (stand-in, Mac Node, guest portal, reasoner)
@@ -293,8 +293,9 @@ enabled plugin owns that `secret`.
 
 `/` boots the **Liquid Glass console**: React 19 + TypeScript + Vite on top of `glisse@1.0.2`,
 built as one ES2020 module, `studio/static/liquid/lg-console.js`, and served from `/static/liquid/`
-by the same Python process. No Node.js is needed to run it, and none is needed in CI: the bundle is
-committed, so a rebuilt bundle has to land in the same commit as its sources.
+by the same Python process. Running it needs no Node.js; CI does run Node (`npm ci && npm test &&
+npm run build`) and fails if the committed bundle differs byte-for-byte from its sources, so a
+rebuilt bundle has to land in the same commit as its sources.
 
 Three views sit behind the glass segmented toolbar:
 
@@ -314,13 +315,15 @@ A status capsule under the toolbar shows `host:port`, loopback state, `v<VERSION
 what the process reports, plus running/total Bots, message counters and whether `popopx-cli` is
 present. Data refreshes on an 8 s interval; the per-Bot scope reads follow the Bot list.
 
-The token is typed once into a glass dialog, checked against `GET /api/admin/status`, kept in
-`localStorage` (`popopx.adminToken`) and sent as `X-Studio-Token`; any 401 reopens the dialog. Copy
-comes from the same server-injected 21-locale catalog (`ar` is the only RTL locale), resolved as
-`localStorage` → `navigator.languages` → catalog fallback. Nothing leaves the origin: React, glisse
-and every style are inlined, the aurora backdrop is painted on a `<canvas>` rather than loaded as an
-image, the page carries `referrer: no-referrer`, and `studio/static/index.html` contains no external
-`src`/`href`.
+The token is typed once into a glass dialog and exchanged for a session: `POST
+/api/admin/session/cookie` with `X-Studio-Token` in the request header answers with an HttpOnly
+`studio_token` cookie (`SameSite=Strict`) and a readable `studio_csrf` double-submit token. The
+token never enters `localStorage`, `sessionStorage`, the URL or the DOM, and a 401 reopens the
+gate. Copy comes from the same server-injected 21-locale catalog (`ar` is the only RTL locale),
+resolved as `localStorage` → `navigator.languages` → catalog fallback; the only storage key either
+console writes is `popopx.locale`. Nothing leaves the origin: React, glisse and every style are
+inlined, the aurora backdrop is painted on a `<canvas>` rather than loaded as an image, the page
+carries `referrer: no-referrer`, and `studio/static/index.html` contains no external `src`/`href`.
 
 **The classic skin is not deleted.** Both skins live in the same document: the inline `lg-boot`
 script sets `?classic=1` opt-out, hides the classic markup only while the bundle is mounted, and
@@ -709,7 +712,7 @@ cd studio
 | `p1_hardening` | 305 | P1 hardening on real implementations: Docker non-root/loopback/bundling static contract, ReDoS-safe regex, cron grammar, path sandboxing, command execution limits, SSRF blocking, crash-safe SQLite, tool isolation, approval security and guest portal boundaries |
 | `p2_engineering` | 173 | P2 engineering: sliding-window rate limiting (real 429 + `Retry-After`), tool/workflow reliability, module facades and API contract checks |
 | `p3_engineering` | 174 | P3 engineering: multi-stage container contract, config hardening (masking, production secrets), `/health` `/ready` semantics, real CLI backup/restore roundtrip with 0600/integrity/retention/downgrade refusal, audit operator fingerprint and workflow/tool audit rows, and the documentation contracts |
-| total | **12990** | 39/39 groups, 0 failures, exit code 0 |
+| total | **12996** | 39/39 groups, 0 failures, exit code 0 |
 
 ## 11. Operations and security notes
 
