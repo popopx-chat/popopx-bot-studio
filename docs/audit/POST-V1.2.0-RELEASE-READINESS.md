@@ -200,6 +200,10 @@ Releases 开启后已发布 Release 的标签与资产不可移动/删除。
 - **执行后实测**：A-1 PUT rc 0，GET 复核 strict / 7 contexts / `enforce_admins` /
   review 0 / 禁 force push 与删除全部符合；B POST rc 0（id 29022032），GET 复核生效；
   C PUT rc 0，GET 复核 `enabled:true`。A-2 于合入完成后立即执行并同样 GET 复核。
-- **约束遵守**：未新增/修改协作者权限；未触碰 `v1.0.0`/`v1.1.0`/`v1.2.0` Tag 对象
-  （ruleset 只约束未来更新/删除）；未创建任何新 Tag/Release；三个受保护未跟踪文件的
-  SHA-256 与开工时一致。
+- **约束遵守**：治理开启轮未新增/修改协作者权限；未触碰 `v1.0.0`/`v1.1.0`/`v1.2.0`
+  Tag 对象（ruleset 只约束未来更新/删除）；未创建任何新 Tag/Release；三个受保护未跟踪
+  文件的 SHA-256 与开工时一致。
+- **协作者与审批流（2026-12-08，所有者操作）**：仓库新增协作者 `rwadep`（角色 `write`，
+  邀请已接受；`GET /collaborators?affiliation=all` 实测），恢复「非作者批准」的合入
+  路径；本文件所在 PR 即该审批流的实测：需 `rwadep` 批准后合入，合并动作不使用
+  `--admin` 旁路。
