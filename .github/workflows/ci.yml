@@ -248,4 +248,7 @@ jobs:
           format: table
           severity: HIGH,CRITICAL
           exit-code: "1"
-          ignore-unfixed: false
+          # 只对「有修复可用」的 CVE 失败关闭；Debian vendor 标记
+          # will_not_fix / fix_deferred / affected 的条目仍打印在日志中，
+          # 但本镜像无法修复，不应永久阻塞门禁。
+          ignore-unfixed: true

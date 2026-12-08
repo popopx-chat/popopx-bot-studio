@@ -24,7 +24,11 @@ single source of the version, and `.github/workflows/release.yml` refuses a tag 
   concurrency, classic-console storage invariants).
 - Browser layout job (320/375/768/1440 px × 21 locales, RTL + bidi isolation) and a
   container job (real `docker build`, compose hardening asserts,
-  `scripts/ci/container-check.sh`, Trivy HIGH/CRITICAL fail).
+  `scripts/ci/container-check.sh`). The runtime image applies bookworm-security
+  upgrades at build time, drops pip/setuptools/wheel (their vendored copies carried
+  fixable CVEs), and Trivy fails only on HIGH/CRITICAL findings that have a fix
+  available (`ignore-unfixed: true`); Debian `will_not_fix` / `fix_deferred` /
+  `affected` entries stay visible in the CI log.
 - Release workflow now enforces immutability: for an existing tag it downloads the
   published assets and body and compares them offline — identical is an idempotent
   success, any difference fails with named diffs; there is no `--clobber` and no

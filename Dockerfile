@@ -52,6 +52,17 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 # 只从构建阶段拷贝已安装的运行期依赖，不携带构建缓存与安装器残留。
 COPY --from=builder /install /usr/local
 
+# Debian 基础镜像在 tag 发布后仍会收到 bookworm-security 修复；构建时应用可修复的
+# 补丁（vendor 标记 will_not_fix/fix_deferred/affected 的 CVE 由 Trivy 的
+# ignore-unfixed 排除，明细仍打印在 CI 日志中）。
+RUN apt-get update \
+ && apt-get -y upgrade \
+ && rm -rf /var/lib/apt/lists/*
+
+# 运行期不需要 pip/setuptools/wheel：删除可去掉其 vendored 组件的已知漏洞
+# （Trivy 会逐 METADATA 扫描 setuptools/_vendor 下的副本）。
+RUN python -m pip uninstall -y pip setuptools wheel
+
 RUN groupadd --system --gid "${POPOPX_GID}" popopx \
  && useradd --system --uid "${POPOPX_UID}" --gid popopx \
         --home-dir /nonexistent --shell /usr/sbin/nologin popopx

@@ -25,7 +25,12 @@
 - **CI 容器验证**：`.github/workflows/ci.yml` 的 `container` job 会真实 `docker build`、
   `docker compose config` 断言加固开关、跑 `scripts/ci/container-check.sh`（非 Root、回环发布、
   `/healthz` `/ready`、未授权 401、重启后数据保留、无 CLI 二进制），最后用 Trivy 扫
-  HIGH/CRITICAL（有则失败）。本机无 Docker 时该脚本以退出码 3 报 BLOCKED，不伪造通过。
+  HIGH/CRITICAL。Trivy 只对**有修复可用**的 CVE 失败关闭（`ignore-unfixed: true`）：
+  Debian vendor 标记 `will_not_fix` / `fix_deferred` / `affected` 的条目照常打印在 CI
+  日志中，但本镜像无法修复，不永久阻塞门禁。镜像构建时执行 `apt-get upgrade` 应用
+  bookworm-security 补丁，并删除运行期不需要的 pip/setuptools/wheel（缩小攻击面，
+  同时清除其 vendored 组件的已知 CVE）。本机无 Docker 时该脚本以退出码 3 报 BLOCKED，
+  不伪造通过。
 
 - **明确运行用户**：专用非 Root 用户 `popopx`（默认 UID/GID 10001，可用
   `--build-arg POPOPX_UID/POPOPX_GID` 对齐宿主）。

@@ -83,9 +83,20 @@ DOM/URL 无令牌、Web Storage 为空。
   `no-new-privileges:true` / `127.0.0.1` / `cap_drop: ALL` → 运行
   `scripts/ci/container-check.sh`（镜像 User、HEALTHCHECK、UID 10001、无 CLI 二进制、
   数据目录属主、`/healthz`、`/ready`、未授权 401、宿主只监听回环、重启后数据保留）
-  → Trivy HIGH/CRITICAL 失败关闭。
+  → Trivy HIGH/CRITICAL。
+- Trivy 门禁口径（CI 实测后修订）：**只对「有修复可用」的 CVE 失败关闭**
+  （`ignore-unfixed: true`）。3.11.18 镜像实测 Debian 12.15 目标 86 条 HIGH/CRITICAL
+  中 78 条为 Debian vendor 标记 `affected`/`fix_deferred`/`will_not_fix`（无修复可装），
+  永久阻塞门禁没有可执行动作；这些条目仍完整打印在 CI 日志中。对**可修复**的条目
+  采取两项镜像侧动作：
+  1. 运行阶段构建时 `apt-get update && apt-get upgrade`（应用 bookworm-security 的
+     `libpam-modules`、`libzstd1`、`zlib1g` 修复），并清理 apt 列表；
+  2. 删除运行期不需要的 `pip`/`setuptools`/`wheel`——Trivy 会把
+     `setuptools/_vendor` 里的 `jaraco.context 5.3.0`、`wheel 0.45.1` 按 METADATA
+     报为可修复 HIGH（CVE-2026-23949 / CVE-2026-24049）。已用独立 venv 实测
+     「无 pip/setuptools/wheel 时全量自检 12996 条断言全过」，证明应用不依赖它们。
 - 本机无 `docker`，`container-check.sh` 以退出码 3 报 BLOCKED；
-  该 job 的首次真实执行点是 CI runner（未伪造本地结果）。
+  容器构建/运行/Trivy 的真实执行点是 CI runner（未伪造本地结果）。
 
 ## 5. 发行资产不可变性（P2-05，对应 A-07）
 
