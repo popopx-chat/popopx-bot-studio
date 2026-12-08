@@ -21,6 +21,10 @@ POPOPX Bot Studio 是一个**单操作者、本机优先**的控制面：一个 
   Cookie（`SameSite=Strict`，8 小时），同时返回双重提交 CSRF Token。
   状态修改请求（POST/PUT/PATCH/DELETE）必须带 `X-CSRF-Token` 且与 `studio_csrf`
   Cookie 一致，并带同源 `Origin`/`Referer`；否则 `csrf_failed`。
+- 两套控制台（玻璃与 `?classic=1`）的令牌只用于这一次换取：不进入
+  `localStorage`/`sessionStorage`/URL/DOM，唯一写入的存储键是语言偏好 `popopx.locale`；
+  历史遗留键（`popopx.adminToken` / `popopx.apiBase`）只在启动时清除。管理 API 基址
+  固定为同源（`location.origin`），不读取外部 Base，会话 Cookie 不会被带去其他 Origin。
 - 查询串凭证 `?token=` **默认关闭**（P0-01）。只有显式 `STUDIO_ALLOW_QUERY_TOKEN=1`
   才接受，且每次使用都会返回弃用告警头；凭证会进入浏览器历史与访问日志，不建议开启。
 - 失败响应统一为 `{"ok":false,"error_code":401,"description":"缺少或错误的 STUDIO_ADMIN_TOKEN"}`

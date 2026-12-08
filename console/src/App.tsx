@@ -6,9 +6,9 @@ import Overview from "./Overview";
 import Security from "./Security";
 import StatusCapsule from "./StatusCapsule";
 import TokenGate from "./TokenGate";
-import { ApiFailure, api, readToken } from "./api";
+import { ApiFailure, api, logoutSession, readSession } from "./api";
 import type { BotRow, BotsResponse, OverviewResponse, ScopeResponse, StatusResponse } from "./types";
-import { currentLocale, getCatalog, isRtl, makeT } from "./i18n";
+import { currentLocale, getCatalog, isRtl, makeT, normalizeLocale } from "./i18n";
 import { errorText } from "./ui";
 
 type View = "overview" | "orchestration" | "security";
@@ -19,8 +19,8 @@ export default function App() {
   const [locale, setLocale] = useState(currentLocale);
   const t = useMemo(() => makeT(locale), [locale]);
   const [view, setView] = useState<View>("overview");
-  const [token, setToken] = useState(readToken);
-  const [gateOpen, setGateOpen] = useState(() => !readToken());
+  // Cookie 会话是唯一凭证来源：令牌只在登录交换时短暂经过 TokenGate。
+  const [authed, setAuthed] = useState<"checking" | "yes" | "no">("checking");
   const [overview, setOverview] = useState<OverviewResponse | null>(null);
   const [status, setStatus] = useState<StatusResponse | null>(null);
   const [botsData, setBotsData] = useState<BotsResponse | null>(null);
@@ -40,9 +40,29 @@ export default function App() {
   }, [locale]);
 
   useEffect(() => {
-    const onUnauthorized = () => setGateOpen(true);
+    let cancelled = false;
+    readSession().then((session) => {
+      if (!cancelled) setAuthed(session ? "yes" : "no");
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  useEffect(() => {
+    const onUnauthorized = () => setAuthed("no");
     window.addEventListener("lg-console-unauthorized", onUnauthorized);
     return () => window.removeEventListener("lg-console-unauthorized", onUnauthorized);
+  }, []);
+
+  useEffect(() => {
+    const onStorage = (event: StorageEvent) => {
+      if (event.key !== "popopx.locale") return;
+      const next = normalizeLocale(event.newValue || "");
+      if (next) setLocale(next);
+    };
+    window.addEventListener("storage", onStorage);
+    return () => window.removeEventListener("storage", onStorage);
   }, []);
 
   useEffect(() => () => {
@@ -50,7 +70,7 @@ export default function App() {
   }, []);
 
   const refresh = useCallback(async () => {
-    if (!token || gateOpen) return;
+    if (authed !== "yes") return;
     try {
       const [nextOverview, nextStatus, nextBots] = await Promise.all([
         api<OverviewResponse>("/api/admin/overview"),
@@ -64,14 +84,14 @@ export default function App() {
       if (failure instanceof ApiFailure && failure.status === 401) return;
       notify(errorText(failure), "bad");
     }
-  }, [token, gateOpen, notify]);
+  }, [authed, notify]);
 
   useEffect(() => {
-    if (!token || gateOpen) return;
+    if (authed !== "yes") return;
     refresh();
     const timer = window.setInterval(refresh, 8000);
     return () => window.clearInterval(timer);
-  }, [token, gateOpen, refresh]);
+  }, [authed, refresh]);
 
   const bots: BotRow[] = useMemo(
     () => (Array.isArray(botsData?.bots) ? botsData!.bots : []),
@@ -80,7 +100,7 @@ export default function App() {
   const botsKey = bots.map((bot) => String(bot.id)).join(",");
 
   useEffect(() => {
-    if (!token || gateOpen || !botsKey) return;
+    if (authed !== "yes" || !botsKey) return;
     let cancelled = false;
     const ids = botsKey.split(",");
     Promise.all(
@@ -101,12 +121,21 @@ export default function App() {
     return () => {
       cancelled = true;
     };
-  }, [token, gateOpen, botsKey]);
+  }, [authed, botsKey]);
 
   const changeLocale = (value: string) => {
     setLocale(value);
     localStorage.setItem("popopx.locale", value);
   };
+
+  const signOut = useCallback(async () => {
+    await logoutSession();
+    setOverview(null);
+    setStatus(null);
+    setBotsData(null);
+    setScopes({});
+    setAuthed("no");
+  }, []);
 
   const localeItems = useMemo(() => {
     const catalog = getCatalog();
@@ -156,7 +185,9 @@ export default function App() {
             value={locale}
             onValueChange={changeLocale}
           />
-          <Button size="sm" onClick={() => setGateOpen(true)}>{t("field_token")}</Button>
+          {authed === "yes" && (
+            <Button size="sm" onClick={signOut}>{t("action_logout", "Sign out")}</Button>
+          )}
         </div>
 
         <div className="lg-body">
@@ -180,13 +211,9 @@ export default function App() {
       </div>
 
       <TokenGate
-        open={gateOpen}
-        canClose={Boolean(token)}
-        onClose={() => setGateOpen(false)}
-        onDone={(next) => {
-          setToken(next);
-          setGateOpen(false);
-        }}
+        open={authed === "no"}
+        canClose={false}
+        onDone={() => setAuthed("yes")}
         t={t}
       />
 

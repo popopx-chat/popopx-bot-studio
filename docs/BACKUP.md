@@ -105,3 +105,45 @@ curl -s -H "X-Studio-Token: $TOKEN" http://127.0.0.1:8090/api/admin/backups
 | `备份缺少 schema_migrations` | 不是本应用的账本 | 确认备份对象 |
 | `拒绝降级恢复` | 备份来自更新版本 | 升级程序后再恢复 |
 | `恢复后校验失败，已回滚` | 落盘损坏（磁盘/权限） | 目标目录仍在旧数据；检查磁盘与 `0700/0600` |
+
+## 6. 升级演练与回滚（v12 → v15）
+
+`studio/tests/db_upgrade_drill.py` 是在临时目录里跑真实 SQLite 的可执行演练
+（CI `drills` job 每次都会跑，不进生产账本）：
+
+```bash
+cd studio
+../.venv/bin/python tests/db_upgrade_drill.py
+# 数据库升级演练通过：65 条断言
+```
+
+覆盖的行为（与 `app/database.py` 的实现一一对应）：
+
+| 场景 | 断言 |
+| --- | --- |
+| 逐迁移事务 | 每个迁移单独 `BEGIN`/`COMMIT`，失败即 `ROLLBACK`；`schema_migrations` 逐版本记账，无重复 |
+| 幂等 | 已到 v15 再调 `migrate()` 返回空列表，迁移行不增 |
+| 被打断 | 注入失败语句：同迁移里先建的表被整体回滚、版本行不落；修好后重试成功；跨两个进程时段从 v13 续跑到 v15 |
+| 备份/WAL/完整性 | WAL 打开时在线快照包含最新提交，`PRAGMA integrity_check` = ok，快照自包含（不依赖 `-wal`），目标已存在时拒绝覆盖 |
+| 恢复前副本 | 覆盖前生成 `*.pre-restore-<时间戳>-<随机>`（0600），字节与覆盖前一致 |
+| 恢复回滚 | 注入「恢复后校验失败」→ 自动用 pre-restore 副本回滚，目标字节不变 |
+| 降级拒绝 | 备份 schema 更新（v16）→ `拒绝降级恢复`；无 `schema_migrations` → `不是本应用的账本` |
+| 字段加密密钥托管 | 主密钥落在独立 `<data_dir>/field.key`（0600）；账本里只有 `enc:v1:` 信封，无明文、无主密钥；错误密钥解密失败关闭 |
+
+**升级前的标准动作**（生产）：
+
+1. 停服务（释放运行锁，见 `docs/DEPLOYMENT.md` §1.7）；
+2. 用**旧版本程序**执行 `--backup`，把 v12 冷备份拷到独立介质（这是唯一可靠的退路）；
+3. 启动新版本，`/ready` 返回 200 且 `schema_version` 为 15；
+4. 抽查 Bot 列表、令牌轮换与一条备份导出。
+
+**回滚 = 停止 → 旧程序 → 恢复升级前的 v12 冷备份**：
+
+```bash
+# 1) 停服务；2) 换回旧版本程序；3) 用它执行：
+../.venv/bin/python -m app.main --restore /safe/place/backup-upgrade-night.db
+```
+
+不要试图用新程序「反向降级」：`--restore` 对高于自身支持版本的备份一律拒绝
+（`拒绝降级恢复`），这是故意的。恢复会清掉目标旁的 `-wal`/`-shm`，残留旧 WAL 会把刚恢复的
+主文件又改回旧状态。

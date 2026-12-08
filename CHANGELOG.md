@@ -5,6 +5,90 @@ order under [Semantic Versioning](https://semver.org/spec/v2.0.0.html). The root
 single source of the version, and `.github/workflows/release.yml` refuses a tag that does not equal
 `v$(cat VERSION)`.
 
+## [Unreleased]
+
+### Added — post-v1.2.0 hardening
+
+- RTL/bidi completion for the glass console: every `.lg-mono` node (15 sites) and
+  every `.lg-kv dd` value carry `dir="auto"` alongside `direction: ltr;
+  unicode-bidi: isolate`; the locale picker switches languages live, and a
+  cross-tab `storage` write or an in-app picker change updates the toolbar,
+  `html lang/dir` and translations without a reload.
+- Interaction coverage: 7 new Vitest cases (`locale.test.tsx`: cross-tab sync,
+  picker switch with persistence, unknown-locale ignore; `bidi.test.tsx`: KV/
+  capsule attributes plus a source census of all `.lg-mono` nodes) and browser
+  harness assertions for the native 21-locale selector, the CSRF double-submit
+  flow (bare cookie POST → 403 `csrf_failed`; readable `studio_csrf` +
+  `X-CSRF-Token` → validation 400) and HttpOnly `studio_token` invisibility.
+  The layout matrix grows from 1027 to 1126 assertions.
+- Supply-chain visibility: the blocking Trivy gate is unchanged (`ignore-unfixed:
+  true`), and two non-blocking full scans (`ignore-unfixed: false`, JSON + table)
+  upload a `trivy-full-report` artifact so vendor-unfixed CVEs remain auditable.
+  The first full report (run 47983742053) was reviewed package-by-package:
+  80 HIGH/CRITICAL rows = 27 unique CVEs, all Debian OS packages, none with a
+  fixed version, 0 Python/Node runtime findings; per-item disposition is in
+  `docs/audit/POST-V1.2.0-SECURITY-FIXES.md` §4.1.
+- `docs/audit/STAGING_INTEGRATION_PLAN.md` defines the isolated staging matrix
+  (test Bots, real CLI start/stop, two-ended SMP pairing, IM platforms, online
+  models, rollback drill) to run once credentials and callbacks exist.
+- Console CI gate: `npm ci`, Vitest tests (session exchange, CSRF header,
+  same-origin base, logout), production build compared byte-for-byte against the
+  committed `lg-console.js`, and `npm audit --audit-level=high`.
+- Security scan job: `pip-audit --strict`, Bandit (high severity) and Gitleaks 8.30.1
+  over the full history, with the binary downloaded and checksum-verified; the only
+  allowlist entries are the self-test fixtures and the published invite test vectors.
+- Executed drills in CI: `studio/tests/db_upgrade_drill.py` (real SQLite v12 → v15:
+  per-migration transactions, idempotent re-open, interrupted-migration rollback,
+  WAL-consistent backup and integrity, pre-restore copy, restore rollback, downgrade
+  refusal, `field.key` custody) and `studio/tests/security_regression.py` (SSRF
+  categories incl. mapped IPv6 and metadata hosts, cache/policy isolation,
+  `safe_fs` symlink refusal, runtime lock → exit 75, A2A nonce single-use under
+  concurrency, classic-console storage invariants).
+- Browser layout job (320/375/768/1440 px × 21 locales, RTL + bidi isolation) runs the
+  harness in strict mode (`NARROW_LAYOUT_REQUIRE=1`): a missing Chrome or Python
+  interpreter fails the job instead of silently skipping, and the interpreter probe is
+  a real `--version` call (the old `existsSync("python3")` was always false in CI).
+  A container job (real `docker build`, compose hardening asserts,
+  `scripts/ci/container-check.sh`). The runtime image applies bookworm-security
+  upgrades at build time, drops pip/setuptools/wheel (their vendored copies carried
+  fixable CVEs), and Trivy fails only on HIGH/CRITICAL findings that have a fix
+  available (`ignore-unfixed: true`); Debian `will_not_fix` / `fix_deferred` /
+  `affected` entries stay out of scope.
+- Release workflow now enforces immutability: for an existing tag it downloads the
+  published assets and body and compares them offline — identical is an idempotent
+  success, any difference fails with named diffs; there is no `--clobber` and no
+  `gh release edit`.
+- Both `Dockerfile` stages pin `python:3.11.18-slim-bookworm` to its manifest-list
+  digest, and a self-test assertion pins the exact `FROM` lines. 3.11.18 is the
+  newest 3.11 patch release; Trivy on the previous 3.11.14 base failed on
+  base-image package CVEs that are fixed in later bookworm rebuilds.
+
+### Changed
+
+- Console test suite is now 5 files / 31 cases (was 3 / 24).
+- `docs/DEPLOYMENT.md` §5 requires a reverse proxy to overwrite
+  `X-Forwarded-Proto` (the cookie `Secure` attribute derives from it) and to keep
+  the app port reachable only from the proxy.
+- Browser console authentication is now a cookie session in both skins: the token is
+  exchanged once via `POST /api/admin/session/cookie` for an HttpOnly `studio_token`
+  cookie plus a readable `studio_csrf` double-submit token; the token never enters
+  `localStorage`, `sessionStorage`, the URL or the DOM, legacy keys are purged at
+  boot, and the admin API base is strictly same-origin. Header/Bearer clients are
+  unchanged.
+- Self-test total is **12996** assertions (39 groups, 0 failures): +6 come from the
+  three new CI shell scripts, which the existing install-group loop now checks for
+  TODO residue and `set -euo pipefail`.
+
+### Fixed
+
+- The locale-picker browser assertion waits for the toolbar to converge on the
+  target language before sampling; the first run otherwise caught a one-frame
+  stale label (1/1126).
+- `narrow_layout_check.mjs` waits for the async token gate before measuring the cold
+  start, removing a race that failed 2/1027 assertions on a slow first paint.
+- The shell-deliverable assertion accepts additional `scripts/ci/*.sh` tooling while
+  still verifying the four installer scripts and every shell file's content rules.
+
 ## [1.2.0] - 2026-12-08
 
 ### Added — release engineering and operations

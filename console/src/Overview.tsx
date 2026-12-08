@@ -68,7 +68,7 @@ export default function Overview(props: {
         <div>
           <h1>{t("nav_dashboard")}</h1>
           <p className="lg-view-sub">
-            Live state of every <span className="lg-mono">popopx-cli</span> instance: connection,
+            Live state of every <span className="lg-mono" dir="auto">popopx-cli</span> instance: connection,
             loopback control port, runtime counters and the capability scope that gates it.
           </p>
         </div>
@@ -86,7 +86,7 @@ export default function Overview(props: {
             <Card
               key={id}
               title={bot.display_name || bot.name || id}
-              subtitle={<span className="lg-mono">{id}</span>}
+              subtitle={<span className="lg-mono" dir="auto">{id}</span>}
               actions={<Chip tone={stateTone(state)}>{state}</Chip>}
             >
               <div className="lg-chips">

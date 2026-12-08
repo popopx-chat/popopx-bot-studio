@@ -610,8 +610,9 @@ def _inbound_wecom(test: SelfTest, h: Harness) -> None:
         WECOM_AES, mod.wecom_encrypt(WECOM_AES, "hello", "corp")
     ), ("hello", "corp"))
     test.raises("AES 坏密文被拒", mod.ImBridgeError, mod.wecom_decrypt, WECOM_AES, "AAAA")
+    # 企业微信回调协议固定 SHA1；这里只复算协议签名，不用于新口令/口令存储。
     test.eq("企业微信签名是排序拼接后的 SHA1", mod.wecom_signature("token", "123", "456"),
-            hashlib.sha1(b"123456token").hexdigest())
+            hashlib.sha1(b"123456token").hexdigest())  # nosec B324
     ok(test, "企业微信入站")
 
 

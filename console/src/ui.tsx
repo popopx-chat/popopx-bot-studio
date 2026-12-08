@@ -43,7 +43,7 @@ export function KV(props: { items: Array<{ label: ReactNode; value: ReactNode }>
       {props.items.map((item, index) => (
         <div key={index}>
           <dt>{item.label}</dt>
-          <dd>{item.value}</dd>
+          <dd dir="auto">{item.value}</dd>
         </div>
       ))}
     </dl>

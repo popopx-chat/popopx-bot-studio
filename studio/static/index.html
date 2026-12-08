@@ -207,6 +207,7 @@ html[data-lg-console] #toasts{display:none!important}
     <label class="lbl" for="lang" data-i18n="language">Language</label>
     <select id="lang"></select>
     <button type="button" class="btn" id="btn-refresh"><span data-i18n="action_refresh">Refresh</span></button>
+    <button type="button" class="btn" id="btn-logout"><span data-i18n="action_logout">Sign out</span></button>
   </div>
 </header>
 
@@ -805,7 +806,8 @@ html[data-lg-console] #toasts{display:none!important}
   <h3 id="g-h" data-i18n="msg_unauthorized">Unauthorized: missing or wrong admin token</h3>
   <form id="f-gate">
     <label class="fld"><span>X-Studio-Token</span><input id="g-token" type="password" class="mono" autocomplete="off" spellcheck="false" data-i18n-attr="placeholder:field_token"></label>
-    <label class="fld sect"><span data-i18n="api_endpoint">Open API base</span><input id="g-base" class="mono" data-i18n-attr="placeholder:api_endpoint"></label>
+    <p class="meta sect" data-i18n="api_same_origin">Admin API: same origin only</p>
+    <p class="meta mono" id="g-origin" dir="ltr">—</p>
     <p class="meta sect">studio/.env · STUDIO_ADMIN_TOKEN</p>
     <div class="foot">
       <button type="button" class="btn" id="g-cancel"><span data-i18n="action_cancel">Cancel</span></button>
@@ -884,7 +886,10 @@ html[data-lg-console] #toasts{display:none!important}
   "use strict";
 
   /* ========================================================== i18n engine */
-  var LS_LOC = "popopx.locale", LS_TOK = "popopx.adminToken", LS_BASE = "popopx.apiBase", NAME = "admin";
+  var LS_LOC = "popopx.locale", NAME = "admin";
+  /* 迁移遗留键：旧版本把管理员令牌/外部 API Base 放在 localStorage，
+     现在只在启动时清除，任何时候都不再读取。 */
+  var LEGACY_TOK = "popopx.adminToken", LEGACY_BASE = "popopx.apiBase";
   /* The 21 codes are the detection floor: the switcher and normalize() must work
      before the catalog is spliced or fetched. Translations still come from CAT only. */
   var CAT = { fallback: "en", locales: ["en", "zh-Hans", "zh-Hant", "ja", "ar", "bg", "cs", "de", "es", "fi", "fr", "hu", "it", "ko", "nl", "pl", "pt-BR", "ru", "th", "tr", "uk"],
@@ -1043,10 +1048,9 @@ html[data-lg-console] #toasts{display:none!important}
 
   /* ========================================================= dom helpers */
   var API = "/api/admin";
+  /* 管理 API 严格同源：不再接受 localStorage 里的外部 Base，
+     管理员会话 Cookie 永远不会被发往其他 Origin。 */
   function apiBase() {
-    var s = "";
-    try { s = localStorage.getItem(LS_BASE) || ""; } catch (e) { /* ignore */ }
-    if (s) return s.replace(/\/+$/, "");
     if (location.protocol === "http:" || location.protocol === "https:") return location.origin;
     return "http://127.0.0.1:8090";
   }
@@ -1148,14 +1152,38 @@ html[data-lg-console] #toasts{display:none!important}
   function closeDlg(d) { if (typeof d.close === "function" && d.open) d.close(); else d.removeAttribute("open"); }
 
   /* ================================================================ state */
-  var S = { token: "", view: "dashboard", bots: [], runtime: [], overview: null, config: null,
+  var S = { view: "dashboard", bots: [], runtime: [], overview: null, config: null,
             rules: [], commands: [], routing: [], groups: [], plugins: null, backups: [],
             agent: null, prefs: null, links: [], pendingDelete: null, qrLink: "", rawLink: "" };
 
-  function readToken() { try { return localStorage.getItem(LS_TOK) || ""; } catch (e) { return ""; } }
-  function saveToken(v) {
-    S.token = v || "";
-    try { if (v) localStorage.setItem(LS_TOK, v); else localStorage.removeItem(LS_TOK); } catch (e) { }
+  /* -------- 浏览器会话：令牌只用于换取 HttpOnly Cookie，不落任何存储 ----- */
+  function purgeLegacyAuth() {
+    try { localStorage.removeItem(LEGACY_TOK); localStorage.removeItem(LEGACY_BASE); } catch (e) { }
+  }
+  function csrfToken() {
+    var m = document.cookie.match(/(?:^|;\s*)studio_csrf=([^;]*)/);
+    return m ? decodeURIComponent(m[1]) : "";
+  }
+  function loginWithToken(token) {
+    return fetch(url(API + "/session/cookie"), {
+      method: "POST", credentials: "same-origin", redirect: "error",
+      headers: { "X-Studio-Token": token }
+    }).then(function (res) {
+      if (!res.ok) throw new Error(res.status === 401 ? t("msg_unauthorized") : "HTTP " + res.status);
+      return res.json().catch(function () { return {}; });
+    });
+  }
+  function checkSession() {
+    return fetch(url(API + "/session"), { credentials: "same-origin", redirect: "error" })
+      .then(function (res) { return res.ok; })
+      .catch(function () { return false; });
+  }
+  function logoutSession() {
+    var c = csrfToken();
+    return fetch(url(API + "/session/cookie"), {
+      method: "DELETE", credentials: "same-origin", redirect: "error",
+      headers: c ? { "X-CSRF-Token": c } : {}
+    }).catch(function () { });
   }
 
   /* FastAPI wraps HTTPException bodies under "detail"; JSONResponse.fail() is flat. */
@@ -1170,10 +1198,15 @@ html[data-lg-console] #toasts{display:none!important}
   }
 
   function api(path, opts) {
-    var o = opts || {}, headers = { Accept: "application/json", "X-Studio-Token": S.token || readToken() };
+    var o = opts || {}, method = String(o.method || "GET").toUpperCase();
+    var headers = { Accept: "application/json" };
+    if (method !== "GET" && method !== "HEAD") {
+      var c = csrfToken();
+      if (c) headers["X-CSRF-Token"] = c;
+    }
     if (o.body !== undefined) headers["Content-Type"] = "application/json";
     return fetch(url(path), {
-      method: o.method || "GET", headers: headers,
+      method: method, headers: headers, credentials: "same-origin", redirect: "error",
       body: o.body === undefined ? undefined : JSON.stringify(o.body)
     }).then(function (res) {
       if (res.status === 401) { showGate(); throw new Error(t("msg_unauthorized")); }
@@ -2511,8 +2544,8 @@ html[data-lg-console] #toasts{display:none!important}
     else (LOADERS[S.view] || loadDashboard)();
   }
   function showGate() {
-    get("g-token").value = S.token || readToken();
-    get("g-base").value = apiBase();
+    get("g-token").value = "";
+    get("g-origin").textContent = apiBase();
     openDlg(get("d-gate"));
     get("g-token").focus();
   }
@@ -2525,6 +2558,9 @@ html[data-lg-console] #toasts{display:none!important}
     });
     on(get("lang"), "change", function () { set(this.value); });
     on(get("btn-refresh"), "click", refreshActive);
+    on(get("btn-logout"), "click", function () {
+      logoutSession().then(function () { showGate(); });
+    });
     [["btn-logs", loadLogs], ["btn-updates", loadLogs], ["btn-bots", loadBots], ["btn-rules", loadRules],
       ["btn-rt", loadRouting], ["btn-pl", loadPlugins], ["btn-bk", loadBackups], ["btn-cfg", loadConfig]]
       .forEach(function (pair) { on(get(pair[0]), "click", pair[1]); });
@@ -2564,12 +2600,17 @@ html[data-lg-console] #toasts{display:none!important}
 
     on(get("f-gate"), "submit", function (ev) {
       ev.preventDefault();
-      saveToken(get("g-token").value.trim());
-      try { localStorage.setItem(LS_BASE, get("g-base").value.trim()); } catch (e) { /* ignore */ }
-      closeDlg(get("d-gate"));
-      get("a-base").value = apiBase() + "/api/v1";
-      renderCurl();
-      refreshActive();
+      var tok = get("g-token").value.trim();
+      if (!tok) { toast(t("msg_error"), t("msg_unauthorized"), true); return; }
+      loginWithToken(tok).then(function () {
+        get("g-token").value = "";
+        closeDlg(get("d-gate"));
+        get("a-base").value = apiBase() + "/api/v1";
+        renderCurl();
+        refreshActive();
+      }).catch(function (err) {
+        toast(t("msg_error"), (err && err.message) ? err.message : t("msg_unauthorized"), true);
+      });
     });
     on(get("g-cancel"), "click", function () { closeDlg(get("d-gate")); });
     on(get("x-cancel"), "click", function () { S.pendingDelete = null; closeDlg(get("d-del")); });
@@ -2855,8 +2896,8 @@ html[data-lg-console] #toasts{display:none!important}
       if (WF.graph) wfRenderAll();
     };
     wire();
-    S.token = readToken();
-    if (!S.token) showGate();
+    purgeLegacyAuth();
+    checkSession().then(function (ok) { if (!ok) showGate(); });
     renderDays([1, 2, 3, 4, 5]);
     loadDashboard();
     loadBots().then(function () { loadRules(); loadRouting(); loadPlugins(); loadAgent(); loadGuest(); loadA2A(); });

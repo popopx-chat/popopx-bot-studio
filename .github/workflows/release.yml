@@ -21,10 +21,10 @@ jobs:
       PIP_DISABLE_PIP_VERSION_CHECK: "1"
     steps:
       - name: Check out repository
-        uses: actions/checkout@v5
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
 
       - name: Set up Python
-        uses: actions/setup-python@v6
+        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
         with:
           python-version: "3.12"
           cache: pip
@@ -40,20 +40,20 @@ jobs:
         run: |
           set -euo pipefail
           python3 -m app.main --self-test 2>&1 | tee self-test.log
-          grep -Fq '合计 12990 条断言，39/39 组，0 条失败' self-test.log
-          grep -Fq '自检分组 39/39 组，断言 12990 条，失败 0 条' self-test.log
+          grep -Fq '合计 12996 条断言，39/39 组，0 条失败' self-test.log
+          grep -Fq '自检分组 39/39 组，断言 12996 条，失败 0 条' self-test.log
 
   publish:
-    name: build and publish release
+    name: build and publish immutable release
     needs: self-test
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
       - name: Check out repository
-        uses: actions/checkout@v5
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
 
       - name: Set up Python
-        uses: actions/setup-python@v6
+        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
         with:
           python-version: "3.12"
 
@@ -97,18 +97,46 @@ jobs:
           scripts/build-release.sh
           ( cd dist && sha256sum --check SHA256SUMS.txt )
 
-      - name: Publish GitHub Release
+      - name: Detect an existing release for this tag
+        id: existing
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          tag="${GITHUB_REF_NAME}"
-          files=(dist/popopx-bot-studio-*.tar.gz dist/SHA256SUMS.txt dist/BUILD-MANIFEST.json)
-          if gh release view "$tag" >/dev/null 2>&1; then
-            gh release upload "$tag" "${files[@]}" --clobber
-            gh release edit "$tag" --notes-file release-notes.md
+          if gh release view "${GITHUB_REF_NAME}" >/dev/null 2>&1; then
+            echo "present=true" >> "$GITHUB_OUTPUT"
           else
-            gh release create "$tag" "${files[@]}" --verify-tag \
-              --title "$tag" --notes-file release-notes.md
+            echo "present=false" >> "$GITHUB_OUTPUT"
           fi
+
+      - name: Fetch existing release assets and body
+        if: steps.existing.outputs.present == 'true'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p existing
+          gh release download "${GITHUB_REF_NAME}" --dir existing
+          gh release view "${GITHUB_REF_NAME}" --json body -q .body > existing-notes.md
+
+      - name: Enforce release immutability
+        if: steps.existing.outputs.present == 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          scripts/ci/verify-release-assets.sh \
+            --existing existing --new dist \
+            --existing-notes existing-notes.md --notes release-notes.md
+
+      - name: Publish GitHub Release (first publication only)
+        if: steps.existing.outputs.present == 'false'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          files=(dist/popopx-bot-studio-*.tar.gz dist/SHA256SUMS.txt dist/BUILD-MANIFEST.json)
+          gh release create "${GITHUB_REF_NAME}" "${files[@]}" --verify-tag \
+            --title "${GITHUB_REF_NAME}" --notes-file release-notes.md
