@@ -86,7 +86,16 @@ made="$(curl -s -o /dev/null -w '%{http_code}' -X POST \
 expect "创建 Bot 成功" "200" "$made"
 
 docker restart "$NAME" >/dev/null
-if wait_http /healthz; then :; fi
+# 随机宿主端口（`-p 127.0.0.1::8090`）在部分 Docker 版本上重启会重新分配，
+# 必须重新读取映射；继续用旧端口只会得到连接拒绝。
+PORT="$(docker port "$NAME" 8090/tcp | head -1 | awk -F: '{print $NF}')"
+expect "重启后端口映射仍存在" "true" "$([ -n "$PORT" ] && echo true || echo false)"
+if wait_http /healthz; then :; else
+  echo "--- 重启后健康检查失败，容器诊断 ---" >&2
+  docker ps -a --filter "name=^${NAME}$" >&2 || true
+  docker inspect -f '{{json .State}}' "$NAME" >&2 || true
+  docker logs --tail 80 "$NAME" >&2 2>&1 || true
+fi
 count="$(curl -s -H "Authorization: Bearer ${TOKEN}" \
   "http://127.0.0.1:${PORT}/api/admin/bots" \
   | python3 -c 'import json,sys; print(len(json.load(sys.stdin).get("bots", [])))')"
