@@ -109,6 +109,7 @@ shasum -a 256 studio/static/liquid/lg-console.js  → e3285292693fdd465d49a895ab
 | 47977574119 | ffdf065 | 失败 | 基座升级到 3.11.18 后运行断言仍全过；Trivy 仍需处置（78 条 vendor 未修复 + 3 条可修复 + 2 条 Python） |
 | 47978361726 | f92bf32 | 全绿 | 7 个 job 全 success；容器 14 条断言 + Trivy 0 发现；**但 browser-layout 实际 SKIP（见 §8），不能作为矩阵已执行证据** |
 | 47979031390 | df8cda3 | 全绿 | 修复后的首个全严格 run：browser-layout 真实执行 1027 条断言；7 个 job 全 success、7 个 check-run annotations 均为 0 |
+| **47979287476** | **a22e5ba（最终 tip）** | **全绿（最终核验）** | 七个 Job 全 success、7 个 check-run annotations 全 0；逐 Job 证据与不变量见 §6.1 |
 
 47978361726 的 7 个 job 及日志证据：
 
@@ -126,6 +127,34 @@ shasum -a 256 studio/static/liquid/lg-console.js  → e3285292693fdd465d49a895ab
 Runtime checks、Trivy scan、Post Trivy。Trivy 口径见修复记录 §4：`ignore-unfixed: true`
 （只拦有修复可用的 CVE），镜像侧构建时 `apt-get upgrade` + 删除 pip/setuptools/wheel，
 因此本次报告为 0 条 HIGH/CRITICAL。
+
+### 6.1 最终核验：run 47979287476（tip `a22e5ba`）
+
+分支最终 tip 上由草案 PR #1 的 `pull_request` 事件触发的 run（`headSha=a22e5ba`，
+`status=completed`，`conclusion=success`）。七个 Job 的结论与 Job ID（本轮用 `gh` 重新
+读取，非转述）：
+
+| Job | 结论 | Job ID | 证据 |
+| --- | --- | --- | --- |
+| self-test (Python 3.11) | success | 147184397142 | `自检分组 39/39 组，断言 12996 条，失败 0 条` |
+| self-test (Python 3.12) | success | 147184397176 | 同上：39/39 组、12996 条、0 失败 |
+| console | success | 147184397410 | 3 个测试文件 / 24 条全过；Vite 构建成功；入库 bundle `git diff --exit-code` 无漂移 |
+| security scans | success | 147184396824 | pip-audit `No known vulnerabilities found`；Gitleaks `no leaks found` |
+| upgrade and security drills | success | 147184397225 | 数据库升级 65 条、安全回归 82 条、发行夹具 12 条断言全过 |
+| browser layout | success | 147184397212 | 严格模式（`NARROW_LAYOUT_REQUIRE=1`）真实执行：`窄屏/RTL 实测通过：1027 条断言` |
+| container build, runtime and trivy | success | 147184397091 | `容器检查通过：14 条断言`；Trivy Debian 12.15 目标 0、python-pkg 目标 0，日志 0 条 CVE 行 |
+
+7 个 check-run 的 annotations 逐个读取均为 **0**。核验时点的不变量（均实测）：
+
+- 草案 PR #1：`state=OPEN`、`draft=true`、`merged=null`（未合入）；
+- 远端 `main` 仍为 `093ec62`；Tags v1.0.0（对象 `501e76f6…` → `fad7107`）、
+  v1.1.0（`1d9e94b9…` → `4b857d4`）、v1.2.0（`7809f0b2…` → `093ec62`）均未移动；
+  无 Release 创建；
+- 分支 tip `a22e5ba`；工作树仅剩三个受保护未跟踪文件，SHA-256 与字节数与本轮开工
+  基线一致。
+
+本收尾文档的提交（docs-only）推送后会再触发一次 `pull_request` run；该 run 不在本节
+核验范围内，其结论以仓库 Actions 记录为准。
 
 ## 7. 未执行 / BLOCKED（不得视为通过）
 
