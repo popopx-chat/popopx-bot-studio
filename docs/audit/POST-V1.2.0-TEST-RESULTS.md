@@ -108,7 +108,7 @@ shasum -a 256 studio/static/liquid/lg-console.js  → e3285292693fdd465d49a895ab
 | 47976550244 | b044012 | 失败 | 容器 14 条运行断言全过；Trivy 在 3.11.14 基座报告 127 条 Debian + 3 条 Python 发现 |
 | 47977574119 | ffdf065 | 失败 | 基座升级到 3.11.18 后运行断言仍全过；Trivy 仍需处置（78 条 vendor 未修复 + 3 条可修复 + 2 条 Python） |
 | 47978361726 | f92bf32 | 全绿 | 7 个 job 全 success；容器 14 条断言 + Trivy 0 发现；**但 browser-layout 实际 SKIP（见 §8），不能作为矩阵已执行证据** |
-| （最终 run） | （见文末） | 全绿 | browser-layout 严格模式首次真实执行 1027 条断言 |
+| 47979031390 | df8cda3 | 全绿 | 修复后的首个全严格 run：browser-layout 真实执行 1027 条断言；7 个 job 全 success、7 个 check-run annotations 均为 0 |
 
 47978361726 的 7 个 job 及日志证据：
 
