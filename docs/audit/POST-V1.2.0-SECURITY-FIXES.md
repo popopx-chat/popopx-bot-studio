@@ -73,8 +73,10 @@ DOM/URL 无令牌、Web Storage 为空。
 ## 4. 容器与基础镜像（P2-04，对应 A-06）
 
 - `Dockerfile` 两个阶段钉同一 manifest digest：
-  `python:3.11.14-slim-bookworm@sha256:65a93d69fa75478d554f4ad27c85c1e69fa184956261b4301ebaf6dbb0a3543d`
+  `python:3.11.18-slim-bookworm@sha256:ef56ae98435cc40d8a27020b0b32a9941515acd5840f0fba34858bb34dd362d1`
   （2026-12-08 取自 Docker Hub registry 的 `Docker-Content-Digest`）。
+  首轮 CI 的 Trivy 扫描证明 3.11.14 基础镜像自带已修复的 Debian 包 CVE
+  （3.11.14 标签当天无重建，digest 未变），故升级到当日最新的 3.11.18 补丁版本。
   `selftest_p3.py` 的 `容器：基础镜像固定补丁版本与 digest` 逐字钉住两个 `FROM` 行，
   只改一处会立即红灯。
 - CI `container` job：真实 `docker build` → `docker compose config` 断言

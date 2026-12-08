@@ -29,8 +29,10 @@ single source of the version, and `.github/workflows/release.yml` refuses a tag 
   published assets and body and compares them offline — identical is an idempotent
   success, any difference fails with named diffs; there is no `--clobber` and no
   `gh release edit`.
-- Both `Dockerfile` stages pin `python:3.11.14-slim-bookworm` to its manifest-list
-  digest, and a self-test assertion pins the exact `FROM` lines.
+- Both `Dockerfile` stages pin `python:3.11.18-slim-bookworm` to its manifest-list
+  digest, and a self-test assertion pins the exact `FROM` lines. 3.11.18 is the
+  newest 3.11 patch release; Trivy on the previous 3.11.14 base failed on
+  base-image package CVEs that are fixed in later bookworm rebuilds.
 
 ### Changed
 

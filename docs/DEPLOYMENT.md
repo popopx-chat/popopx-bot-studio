@@ -11,13 +11,13 @@
 - **多阶段构建**：`builder` 阶段只安装 `studio/requirements.txt`（运行期依赖，
   全部精确版本），`runtime` 阶段用 `COPY --from=builder /install /usr/local`
   只带安装产物，不携带 pip 缓存、源码编译中间件或开发依赖。
-- **固定基础镜像**：`python:3.11.14-slim-bookworm`，构建与运行两个阶段**同时钉住 manifest
-  list digest**（`@sha256:65a93d69fa75478d554f4ad27c85c1e69fa184956261b4301ebaf6dbb0a3543d`，
+- **固定基础镜像**：`python:3.11.18-slim-bookworm`，构建与运行两个阶段**同时钉住 manifest
+  list digest**（`@sha256:ef56ae98435cc40d8a27020b0b32a9941515acd5840f0fba34858bb34dd362d1`，
   2026-12-08 取自 Docker Hub registry）。升级时两处 `FROM` 一起替换：
 
   ```bash
-  docker pull python:3.11.14-slim-bookworm
-  docker inspect --format '{{index .RepoDigests 0}}' python:3.11.14-slim-bookworm
+  docker pull python:3.11.18-slim-bookworm
+  docker inspect --format '{{index .RepoDigests 0}}' python:3.11.18-slim-bookworm
   # 把两处 FROM 的 @sha256:... 同步替换；不要在离线环境猜哈希
   ```
 
