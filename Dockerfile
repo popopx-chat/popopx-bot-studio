@@ -12,17 +12,18 @@
 #   * 构建阶段只装 studio/requirements.txt（运行期依赖，全部精确版本），
 #     源码、前端 node_modules、测试与文档都不进最终镜像。
 #
-# 基础镜像固定到补丁版本；生产环境建议再固定 digest（从可信渠道获取后填写，
-# 不要离线猜一个哈希）：
+# 基础镜像同时固定补丁版本与 digest（manifest list，含 linux/amd64 与 linux/arm64）。
+# digest 来源：Docker Hub registry 的 Docker-Content-Digest（2026-12-08 读取），
+# 两处 FROM 必须同步更新。升级步骤：
 #   docker pull python:3.11.14-slim-bookworm
 #   docker inspect --format '{{index .RepoDigests 0}}' python:3.11.14-slim-bookworm
-#   # 然后把下一行替换成 FROM python@sha256:<digest> AS builder 并在 runtime 同步
+#   # 把两处 FROM 的 sha256 一起替换；不要在离线环境猜哈希。
 #
 # 构建参数（compose 会传同名变量）：
 #   docker build --build-arg POPOPX_UID=1000 --build-arg POPOPX_GID=1000 -t popopx-bot-studio:local .
 
 # ---------------------------------------------------------------- builder
-FROM python:3.11.14-slim-bookworm AS builder
+FROM python:3.11.14-slim-bookworm@sha256:65a93d69fa75478d554f4ad27c85c1e69fa184956261b4301ebaf6dbb0a3543d AS builder
 
 ENV PIP_NO_CACHE_DIR=1 \
     PIP_DISABLE_PIP_VERSION_CHECK=1
@@ -35,7 +36,7 @@ RUN pip install --prefix=/install --no-cache-dir --disable-pip-version-check \
         -r /build/studio/requirements.txt
 
 # ---------------------------------------------------------------- runtime
-FROM python:3.11.14-slim-bookworm AS runtime
+FROM python:3.11.14-slim-bookworm@sha256:65a93d69fa75478d554f4ad27c85c1e69fa184956261b4301ebaf6dbb0a3543d AS runtime
 
 ARG POPOPX_UID=10001
 ARG POPOPX_GID=10001

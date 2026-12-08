@@ -59,8 +59,10 @@ def _check_container_contracts(t: SelfTest) -> None:
     t.eq("容器：多阶段构建恰好两个 FROM", len(froms), 2)
     t.check("容器：构建阶段具名", "AS builder" in dockerfile and "AS runtime" in dockerfile, dockerfile[:80])
     tags = re.findall(r"(?m)^FROM\s+(\S+)\s+AS\s+(builder|runtime)$", dockerfile)
-    t.eq("容器：基础镜像固定补丁版本", [name.split(":")[1] for name, _ in tags] if tags else [],
-         ["3.11.14-slim-bookworm", "3.11.14-slim-bookworm"])
+    t.eq("容器：基础镜像固定补丁版本与 digest",
+         [name for name, _ in tags] if tags else [],
+         ["python:3.11.14-slim-bookworm@sha256:65a93d69fa75478d554f4ad27c85c1e69fa184956261b4301ebaf6dbb0a3543d",
+          "python:3.11.14-slim-bookworm@sha256:65a93d69fa75478d554f4ad27c85c1e69fa184956261b4301ebaf6dbb0a3543d"])
     t.check("容器：不使用 latest 标签", ":latest" not in dockerfile, "latest")
     t.check("容器：依赖只装进构建阶段", dockerfile.count("RUN pip install") == 1
             and "--prefix=/install" in dockerfile, str(dockerfile.count("RUN pip install")))
