@@ -1,0 +1,19 @@
+# Gitleaks 规则集：默认规则 + 三条窄范围白名单。
+#
+# 白名单只覆盖「本身就是假值」的自检夹具与密码学测试向量，逐条有据：
+#   * app/selftest_hardening.py      —— whsec-hardening-* / sk-hardening-* 等自造固定值
+#   * app/selftest_bridge.py         —— im-selftest-secret-* / 固定 32 位十六进制假 secret
+#   * app/security/opaque_invite_vectors.json —— 公开的邀请链接加密测试向量
+# 每一处都已人工核对为测试常量，不含任何真实凭据；新增真实密钥仍会被默认规则抓到。
+# 修改本文件必须在审计报告中记录原因。
+
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "Self-test fixtures and published crypto test vectors (all values are fake constants)"
+paths = [
+  '''selftest_hardening\.py$''',
+  '''selftest_bridge\.py$''',
+  '''opaque_invite_vectors\.json$''',
+]
