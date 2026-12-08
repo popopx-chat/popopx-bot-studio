@@ -2813,7 +2813,7 @@ def group_i18n(test: SelfTest, h: Harness) -> None:
     t.eq("目录只有后台与官网两套", sorted(CATALOGS), ["admin", "site"])
     t.eq("后台目录覆盖 21 语种", sorted(CATALOGS["admin"]), sorted(LOCALES))
     t.eq("官网目录覆盖 21 语种", sorted(CATALOGS["site"]), sorted(LOCALES))
-    t.eq("后台英文基准词条数", len(en_admin), 154)
+    t.eq("后台英文基准词条数", len(en_admin), 156)
     t.eq("官网英文基准词条数", len(en_site), 21)
     for locale in LOCALES:
         t.eq(f"{locale} 后台无缺失词条", missing_keys(locale, "admin"), [])
@@ -4187,8 +4187,13 @@ def group_install(test: SelfTest, h: Harness) -> None:
         t.contains(f"{module} 覆写了 on_message", source, "async def on_message")
         t.contains(f"{module} 声明了 plugin_id", source, "plugin_id")
     shell_files = [p for p in repo_text_files() if p.suffix == ".sh"]
-    t.eq("四个 shell 交付物齐备", sorted(p.name for p in shell_files),
-         ["build-release.sh", "install_macos.sh", "install_ubuntu22.sh", "start_macos.sh"])
+    shell_names = {p.name for p in shell_files}
+    # 交付物是「至少包含」这四个；scripts/ci/ 下的 CI 工具脚本同样要过下面的
+    # 待办残留与 set -euo pipefail 检查（新脚本自动纳入，不需要改这里）。
+    t.check("四个 shell 交付物齐备",
+            {"build-release.sh", "install_macos.sh", "install_ubuntu22.sh", "start_macos.sh"}
+            <= shell_names,
+            ", ".join(sorted(shell_names)))
     for path in shell_files:
         text = path.read_text(encoding="utf-8")
         t.check(f"{path.name} 没有待办残留", todo_pat.search(text) is None, "")

@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { Button, Input, Modal } from "glisse";
-import { api, writeToken } from "./api";
+import { loginWithToken } from "./api";
 import type { Translate } from "./i18n";
 import { errorText } from "./ui";
 
@@ -8,7 +8,7 @@ export default function TokenGate(props: {
   open: boolean;
   canClose?: boolean;
   onClose?: () => void;
-  onDone: (token: string) => void;
+  onDone: () => void;
   t: Translate;
 }) {
   const { open, canClose = false, onClose, onDone, t } = props;
@@ -25,10 +25,9 @@ export default function TokenGate(props: {
     setBusy(true);
     setError("");
     try {
-      await api("/api/admin/status", { token });
-      writeToken(token);
+      await loginWithToken(token);
       setValue("");
-      onDone(token);
+      onDone();
     } catch (failure) {
       setError(errorText(failure));
     } finally {

@@ -314,6 +314,9 @@
   font-size: 13.5px;
   font-variant-numeric: tabular-nums;
   overflow-wrap: anywhere;
+  /* 值里可能是标识符/端口/token：RTL 界面下也必须按 LTR 独立排版。 */
+  direction: ltr;
+  unicode-bidi: isolate;
 }
 
 .lg-list {
@@ -428,6 +431,8 @@
   font-family: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, monospace;
   font-size: 11.5px;
   letter-spacing: -0.01em;
+  direction: ltr;
+  unicode-bidi: isolate;
 }
 
 .lg-link {
