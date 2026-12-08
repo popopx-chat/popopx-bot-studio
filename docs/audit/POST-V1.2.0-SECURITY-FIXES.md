@@ -52,6 +52,10 @@ DOM/URL 无令牌、Web Storage 为空。
 `browser-layout` job 跑重写后的 `narrow_layout_check.mjs`：2 套皮肤 × 21 语种 ×
 4 个宽度，真实 Cookie 登录、冷启动无令牌、RTL 方向与 bidi 隔离、无横向溢出、
 触摸目标 ≥22px；本轮修掉了「先量门、后会话探测返回」的冷启动竞态。
+后续 CI 首跑暴露门禁空转：harness 用 `existsSync(PYTHON)` 判定解释器，而 CI 传的是
+命令名 `python3`，导致 `SKIP` 后以 0 退出即「假绿」。已改为真实 `--version` 调用
+探测解释器，并在 CI 设 `NARROW_LAYOUT_REQUIRE=1`——跳过即失败。本地实测：正常
+1027 条断言退出 0；伪造缺失解释器时 strict 退出 1、非 strict 退出 0。
 
 ## 3. 安全扫描（P2-03，对应 A-05）
 
@@ -87,7 +91,8 @@ DOM/URL 无令牌、Web Storage 为空。
 - Trivy 门禁口径（CI 实测后修订）：**只对「有修复可用」的 CVE 失败关闭**
   （`ignore-unfixed: true`）。3.11.18 镜像实测 Debian 12.15 目标 86 条 HIGH/CRITICAL
   中 78 条为 Debian vendor 标记 `affected`/`fix_deferred`/`will_not_fix`（无修复可装），
-  永久阻塞门禁没有可执行动作；这些条目仍完整打印在 CI 日志中。对**可修复**的条目
+  永久阻塞门禁没有可执行动作；这些条目不计入门禁（该开关会从报告中排除它们；
+  需要盘点时以不带此开关的扫描复核）。对**可修复**的条目
   采取两项镜像侧动作：
   1. 运行阶段构建时 `apt-get update && apt-get upgrade`（应用 bookworm-security 的
      `libpam-modules`、`libzstd1`、`zlib1g` 修复），并清理 apt 列表；

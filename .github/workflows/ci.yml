@@ -215,6 +215,8 @@ jobs:
       - name: Run glass + classic layout harness
         env:
           PYTHON: python3
+          # 门禁不允许静默跳过：解释器/Chrome 缺失时 harness 以非零退出。
+          NARROW_LAYOUT_REQUIRE: "1"
         run: node studio/tests/narrow_layout_check.mjs
 
   container:

@@ -22,13 +22,16 @@ single source of the version, and `.github/workflows/release.yml` refuses a tag 
   categories incl. mapped IPv6 and metadata hosts, cache/policy isolation,
   `safe_fs` symlink refusal, runtime lock → exit 75, A2A nonce single-use under
   concurrency, classic-console storage invariants).
-- Browser layout job (320/375/768/1440 px × 21 locales, RTL + bidi isolation) and a
-  container job (real `docker build`, compose hardening asserts,
+- Browser layout job (320/375/768/1440 px × 21 locales, RTL + bidi isolation) runs the
+  harness in strict mode (`NARROW_LAYOUT_REQUIRE=1`): a missing Chrome or Python
+  interpreter fails the job instead of silently skipping, and the interpreter probe is
+  a real `--version` call (the old `existsSync("python3")` was always false in CI).
+  A container job (real `docker build`, compose hardening asserts,
   `scripts/ci/container-check.sh`). The runtime image applies bookworm-security
   upgrades at build time, drops pip/setuptools/wheel (their vendored copies carried
   fixable CVEs), and Trivy fails only on HIGH/CRITICAL findings that have a fix
   available (`ignore-unfixed: true`); Debian `will_not_fix` / `fix_deferred` /
-  `affected` entries stay visible in the CI log.
+  `affected` entries stay out of scope.
 - Release workflow now enforces immutability: for an existing tag it downloads the
   published assets and body and compares them offline — identical is an idempotent
   success, any difference fails with named diffs; there is no `--clobber` and no

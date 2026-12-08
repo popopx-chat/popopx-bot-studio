@@ -7,10 +7,11 @@
  * 认证走真实 Cookie 会话：页面内 fetch POST /api/admin/session/cookie，
  * 绝不向 Web Storage 写入管理员令牌（旧版 localStorage 令牌会被页面自行清除）。
  *
- * 独立、可跳过：找不到 Chrome 或 Python venv 时打印 SKIP 并以 0 退出。
+ * 独立、可跳过：找不到 Chrome 或可用 Python 解释器时打印 SKIP 并以 0 退出；
+ * 设置 NARROW_LAYOUT_REQUIRE=1（CI 用）时跳过改为失败，防止门禁静默空转。
  * 用法：node studio/tests/narrow_layout_check.mjs
  */
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import net from "node:net";
@@ -157,8 +158,22 @@ const GLASS_SAMPLES = ".lg-mono, .lg-kv dd";
 const CLASSIC_SAMPLES = "pre, input.mono, textarea.mono, .kv dd, .node";
 
 async function main() {
-  if (!existsSync(CHROME) || !existsSync(PYTHON)) {
-    console.log(`SKIP 窄屏实测：${existsSync(CHROME) ? "Python venv" : "Chrome"} 不存在`);
+  // PYTHON 可能是绝对路径（本地 .venv）或 PATH 上的命令名（CI 的 python3），
+  // existsSync 对命令名永远为假——用一次真实调用判定解释器可用性。
+  const pythonOk = (() => {
+    try {
+      return spawnSync(PYTHON, ["--version"], { stdio: "ignore" }).status === 0;
+    } catch {
+      return false;
+    }
+  })();
+  if (!existsSync(CHROME) || !pythonOk) {
+    const missing = existsSync(CHROME) ? `Python 解释器（${PYTHON}）` : "Chrome";
+    console.log(`SKIP 窄屏实测：${missing} 不存在`);
+    if (process.env.NARROW_LAYOUT_REQUIRE === "1") {
+      console.error("NARROW_LAYOUT_REQUIRE=1：跳过硬失败");
+      process.exitCode = 1;
+    }
     return;
   }
 
