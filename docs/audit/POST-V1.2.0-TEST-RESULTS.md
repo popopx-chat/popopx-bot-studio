@@ -128,7 +128,8 @@ shasum -a 256 studio/static/liquid/lg-console.js  → 0f2c875a7d8d6e8489902b6383
 | 47977574119 | ffdf065 | 失败 | 基座升级到 3.11.18 后运行断言仍全过；Trivy 仍需处置（78 条 vendor 未修复 + 3 条可修复 + 2 条 Python） |
 | 47978361726 | f92bf32 | 全绿 | 7 个 job 全 success；容器 14 条断言 + Trivy 0 发现；**但 browser-layout 实际 SKIP（见 §8），不能作为矩阵已执行证据** |
 | 47979031390 | df8cda3 | 全绿 | 修复后的首个全严格 run：browser-layout 真实执行 1027 条断言；7 个 job 全 success、7 个 check-run annotations 均为 0 |
-| **47979287476** | **a22e5ba（最终 tip）** | **全绿（最终核验）** | 七个 Job 全 success、7 个 check-run annotations 全 0；逐 Job 证据与不变量见 §6.1 |
+| **47979287476** | **a22e5ba（历史 tip）** | **全绿（历史核验，已被 47983742053 取代）** | 七个 Job 全 success、7 个 check-run annotations 全 0；逐 Job 证据与不变量见 §6.1 |
+| **47983742053** | **570e6e1（ROUND_BS2 tip，当前）** | **全绿（最新核验）** | 7/7 Job success、7 个 check-run annotations 全 0；console 31 条、矩阵 1126 条、`trivy-full-report` 工件上传；逐 Job 证据见 §6.2 |
 
 47978361726 的 7 个 job 及日志证据：
 
@@ -147,9 +148,9 @@ Runtime checks、Trivy scan、Post Trivy。Trivy 口径见修复记录 §4：`ig
 （只拦有修复可用的 CVE），镜像侧构建时 `apt-get upgrade` + 删除 pip/setuptools/wheel，
 因此本次报告为 0 条 HIGH/CRITICAL。
 
-### 6.1 最终核验：run 47979287476（tip `a22e5ba`）
+### 6.1 历史核验：run 47979287476（tip `a22e5ba`，已被 `570e6e1` / run 47983742053 取代）
 
-分支最终 tip 上由草案 PR #1 的 `pull_request` 事件触发的 run（`headSha=a22e5ba`，
+当时分支 tip 上由草案 PR #1 的 `pull_request` 事件触发的 run（`headSha=a22e5ba`，
 `status=completed`，`conclusion=success`）。七个 Job 的结论与 Job ID（本轮用 `gh` 重新
 读取，非转述）：
 
@@ -175,12 +176,37 @@ Runtime checks、Trivy scan、Post Trivy。Trivy 口径见修复记录 §4：`ig
 本收尾文档的提交（docs-only）推送后会再触发一次 `pull_request` run；该 run 不在本节
 核验范围内，其结论以仓库 Actions 记录为准。
 
+### 6.2 最新核验：run 47983742053（tip `570e6e1`）
+
+PR #1（`pull_request` 事件，`headSha=570e6e1…`，`status=completed`，
+`conclusion=success`）。七个 Job 的结论与 Job ID（用 `gh` 重新读取，非转述）：
+
+| Job | 结论 | Job ID | 证据 |
+| --- | --- | --- | --- |
+| self-test (Python 3.11) | success | 147199010600 | `合计 12996 条断言，39/39 组，0 条失败`（49.0 s），两条 grep 硬断言通过 |
+| self-test (Python 3.12) | success | 147199010609 | 同上：`12996 条断言，39/39 组，0 条失败`（54.7 s） |
+| console | success | 147199010596 | `Test Files 5 passed`、`Tests 31 passed`；`Committed bundle matches source`（`git diff --exit-code` 无漂移） |
+| security scans | success | 147199010115 | pip-audit `No known vulnerabilities found`；Gitleaks `no leaks found` |
+| upgrade and security drills | success | 147199010509 | 数据库升级 65、安全回归 82、发行夹具 12 条断言 |
+| browser layout | success | 147199010564 | 严格模式（`NARROW_LAYOUT_REQUIRE=1`）真实执行：`窄屏/RTL 实测通过：1126 条断言` |
+| container build, runtime and trivy | success | 147199010656 | `容器检查通过：14 条断言`；阻塞 Trivy Report Summary 两目标 0；两个完整报告步骤成功，`trivy-full-report` 工件 82,410 B / SHA-256 `fc684a35…48ad`（Artifact ID 16132773465） |
+
+7 个 check-run 的 annotations 逐个读取均为 **0**。核验时点的不变量（均实测）：
+PR #1 `OPEN`、`isDraft=false`（Ready for Review）、`mergedAt=null`；远端 `main`
+仍为 `093ec62`；Tags v1.0.0（对象 `501e76f6…` → `fad7107`）、v1.1.0（`1d9e94b9…`
+→ `4b857d4`）、v1.2.0（`7809f0b2…` → `093ec62`）均未移动；工作树仅剩三个受保护
+未跟踪文件，SHA-256 与字节数不变。该 run 的 `trivy-full-report` 未修复 CVE 逐条
+审查见 [`POST-V1.2.0-SECURITY-FIXES.md`](./POST-V1.2.0-SECURITY-FIXES.md) §4.1。
+
+本轮收尾文档的提交（docs-only）推送后会再触发一次 `pull_request` run；该 run 不在
+本节核验范围内，其结论以仓库 Actions 记录为准。
+
 ## 7. 未执行 / BLOCKED（不得视为通过）
 
 | 面 | 原因 | 替代证据 |
 | --- | --- | --- |
-| Docker build / compose up / 容器运行 / Trivy（本机） | 本机无 `docker` | CI `container` job 已真实执行并通过（run 47978361726）：构建、compose 加固断言、14 条运行断言、Trivy 0 发现 |
-| Python 3.12（本机） | 本机只有 3.11.18 | CI 3.12 腿已真实执行：12996 条断言 / 39 组 / 0 失败（run 47978361726） |
+| Docker build / compose up / 容器运行 / Trivy（本机） | 本机无 `docker` | CI `container` job 已真实执行并通过（run 47983742053）：构建、compose 加固断言、14 条运行断言、阻塞 Trivy 0 条、`trivy-full-report` 工件上传 |
+| Python 3.12（本机） | 本机只有 3.11.18 | CI 3.12 腿已真实执行：12996 条断言 / 39 组 / 0 失败（run 47983742053） |
 | Safari / Firefox | 本机矩阵为无头 Chrome（CDP） | 21 语种 × 4 宽度 × 2 皮肤 1126 条断言（Chrome；CI 与本地同口径） |
 | 真实 `popopx-cli` 启停、真实 IM 平台、在线模型 | 无生产凭据/外部授权 | 既有协议替身与自检组；不冒充已验证 |
 | 生产部署、真机 | 任务边界禁止 | — |

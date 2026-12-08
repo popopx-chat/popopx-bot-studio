@@ -17,16 +17,16 @@
 | P1-01 两套前端迁移 Cookie 会话 | **PASS** | 令牌只在换取请求头出现一次；HttpOnly `studio_token` + `studio_csrf`；前端单测 31 条（含迁移/CSRF/语种同步）；浏览器矩阵真实 Cookie 登录 |
 | P1-02 同源 API 基址、忽略敌意 `popopx.apiBase` | **PASS** | 前端固定 `location.origin`；外部 Base 输入移除；单测拒绝 `https://…`/`//…`；遗留键只清除不读取 |
 | P1-03 独立复验（并发/负控制） | **PASS** | 安全回归 82 条：16 线程 nonce 并发只放行一个、SSRF 缓存命中仍按本次策略重判、符号链接目标字节不变等负控制 |
-| P2-01 CI 前端构建门禁 | **PASS（CI 实测）** | `npm ci`→`test`→`build`→`git diff --exit-code` 比对入库 bundle→单文件/无 sourcemap→`npm audit`；ROUND_BS2 本地 5 个测试文件 / 31 条全过，重建 bundle 675,833 B / SHA-256 `0f2c875a…f70e2`，连续两次构建同哈希；最近一次 CI 真实全绿为 run 47979287476（tip `a22e5ba`，当时 24 条测试；新 tip 推送后由 CI 复核 31 条） |
-| P2-02 最小前端测试 + 走查脚本重写 | **PASS** | Vitest 5 文件 **31 条**（新增 `locale.test.tsx` 运行时语种同步 4 条、`bidi.test.tsx` 的 dir/CSS 普查 3 条）；矩阵 **1126 条断言**（2 皮肤 × 21 语种 × 4 宽度，新增原生选择器切换、CSRF 403/400、HttpOnly 令牌不可见、逐样本 `dir="auto"`），本地连续多轮全过；browser-layout job 设 `NARROW_LAYOUT_REQUIRE=1`，跳过即失败（最终 run 47979287476 严格模式曾以 1027 条全过；新 tip 推送后由 CI 复核 1126 条） |
-| P2-03 CI 安全扫描 | **PASS（CI 实测）** | pip-audit 0 漏洞、bandit high 0 条、gitleaks 36 提交 0 泄漏；CI run 47979287476 的 security job 真实执行全过；扫描器活性用植入假 token 验证 |
-| P2-04 容器 CI + 运行验证 + 基础镜像钉 digest + Trivy | **PASS（CI 实测；本机仍 BLOCKED）** | 两段 `FROM` 已钉 manifest digest（3.11.18）并由自检逐字钉住；CI run 47979287476（最终 tip `a22e5ba`）真实执行 `docker build` + compose 加固断言 + `container-check.sh` 14 条运行断言 + Trivy；构建时 `apt-get upgrade` 并移除 pip/setuptools/wheel，Trivy 以 `ignore-unfixed: true` 只拦可修复 CVE（0 条）。本机无 docker，仍以退出码 3 报 BLOCKED |
+| P2-01 CI 前端构建门禁 | **PASS（CI 实测）** | `npm ci`→`test`→`build`→`git diff --exit-code` 比对入库 bundle→单文件/无 sourcemap→`npm audit`；本地 5 个测试文件 / 31 条全过，重建 bundle 675,833 B / SHA-256 `0f2c875a…f70e2`，连续两次构建同哈希；最新 CI 真实全绿为 run 47983742053（tip `570e6e1`：31 条测试全过、`Committed bundle matches source` 零漂移） |
+| P2-02 最小前端测试 + 走查脚本重写 | **PASS** | Vitest 5 文件 **31 条**（新增 `locale.test.tsx` 运行时语种同步 4 条、`bidi.test.tsx` 的 dir/CSS 普查 3 条）；矩阵 **1126 条断言**（2 皮肤 × 21 语种 × 4 宽度，新增原生选择器切换、CSRF 403/400、HttpOnly 令牌不可见、逐样本 `dir="auto"`），本地连续多轮全过；browser-layout job 设 `NARROW_LAYOUT_REQUIRE=1`，跳过即失败（run 47983742053 严格模式实测 1126 条全过） |
+| P2-03 CI 安全扫描 | **PASS（CI 实测）** | pip-audit 0 漏洞、bandit high 0 条、gitleaks 全历史 0 泄漏；CI run 47983742053 的 security job 真实执行全过；扫描器活性用植入假 token 验证 |
+| P2-04 容器 CI + 运行验证 + 基础镜像钉 digest + Trivy | **PASS（CI 实测；本机仍 BLOCKED）** | 两段 `FROM` 已钉 manifest digest（3.11.18）并由自检逐字钉住；CI run 47983742053（tip `570e6e1`）真实执行 `docker build` + compose 加固断言 + `container-check.sh` 14 条运行断言 + 阻塞 Trivy（0 条）并上传 `trivy-full-report` 工件；构建时 `apt-get upgrade` 并移除 pip/setuptools/wheel，Trivy 以 `ignore-unfixed: true` 只拦可修复 CVE。本机无 docker，仍以退出码 3 报 BLOCKED |
 | P2-05 发行资产不可变性 | **PASS（离线）/ NOT EXECUTED（在线分支）** | `--clobber`/`gh release edit` 移除；离线逐文件 SHA-256 + 规范化正文比对，夹具 12 条断言；「已存在 Release」分支无法在本地对真实 GitHub 演练（任务禁止创建/修改 Release） |
 | P2-06 限流/单实例诚实性 | **PASS（文档）+ PARTIAL（横向扩容）** | 文档明示进程内滑动窗口与单实例锁；横向扩容不支持（设计约束）；`cmd_serve` 锁冲突 75 / 非回环 78 有实测 |
 | P2-07 数据库升级演练 v12→v15 | **PASS** | 真实 SQLite 65 条断言；CI drills job 真实执行（65 + 82 + 12 条）；回滚路径写入 `docs/BACKUP.md` §6：停止 → 旧程序 → 恢复升级前 v12 冷备份 |
 | P2-08 分层外部集成测试 | **BLOCKED / NOT CONFIGURED** | 无 staging 凭据、无真实 IM/模型授权；沿用替身与自检组，不冒充已验证 |
 | P3 功能矩阵诚实化 | **PARTIAL** | README 双语更正「CI 不需要 Node」等失实表述；其余矩阵见 §3，未验证面逐一列出 |
-| 文档与 4 份审计文件 | **PASS** | `docs/audit/POST-V1.2.0-*.md` 四份齐；README/SECURITY/API-AUTH/ENVIRONMENT/DEPLOYMENT/BACKUP/CHANGELOG 同步；最终 CI 核验（run 47979287476）已写入 TEST-RESULTS §6.1 |
+| 文档与 4 份审计文件 | **PASS** | `docs/audit/POST-V1.2.0-*.md` 四份齐；README/SECURITY/API-AUTH/ENVIRONMENT/DEPLOYMENT/BACKUP/CHANGELOG 同步；最新 CI 核验（run 47983742053，tip `570e6e1`）写入 TEST-RESULTS §6.2；`trivy-full-report` 未修复 CVE 逐条审查见 SECURITY-FIXES §4.1 |
 | 基线约束（Tag/版本/用户文件） | **PASS** | 未动任何 Tag；`VERSION` 仍 1.2.0；三个受保护未跟踪文件 SHA-256 与字节数开工/收尾一致 |
 
 ## 2. 变更集概要（未提交前）
@@ -48,9 +48,9 @@
 
 | 面 | 状态 | 说明 |
 | --- | --- | --- |
-| Docker build / compose / 容器运行 / Trivy（本机） | 本机无 docker | CI 已真实执行并通过（最终 run 47979287476，tip `a22e5ba`）；本机脚本仍以退出码 3 报 BLOCKED |
-| Python 3.12（本机） | 本机无 3.12 | CI 3.12 腿已真实执行：12996 条断言 / 39 组 / 0 失败（run 47979287476） |
-| Safari / Firefox | NOT EXECUTED | 仅无头 Chrome 实测（本地 1126 条；CI 上次为 1027 条，新 tip 待复核） |
+| Docker build / compose / 容器运行 / Trivy（本机） | 本机无 docker | CI 已真实执行并通过（最新 run 47983742053，tip `570e6e1`）；本机脚本仍以退出码 3 报 BLOCKED |
+| Python 3.12（本机） | 本机无 3.12 | CI 3.12 腿已真实执行：12996 条断言 / 39 组 / 0 失败（run 47983742053） |
+| Safari / Firefox | NOT EXECUTED | 仅无头 Chrome 实测（本地 1126 条；CI 已复核 1126 条，run 47983742053） |
 | 真实 `popopx-cli` 启停、真实 IM 平台、在线模型 | NOT CONFIGURED | 无凭据/授权 |
 | 生产部署、真机 | 任务边界禁止 | — |
 | Release「已存在」在线分支 | NOT EXECUTED | 本地夹具覆盖同一比对逻辑；在线分支需真实 Tag 重跑场景，任务禁止 |
@@ -64,7 +64,7 @@
 | Gitleaks 三条路径白名单 | 全部为公开假值/测试向量；改动需在审计记录理由 |
 | `Secure` 依赖 `X-Forwarded-Proto` | 与 TLS 反代终结部署模型一致，文档写明 |
 | 发行包不可逐字节复现 | `created_at` 时间戳所致；对已发布 Tag 以「差异」失败关闭，禁移 Tag |
-| Trivy 只对可修复 CVE 失败关闭 | `ignore-unfixed: true`：Debian vendor 的 `will_not_fix`/`fix_deferred`/`affected` 不阻塞（镜像侧无法处置）；可修复项由构建时 `apt-get upgrade` + 移除 pip/setuptools/wheel 清零 |
+| Trivy 只对可修复 CVE 失败关闭 | `ignore-unfixed: true`：Debian vendor 的 `will_not_fix`/`fix_deferred`/`affected` 不阻塞（镜像侧无法处置）；可修复项由构建时 `apt-get upgrade` + 移除 pip/setuptools/wheel 清零。未修复项已逐条审查：80 行 / 27 唯一 CVE、0 条带修复版本（SECURITY-FIXES §4.1） |
 | 镜像构建时 `apt-get upgrade` 引入仓库漂移 | 最终镜像内容 = 钉住基座 + 构建时刻的 bookworm-security；与「发布包不可复现」同一口径接受，CI 每次重新扫描 |
 | 限流/单实例为进程内语义 | 文档明示；不支持横向扩容 |
 
@@ -81,8 +81,10 @@
    `0f2c875a7d8d6e8489902b6383b8ac6ee1c07a983cb518b2de5aa1fd47ff70e2`。
 3. **外部集成**：若有 staging 凭据/真实平台授权，按
    [`STAGING_INTEGRATION_PLAN.md`](./STAGING_INTEGRATION_PLAN.md) 另行安排 P2-08 分层集成。
-4. **推送与合入**：分支推送与 CI 已按轮次执行（草案 PR #1，未合入）；本轮（ROUND_BS2）
-   变更停在本地提交、**尚未推送**；是否合入 main 并发布下一版本（建议 v1.3.0）仍需用户裁定。
+4. **推送与合入**：ROUND_BS2 变更已推送至 `origin hardening/post-v1.2.0`
+   （tip `570e6e1`），并由 run 47983742053 完成 7/7 严格全绿复核（annotations 全 0）；
+   PR #1 已转为 **Ready for Review**（未合入）。是否合入 main 并发布下一版本
+   （建议 v1.3.0）仍需用户裁定。
 
 ## 6. 上线与回滚（本变更集）
 
@@ -97,7 +99,7 @@
 ## 7. 发布建议
 
 - 本分支在本机与 CI 可执行的全部门禁为绿（自检 39/39、12996 断言、0 失败；前端 31 条
-  单测；矩阵 1126 条断言；五项演练全过；最近一次 CI run 47979287476 七个 job 全
+  单测；矩阵 1126 条断言；五项演练全过；最新 CI run 47983742053 七个 job 全
   success、annotations 全 0），可作为**下一版本（建议 v1.3.0，语义化 minor：新增
   CI/安全门禁、控制台认证行为变更、发布流程不可变）的 Release Candidate**。
 - 发版前必须先完成：① 用户对 A-19/A-20 的裁定；② 版本号 bump 与 CHANGELOG 定版提交
@@ -106,9 +108,20 @@
 - 不建议在本分支直接发版：`VERSION` 仍为 1.2.0（按任务约束保持），且任务边界禁止
   Tag/Release/生产部署。
 
-## 8. GitHub 治理现状（只读盘点，2026-12-08）与建议命令
+## 8. 正式发版前仓库治理核查清单（管理员动作）
 
-本轮用 `gh api` 只读核查，**未修改任何仓库设置**：
+本轮用 `gh api` 只读核查，**未修改任何仓库设置**。正式发版前，以下三项 GitHub 治理
+开关与一项验证前置条件必须由仓库管理员执行/确认；第 4 项在获得 staging 凭据前
+保持 **NOT CONFIGURED**，不得标为通过：
+
+| # | 动作 | 目的 | 当前状态（2026-12-08 只读） | 判定 |
+| --- | --- | --- | --- | --- |
+| 1 | 启用 `main` 分支保护：**7 项必需状态检查 + ≥1 独立审查**（`enforce_admins: true`，禁 force push/删除） | 合入前强制全部 CI 门禁 + 人工审查 | `protected:false`（404 `Branch not protected`） | **未启用** |
+| 2 | 创建 `v*` 标签 Ruleset：禁止更新/删除 | 服务端兜底 Tag 不可移动 | `rulesets=[]`；`tags/protection` 404 | **未配置** |
+| 3 | 启用 GitHub Immutable Releases | 已发布 Release 的标签与资产不可变 | `{"enabled":false,"enforced_by_owner":false}` | **关闭** |
+| 4 | 保留真实集成验证为 NOT CONFIGURED：真实 CLI 启停 / IM 回调 / 在线模型 / Staging 回滚 | 发布前不得把替身与自检组当作已验证 | 无 staging 凭据/外部授权 | **NOT CONFIGURED**（按 `STAGING_INTEGRATION_PLAN.md` 执行后才可改判） |
+
+现状明细（只读盘点，2026-12-08）：
 
 | 项 | 现状 | 证据（read-only GET） |
 | --- | --- | --- |

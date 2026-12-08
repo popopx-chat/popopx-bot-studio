@@ -24,6 +24,10 @@ single source of the version, and `.github/workflows/release.yml` refuses a tag 
 - Supply-chain visibility: the blocking Trivy gate is unchanged (`ignore-unfixed:
   true`), and two non-blocking full scans (`ignore-unfixed: false`, JSON + table)
   upload a `trivy-full-report` artifact so vendor-unfixed CVEs remain auditable.
+  The first full report (run 47983742053) was reviewed package-by-package:
+  80 HIGH/CRITICAL rows = 27 unique CVEs, all Debian OS packages, none with a
+  fixed version, 0 Python/Node runtime findings; per-item disposition is in
+  `docs/audit/POST-V1.2.0-SECURITY-FIXES.md` §4.1.
 - `docs/audit/STAGING_INTEGRATION_PLAN.md` defines the isolated staging matrix
   (test Bots, real CLI start/stop, two-ended SMP pairing, IM platforms, online
   models, rollback drill) to run once credentials and callbacks exist.

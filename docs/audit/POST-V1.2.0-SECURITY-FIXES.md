@@ -104,6 +104,47 @@ DOM/URL 无令牌、Web Storage 为空。
 - 本机无 `docker`，`container-check.sh` 以退出码 3 报 BLOCKED；
   容器构建/运行/Trivy 的真实执行点是 CI runner（未伪造本地结果）。
 
+### 4.1 `trivy-full-report` 未修复项逐条审查（Run 47983742053，2026-12-08）
+
+- 工件来源：run `47983742053`（headSha `570e6e1…`）的 `trivy-full-report` 工件
+  （`trivy-full.json` 953,606 B + `trivy-full.txt` 95,188 B；zip 82,410 B / SHA-256
+  `fc684a35ee974d94cb5adafe76bbd0db84ab7079fa015612db05ff459a5148ad`，Artifact ID
+  16132773465），扫描时间 2026-12-08T04:05:43Z，口径 `severity=HIGH,CRITICAL`、
+  `ignore-unfixed=false`。下载至 `/tmp/trivy-review-47983742053` 解析后已删除，
+  未落盘进仓库工作树。
+- 总量：**80 行**（HIGH 78 / CRITICAL 2）＝ **27 个唯一 CVE**（HIGH 25 / CRITICAL 2）；
+  全部来自目标 `popopx-bot-studio:ci (debian 12.15)`（`os-pkgs/debian`）；
+  `Python`（`lang-pkgs/python-pkg`）目标 **0 条**——Python/Node 运行时依赖无
+  HIGH/CRITICAL 命中。
+- Vendor 状态：`affected` 72 行 / `fix_deferred` 7 行 / `will_not_fix` 1 行；
+  **80 行 `FixedVersion` 全为空**——不存在「升级依赖或更换基座即可消除」的条目。
+  这与阻塞门禁（`ignore-unfixed: true`；构建期 `apt-get upgrade` + 移除
+  pip/setuptools/wheel 后）报 **0 条**互为独立印证（同一 run 两次读数一致）。
+
+逐包明细（行数按包重复计，CVE 为唯一数）：
+
+| 包（族） | 安装版本 | 行 / 唯一 CVE | 严重度 | Vendor 状态 | 处置与追踪理由 |
+| --- | --- | --- | --- | --- | --- |
+| krb5 族：`libkrb5-3`、`libkrb5support0`、`libk5crypto3`、`libgssapi-krb5-2` | 1.20.1-2+deb12u5 | 56 / 14 | 14×HIGH | affected | bookworm 尚无修复；随基座重建复扫，一旦发布修复由构建期 `apt-get upgrade` 引入并由阻塞门禁复评 |
+| `libsqlite3-0` | 3.40.1-2+deb12u2 | 6 / 6 | 1 CRITICAL（`CVE-2025-7458`）+ 5 HIGH | affected×4、fix_deferred×2 | 同上；HIGH 为 `CVE-2026-11822/11824/119373/119374/119379` |
+| `zlib1g` | 1:1.2.13.dfsg-1+deb12u1 | 1 / 1 | CRITICAL（`CVE-2023-45853`） | will_not_fix | Debian 判定不修复（minizip 代码不随 `libz` 构建，本镜像不经过该路径）；保留于完整报告供审计 |
+| util-linux 族：`util-linux`、`util-linux-extra`、`mount`、`bsdutils`、`libblkid1`、`libmount1`、`libsmartcols1`、`libuuid1` | 1:2.38.1-5+deb12u3 | 8 / 1 | HIGH（`CVE-2026-53613`） | affected | 同上追踪 |
+| ncurses 族：`ncurses-bin`、`ncurses-base`、`libncursesw6`、`libtinfo6` | 6.4-4 | 4 / 1 | HIGH（`CVE-2025-69720`） | affected | 同上追踪 |
+| `libsystemd0`、`libudev1` | 252.39-1~deb12u2 | 2 / 1 | HIGH（`CVE-2026-16742`） | fix_deferred | Debian 已排期；随后续 bookworm 点版本由构建期升级消除 |
+| `gzip` | 1.12-1 | 1 / 1 | HIGH（`CVE-2026-41992`） | fix_deferred | 同上 |
+| `libacl1` | 2.3.1-3 | 1 / 1 | HIGH（`CVE-2026-54369`） | fix_deferred | 同上 |
+| `perl-base` | 5.36.0-7+deb12u4 | 1 / 1 | HIGH（`CVE-2026-9538`） | fix_deferred | 同上 |
+| **合计** | — | **80 / 27** | **78 HIGH + 2 CRITICAL** | — | — |
+
+- 处置结论：① 依赖侧无可消除项（0 条带修复版本，升级任何包都不会减少这 80 行）；
+  ② 基础镜像已是当日最新 `3.11.18` 且两段 `FROM` 钉 manifest digest，构建期
+  `apt-get upgrade` 已应用 bookworm-security，剩余均为 Debian vendor 积压
+  （`affected`＝尚未出修复 / `fix_deferred`＝已排期 / `will_not_fix`＝明示不修）；
+  ③ 阻塞门禁口径保持「只拦可修复项」不变；完整清单每次 CI 由 `trivy-full-report`
+  工件留存（14 天）供审计，任何新出现的可修复项都会让阻塞门禁失败；
+  ④ Python 侧此前的可修复项（`setuptools`/`wheel` vendored）已通过移除
+  pip/setuptools/wheel 消除，本次完整报告 `python-pkg` 目标 0 条，确认未回潮。
+
 ## 5. 发行资产不可变性（P2-05，对应 A-07）
 
 旧 `release.yml` 对已存在的 Release 使用 `gh release upload --clobber` +
