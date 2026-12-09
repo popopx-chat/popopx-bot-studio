@@ -62,6 +62,13 @@ single source of the version, and `.github/workflows/release.yml` refuses a tag 
   digest, and a self-test assertion pins the exact `FROM` lines. 3.11.18 is the
   newest 3.11 patch release; Trivy on the previous 3.11.14 base failed on
   base-image package CVEs that are fixed in later bookworm rebuilds.
+- Repository governance is enforced server-side (2026-12-08): `main` requires the seven
+  CI checks (`strict`, `enforce_admins: true`) plus one non-author approval, with force
+  pushes and deletions disabled; a `protect-release-tags` ruleset rejects updates and
+  deletions of `refs/tags/v*`, and GitHub Immutable Releases is enabled. The approval
+  path was verified end-to-end: collaborator `rwadep` approved and merged PR #2
+  (merge commit `4c0a53fd`; the PR-head run `48074561313` and the main run `48075153748`
+  both passed all seven jobs with zero annotations).
 
 ### Changed
 
