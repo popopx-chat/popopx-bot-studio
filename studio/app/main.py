@@ -96,6 +96,9 @@ from . import im_bridge
 from . import workflow_admin
 from .agent_runtime import AgentRuntime, PLUGIN_ID as AGENT_PLUGIN_ID, build_sender
 from .agent_versioning import AgentVersioner, add_version_routes
+from .auto_update import AutoUpdater, UpdateError
+from .eco_admin import add_eco_routes
+from .eco_dispatcher import EcoDispatcher
 from .field_crypto import FieldCryptoError, cipher_from_settings
 from .provider_registry import ProviderRegistry, add_provider_routes
 from .session_replay import add_replay_routes
@@ -253,8 +256,12 @@ class StudioStack:
     providers: Optional[ProviderRegistry] = None
     versions: Optional[AgentVersioner] = None
     tool_loop: Optional[ToolLoopEngine] = None
+    pap: Optional[EcoDispatcher] = None
+    updates: Optional[AutoUpdater] = None
+    update_cycle: Optional[asyncio.Task] = None
 
     async def start(self, *, spawn: bool = True) -> Dict[str, Any]:
+        self._recover_update()
         await self.plugins.load_async()
         self.attach_agent()
         await self.plugins.start()
@@ -265,7 +272,34 @@ class StudioStack:
                 await self.agent.start_im_bridge()
             except Exception as exc:  # noqa: BLE001 - 桥接失败不能拖垮控制台
                 self.settings.startup_warnings.append(f"IM 桥接轮询启动失败：{type(exc).__name__}")
+        if self.updates is not None and self.updates.enabled and self.settings.update_check_interval_hours > 0:
+            self.update_cycle = asyncio.create_task(self._update_cycle())
         return self.booted
+
+    def _recover_update(self) -> None:
+        if self.updates is None:
+            return
+        try:
+            outcome = self.updates.recover_on_start()
+        except Exception as exc:  # noqa: BLE001 - 恢复失败只报警，不拖垮启动
+            self.settings.startup_warnings.append(f"自更新恢复失败：{type(exc).__name__}")
+            return
+        state = str(outcome.get("state") or "")
+        if state not in {"none", ""}:
+            self.settings.startup_warnings.append(f"自更新恢复：{state}")
+
+    async def _update_cycle(self) -> None:
+        hours = max(1, int(self.settings.update_check_interval_hours))
+        while True:
+            try:
+                if self.updates is not None:
+                    await self.updates.check()
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:  # noqa: BLE001 - 周期检查失败不退出循环
+                if self.updates is not None:
+                    self.updates.last_check = {"state": "error", "error": type(exc).__name__}
+            await asyncio.sleep(hours * 3600.0)
 
     def attach_agent(self) -> None:
         """把共享运行时交给替身机器人插件（插件自己拿不到 ``Settings``）。"""
@@ -277,6 +311,13 @@ class StudioStack:
             attach(self.agent)
 
     async def stop(self) -> None:
+        if self.update_cycle is not None:
+            self.update_cycle.cancel()
+            try:
+                await self.update_cycle
+            except asyncio.CancelledError:
+                pass
+            self.update_cycle = None
         await self.plugins.stop()
         if self.agent is not None:
             self.agent.close()
@@ -376,6 +417,9 @@ def build_stack(
     stack.providers = providers
     stack.versions = versions
     stack.tool_loop = tool_loop
+    # 生态调用与自更新：两者都只在被调用时构造客户端，装配阶段不建 socket、不读密钥。
+    stack.pap = EcoDispatcher(conf, ledger)
+    stack.updates = AutoUpdater.from_settings(conf)
     return stack
 
 
@@ -834,6 +878,8 @@ def _register_routes(app: FastAPI) -> None:
     workflow_admin.add_workflow_routes(app)
     # 外部 IM 官方桥接：管理员配置 + 三平台 Webhook（不新增监听端口）
     im_bridge.add_im_routes(app)
+    # PAP v1 生态调用（hub 入站 / Mac Node 回调）与签名自更新管理面
+    add_eco_routes(app, require_admin)
     # 多 Provider 注册、Agent 版本账本与会话回放（全部只读/管理面，只在回环暴露）
     add_provider_routes(app)
     add_version_routes(app)
@@ -1826,6 +1872,37 @@ def cmd_restore(settings: Settings, source: str) -> int:
     return 0
 
 
+def cmd_update_check(settings: Settings) -> int:
+    """只检查最新发行版并验证签名（不下载归档、不改运行目录）。"""
+    updater = AutoUpdater.from_settings(settings)
+    try:
+        result = asyncio.run(updater.check())
+    except UpdateError as exc:
+        print(json.dumps(exc.to_body(), ensure_ascii=False, indent=2), file=sys.stderr)
+        return 1
+    print(json.dumps(result, ensure_ascii=False, indent=2))
+    return 0
+
+
+def cmd_update_apply(settings: Settings, *, confirmed: bool) -> int:
+    """下载→验签→安全解包→原子交换→重启；失败自动回滚并保留旧版本。"""
+    if not confirmed:
+        print("--update-apply 会替换运行目录并重启服务，必须同时给出 --yes", file=sys.stderr)
+        return 2
+    updater = AutoUpdater.from_settings(settings)
+    try:
+        prepared = asyncio.run(updater.prepare())
+        if prepared.get("state") == "up_to_date":
+            print(json.dumps(prepared, ensure_ascii=False, indent=2))
+            return 0
+        result = updater.apply(Path(str(prepared["staged_dir"])), str(prepared["version"]))
+    except UpdateError as exc:
+        print(json.dumps(exc.to_body(), ensure_ascii=False, indent=2), file=sys.stderr)
+        return 1
+    print(json.dumps(result, ensure_ascii=False, indent=2))
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="python3 -m app.main", description="POPOPX Bot Studio")
     parser.add_argument("--self-test", action="store_true", help="运行全量自检门禁（默认不启动服务）")
@@ -1841,6 +1918,9 @@ def build_parser() -> argparse.ArgumentParser:
         help="备份后只保留最新 N 份 CLI 备份（默认读取 STUDIO_BACKUP_KEEP，0 停用清理）",
     )
     parser.add_argument("--restore", default="", metavar="PATH", help="从备份文件恢复 SQLite 账本（需先停止服务）")
+    parser.add_argument("--update-check", action="store_true", help="检查 GitHub 最新发行版并验证签名（只读，不下载归档）")
+    parser.add_argument("--update-apply", action="store_true", help="下载并应用签名更新（原子交换 + 重启；失败自动回滚）")
+    parser.add_argument("--yes", action="store_true", help="确认执行 --update-apply")
     parser.add_argument("--host", default="", help="监听地址，默认 127.0.0.1")
     parser.add_argument("--port", type=int, default=0, help="监听端口，默认 8090")
     parser.add_argument("--data-dir", default="", help="覆盖 STUDIO_DATA_DIR")
@@ -1856,14 +1936,19 @@ def main(argv: Optional[List[str]] = None) -> int:
         print(f"{APP_NAME} {APP_VERSION}")
         return 0
     settings = _bootstrap_env(args)
-    actions = [args.self_test, args.check, bool(args.restore), args.backup is not None]
+    actions = [args.self_test, args.check, bool(args.restore), args.backup is not None,
+               args.update_check, args.update_apply]
     if sum(actions) > 1:
-        print("--self-test / --check / --backup / --restore 一次只能运行一个", file=sys.stderr)
+        print("--self-test / --check / --backup / --restore / --update-check / --update-apply 一次只能运行一个", file=sys.stderr)
         return 2
     if args.backup is not None:
         return cmd_backup(settings, args.backup, args.backup_keep)
     if args.restore:
         return cmd_restore(settings, args.restore)
+    if args.update_check:
+        return cmd_update_check(settings)
+    if args.update_apply:
+        return cmd_update_apply(settings, confirmed=bool(args.yes))
     if args.self_test:
         return cmd_self_test(settings, groups=args.groups)
     if args.check:

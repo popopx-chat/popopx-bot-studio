@@ -1,0 +1,189 @@
+# PAP v1 生态调用
+
+Bot Studio 作为**调用端**接入 PAP（POPOPX Agent Protocol）v1，同时面向两个
+互不兼容的线协议实现。两者共用 `ECO_*` 配置前缀，但信封、签名体与路由都不同；
+代码层**不做桥接**，调用方必须显式选择通道。环境变量清单见
+[ENVIRONMENT.md](./ENVIRONMENT.md) §7。
+
+| 通道 | 对端 | 协议形状 | 本端代码 |
+| --- | --- | --- | --- |
+| Service Suite hub | `popopx-service-suite`（`feat/pap-scheduler`） | 九键 JSON 信封，canonical JSON 签名 | `pap_suite.py` |
+| Mac Node worker | `popopx-mac-node`（`feat/pap-worker`） | 12 键 JSON 信封，`field=value` 文本签名体 | `pap_node.py` |
+
+门面是 `eco_dispatcher.py` 的 `EcoDispatcher`：管理路由只写能力名、task_id 与
+结果码到审计，payload/token/正文一律不落账。
+
+## 1. Service Suite 通道
+
+### 信封与签名
+
+九键闭集，缺一或增多都拒绝（`envelope_field_missing` / `envelope_field_unknown`）：
+
+```json
+{
+  "pap_version": "1.0",
+  "task_id": "pap_vector_0001",
+  "source_product": "bot-studio",
+  "target_capability": "mac-node.llm.inference",
+  "payload": {"max_tokens": 64, "model": "popopx-small", "prompt": "hello"},
+  "issued_at": 1793000000000,
+  "expires_at": 1793000300000,
+  "nonce": "vector_nonce_00000001",
+  "signature": "…64 字节 base64url…"
+}
+```
+
+- 签名前像：`b"popopx.pap.v1\n"` + `canonical_json(去掉 signature 的信封)`；
+  canonical JSON 为排序键、紧凑分隔符、`ensure_ascii=False`。
+- Ed25519 为 **raw 32/64 字节 base64url、无 padding**（`pap_crypto.py`）。
+- 规范 §4.1 的测试向量（种子 `AAECAwQ…Hh8`、公钥
+  `A6EHv_POEL4dcN0Y50vAmWfk1jCbpQ1fHdyGZBJVMbg`）在
+  `pap_suite.TEST_VECTOR_*` 中逐字节固定，签名
+  `oaCvcRH_…mLCA` 与签名前像 SHA-256 都有断言；任何实现差异都会在自检里翻红。
+
+### 逐条校验
+
+| 字段/规则 | 约束 | 拒绝码 |
+| --- | --- | --- |
+| `pap_version` | 必须 `1.0` | `pap_version_unsupported` |
+| `task_id` | `^[A-Za-z0-9][A-Za-z0-9._:-]{7,127}$` | `task_id_invalid` |
+| `source_product` | 闭集 `bot-studio` / `service-suite` / `mac-node` / `client` | `source_product_unknown` |
+| `target_capability` | 2–8 段小写点分 | `target_capability_invalid` |
+| `payload` | JSON 对象、深度 ≤12、禁浮点、canonical ≤64 KiB | `payload_*` |
+| 有效期 | `0 < expires_at - issued_at ≤ 15 min` | `envelope_lifetime_invalid` |
+| 时钟 | `issued_at` 不得超前 5 min；`now ≥ expires_at` 即过期（HTTP 409） | `envelope_issued_in_future` / `envelope_expired` |
+| `nonce` | `^[A-Za-z0-9_-]{16,64}$`，本端按（来源, nonce）单次消费 | `nonce_invalid` / `replayed_nonce` |
+| `signature` | 64 字节 base64url | `signature_invalid` |
+
+构造端在签名前先用同一套 `validate_envelope` 自检，坏形状不会发上线。
+
+### 本端发起的调用
+
+`PapSuiteClient` 使用 `X-Admin-Token: ECO_SUITE_TOKEN`，路由：
+
+- `POST /api/v1/pap/register`：上报 `agent_id`、`product`、`public_key`、
+  能力 `["bot-studio.status.read"]` 与回调
+  `ECO_CALLBACK_BASE_URL + /api/pap/v1/bot/tasks`；
+- `POST /api/v1/pap/dispatch`：带签名信封派发能力任务；
+- `GET /api/v1/pap/tasks/{task_id}`：查询任务；
+- `POST /api/v1/pap/callback`：本端作为被调度方的签名回执。
+
+URL 策略：远端必须 `https` 且端口 443，回环允许 `http`；拒绝 userinfo、
+fragment 与控制字符。真实 transport 不跟随重定向（3xx = `redirect_blocked`），
+响应上限 2 MiB。
+
+### 本端作为被调度方
+
+hub 投到 `POST /api/pap/v1/bot/tasks` 的信封只接受能力
+`bot-studio.status.read` 且 `payload` 必须为空。校验顺序：形状 → 可信来源
+（`ECO_TRUSTED_SOURCES` 里该 `source_product` 的钉扎公钥）→ 签名 →
+nonce 单次消费。随后本端用同一身份异步发送 `succeeded` 回执，回执 payload
+只允许 `status` / `result` / `error`（`failed` 必须带 `error`）。
+
+hub 不做发现、也不做加密：payload 在 hub 是明文，因此调用方只放引用与短状态，
+不放密钥或聊天正文。
+
+## 2. Mac Node 通道
+
+### 12 键任务信封
+
+```json
+{
+  "pap_version": "1.0",
+  "message_id": "pap-msg-…",
+  "task_id": "pap-task-…",
+  "sender": "bot-studio",
+  "sender_key": "<base64url 公钥>",
+  "target_node": "",
+  "capability": "llm.inference",
+  "issued_at": "2026-12-10T00:00:00Z",
+  "callback_url": "https://…/api/pap/v1/node/callback",
+  "payload": {"prompt": "…", "text": "", "model": "", "media_base64": ""},
+  "payload_sha256": "…64 位小写十六进制…",
+  "signature": "…"
+}
+```
+
+- `payload` 必须且只能包含 `prompt` / `text` / `model` / `media_base64`
+  四个字符串键；`prompt`/`text` 各 ≤65,536 字符，canonical payload ≤8 MiB。
+- 载荷摘要 `payload_sha256` 是 Swift `NodeJSON` 排序键紧凑输出的 SHA-256，
+  并把 `/` 转义成 `\/`（`canonical_payload`）；空 payload 的摘要
+  `1e4a3c56…7e64` 有固定断言。
+- 签名体是逐行 `field=value` 文本（`pap-task.v1` 起头，`\`、换行按 worker
+  规则转义），与 Service Suite 的 canonical JSON 完全不同。
+- 能力闭集：`llm.inference` / `text.summarize` / `media.process`。
+- HTTP 头 `X-PPX-Token: ECO_NODE_TOKEN`；路由
+  `/api/pap/v1/tasks`、`/capabilities`、`/status`、`/registration`。
+
+### 地址策略
+
+回环永远允许。私网 IP 字面量必须同时满足：`ECO_NODE_ALLOW_PRIVATE=1`
+**且** `ECO_NODE_PUBKEY` 已钉扎；link-local / multicast / unspecified 永远拒绝。
+明文 `http` 只允许回环或已钉扎私网。`callback_url` 只允许 `https`（回环 http 除外）。
+
+### 回调校验
+
+节点回调投到 `POST /api/pap/v1/node/callback`，本端按以下顺序验证，全部通过才落盘：
+
+1. 有对应的 pending 派发记录（否则 404 `task_not_found`）；
+2. 12 键闭集、`task_id`/`capability` 与派发一致；
+3. `sender_key` 必须等于 `ECO_NODE_PUBKEY`（403 `callback_key_mismatch`）；
+4. `issued_at` 为 ISO-8601 UTC 整秒且在本端 ±120 秒内（403 `callback_outside_window`）；
+5. `message_id` 未处理过（409 `callback_replayed`）；
+6. `succeeded` 带 `result`、`failed` 带 `error_code` 且不带 `result`；
+7. `result` 只能是 `output_sha256` / `output_bytes` / `output_characters` / `fields`，
+   `fields` 的键限定为 `model`、`input_characters`、`summary_sentences`、
+   `format`、`width`、`height`、`media_bytes`——**回调只带摘要与计数，永不携带正文**；
+8. `metrics` 六字段齐全且时间戳/毫秒数合法；
+9. 回调签名用钉扎公钥验证（403 `callback_signature_invalid`）。
+
+同一任务已有终态回调时，新 `message_id` 的回调返回 409 `task_state_conflict`；
+同一 `message_id` 重复投递视为幂等成功。pending 与 results 都是
+`<data_dir>/pap/{pending,results}/<task_id>.json`，目录 0700、文件 0600，
+写入走临时文件 + `os.replace`。
+
+## 3. 发现
+
+`ECO_NODE_URL` 手工配置是主路径。`ECO_NODE_MDNS=1` 时，
+`POST /api/admin/pap/nodes/discover` 会发一次 2 秒的
+`_popopx._tcp.local` 查询并聚合 PTR/SRV/TXT/A/AAAA 记录（压缩指针有环检测），
+但**只返回候选**：连接前仍要求操作员在配置里钉扎节点公钥；
+`base_url()` 只挑回环或私网地址字面量，`.local` 主机名不直接用于请求。
+
+## 4. 本端 HTTP 面
+
+管理路由（管理令牌；Cookie 会话需 `X-CSRF-Token`）：
+
+| 方法 | 路径 | 作用 |
+| --- | --- | --- |
+| GET | `/api/admin/pap/status` | 配置概况（host、钉扎位、结果数），不含凭据 |
+| POST | `/api/admin/pap/register` | 向 hub 注册 |
+| POST | `/api/admin/pap/dispatch` | 派发 hub 能力任务（`capability`/`payload`/`ttl_ms`） |
+| GET | `/api/admin/pap/tasks/{task_id}` | 查询 hub 任务 |
+| POST | `/api/admin/pap/node/dispatch` | 派发 Mac Node 任务（`prompt`/`text`/`model`/`media_base64`） |
+| GET | `/api/admin/pap/results?limit=` | 最近回调结果（上限 200） |
+| POST | `/api/admin/pap/nodes/discover` | 一次 mDNS 发现（只给候选） |
+
+机器路由（**不读管理令牌**，按平台+IP 限流、1 MiB 上限、
+`application/json` 强制）：
+
+- `POST /api/pap/v1/bot/tasks`：hub 入站任务，签名自证 + 可信来源表；
+- `POST /api/pap/v1/node/callback`：Mac Node 回调，钉扎公钥 + 时间窗 + 重放表。
+
+## 5. 已验证与未验证
+
+已验证（离线自检 `pap_eco` 223 条断言 + 真实 CLI 签发）：规范 §4.1 向量
+逐字节一致、信封拒绝码、URL 策略、注入 transport 的注册/派发/回执全链、
+回调验签/重放/白名单、mDNS 报文编解码、管理/机器路由鉴权与拒绝路径、
+pending/result 文件权限与审计字段名。
+
+**BLOCKED（未做真机互通，不得当作已完成）**：
+
+- 与真实 `popopx-service-suite` 进程的端到端调用（本仓只有注入 transport 的
+  协议级验证）——需要可达的 hub 地址与 `X-Admin-Token`；
+- 真实 `popopx-mac-node` 的 mDNS 发现：mac-node 当前版本源码里没有任何
+  Bonjour 广播（无 NetService/NWBrowser），`discover()` 只能返回空表；
+- 真实 Mac Node 任务派发与回调闭环——需要节点地址、`X-PPX-Token` 与钉扎公钥。
+
+这些边界在 README 与 CHANGELOG 中同样标注为 BLOCKED；只有拿到真实对端并能
+复现一次成功往返后，才可以把它们改为已验证。

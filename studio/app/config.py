@@ -224,8 +224,29 @@ class Settings:
     meeting_base_url: str = ""
     #: 允许模型 Provider 注册/探测的远端域名（逗号分隔）；为空时只允许回环地址。
     provider_probe_domains: str = ""
+    #: PAP v1 生态调用（Service Suite hub + Mac Node worker）。
+    eco_enabled: bool = False
+    eco_agent_id: str = "bot-studio"
+    eco_suite_url: str = ""
+    eco_suite_token: str = ""
+    eco_callback_base_url: str = ""
+    #: 可信来源产品 → Ed25519 公钥（base64url）；只从配置读，不做 TOFU。
+    eco_trusted_sources: Dict[str, str] = field(default_factory=dict)
+    eco_node_url: str = ""
+    eco_node_token: str = ""
+    eco_node_pubkey: str = ""
+    eco_node_id: str = ""
+    eco_node_mdns: bool = True
+    eco_node_allow_private: bool = False
+    #: 签名安装包校验与自更新。
+    update_enabled: bool = False
+    update_pubkey: str = ""
+    update_check_interval_hours: int = 0
+    update_install_dir: str = ""
+    update_restart_command: List[str] = field(default_factory=list)
     startup_warnings: List[str] = field(default_factory=list)
     _field_secret: str = field(default="", init=False, repr=False)
+    _eco_secret: str = field(default="", init=False, repr=False)
 
     @property
     def state_file(self) -> Path:
@@ -242,6 +263,10 @@ class Settings:
     @property
     def field_key_file(self) -> Path:
         return self.data_dir / "field.key"
+
+    @property
+    def eco_key_file(self) -> Path:
+        return self.data_dir / "eco.key"
 
     def _read_key(self, path: Path) -> str:
         try:
@@ -298,6 +323,15 @@ class Settings:
             self._field_secret = self._ensure_key(self.field_key_file, "字段加密")
         return self._field_secret
 
+    def ensure_eco_secret(self) -> str:
+        """PAP 本机身份种子，落在独立的 ``eco.key``（base64url，解码后 32 字节）。
+
+        与发布签名密钥分离：轮换本机 PAP 身份不影响已发布安装包的验签信任根。
+        """
+        if not self._eco_secret:
+            self._eco_secret = self._ensure_key(self.eco_key_file, "PAP 生态")
+        return self._eco_secret
+
     @property
     def db_file(self) -> Path:
         return self.data_dir / "studio.db"
@@ -353,6 +387,8 @@ class Settings:
             pairs.append(("A2A 协商密钥文件", self.a2a_key_file))
         if self.field_key_file.exists():
             pairs.append(("字段加密主密钥", self.field_key_file))
+        if self.eco_key_file.exists():
+            pairs.append(("PAP 生态密钥文件", self.eco_key_file))
         findings = permission_warnings(pairs)
         if self.bots_dir.is_dir():
             # 目录位是 0710/0700 级别，用 0600 去比对会把 x 位误报成越权。
@@ -393,6 +429,101 @@ def _float_env(env: Dict[str, str], key: str, default: float, *, minimum: float,
     if not minimum <= value <= maximum:
         raise ConfigError(f"{key}={value} 超出允许范围 {minimum}–{maximum}")
     return value
+
+
+_ECO_AGENT_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{0,63}$")
+
+
+def _json_object_env(env: Dict[str, str], key: str) -> Dict[str, str]:
+    """一个 ``{"name": "value"}`` 形式的 JSON 对象；空值等价于未配置。"""
+    import json
+
+    raw = str(env.get(key) or "").strip()
+    if not raw:
+        return {}
+    try:
+        parsed = json.loads(raw)
+    except json.JSONDecodeError as exc:
+        raise ConfigError(f"{key} 不是合法 JSON：{exc}") from exc
+    if not isinstance(parsed, dict):
+        raise ConfigError(f"{key} 必须是 JSON 对象")
+    values: Dict[str, str] = {}
+    for name, value in parsed.items():
+        if not isinstance(name, str) or not name.strip() or not isinstance(value, str) or not value.strip():
+            raise ConfigError(f"{key} 的键和值都必须是非空字符串")
+        values[name.strip()] = value.strip()
+    return values
+
+
+def _json_argv_env(env: Dict[str, str], key: str) -> List[str]:
+    """重启命令只接受字符串数组（argv），永不经过 shell。"""
+    import json
+
+    raw = str(env.get(key) or "").strip()
+    if not raw:
+        return []
+    try:
+        parsed = json.loads(raw)
+    except json.JSONDecodeError as exc:
+        raise ConfigError(f"{key} 不是合法 JSON：{exc}") from exc
+    if not isinstance(parsed, list) or not parsed:
+        raise ConfigError(f"{key} 必须是非空字符串数组")
+    if not all(isinstance(item, str) and item.strip() for item in parsed):
+        raise ConfigError(f"{key} 的每一项都必须是非空字符串")
+    return [str(item) for item in parsed]
+
+
+def _http_url_error(value: str, *, remote_https_only: bool = True) -> str:
+    """回环任意 http(s)，远端只许 https（默认端口 443）。返回错误文本或空串。"""
+    if any(char.isspace() or ord(char) < 33 or ord(char) == 127 for char in value):
+        return "含空白或控制字符"
+    parts = urlsplit(value)
+    scheme = (parts.scheme or "").lower()
+    if scheme not in {"http", "https"}:
+        return f"协议 {parts.scheme or '(空)'} 不被允许"
+    if parts.username or parts.password:
+        return "不允许内嵌账号密码"
+    if parts.fragment:
+        return "不允许 fragment"
+    host = (parts.hostname or "").strip()
+    if not host:
+        return "缺少主机名"
+    loopback = is_loopback_host(host)
+    if scheme == "http" and not loopback:
+        return "明文 http 只允许回环地址"
+    if scheme == "https" and not loopback and remote_https_only:
+        try:
+            port = parts.port
+        except ValueError:
+            return "端口不合法"
+        if port not in (None, 443):
+            return "远端 https 只允许 443 端口"
+    return ""
+
+
+def _node_url_error(value: str, *, allow_private: bool, pinned_key: str) -> str:
+    """Mac Node 只许回环；私有网段须显式开关 + 公钥钉扎；链路本地一律拒绝。"""
+    import ipaddress
+
+    problem = _http_url_error(value, remote_https_only=False)
+    if problem:
+        return problem
+    host = (urlsplit(value).hostname or "").strip().lower().rstrip(".")
+    if is_loopback_host(host):
+        return ""
+    try:
+        address = ipaddress.ip_address(host)
+    except ValueError:
+        return "非回环主机必须是私有网段 IP 字面量（拒绝 DNS 名以防重绑定）"
+    if address.is_link_local or address.is_multicast or address.is_unspecified:
+        return f"拒绝链路本地/组播/未指定地址 {host}"
+    if not address.is_private:
+        return f"{host} 不是私有网段地址"
+    if not allow_private:
+        return "私有网段节点需显式设置 ECO_NODE_ALLOW_PRIVATE=1"
+    if not pinned_key.strip():
+        return "私有网段节点必须同时配置 ECO_NODE_PUBKEY（钉扎回调签名钥）"
+    return ""
 
 
 def load_settings(
@@ -480,6 +611,48 @@ def load_settings(
                 "远端推理服务必须使用 https"
             )
 
+    eco_enabled = _bool_env(env, "ECO_ENABLED", False)
+    eco_agent_id = (env.get("ECO_AGENT_ID") or "bot-studio").strip() or "bot-studio"
+    if not _ECO_AGENT_RE.match(eco_agent_id):
+        raise ConfigError(
+            f"ECO_AGENT_ID={eco_agent_id!r} 无效：必须匹配 {_ECO_AGENT_RE.pattern}"
+        )
+    eco_suite_url = (env.get("ECO_SUITE_URL") or "").strip()
+    if eco_suite_url:
+        problem = _http_url_error(eco_suite_url)
+        if problem:
+            raise ConfigError(f"ECO_SUITE_URL={eco_suite_url} 无效：{problem}")
+    eco_callback_base_url = (env.get("ECO_CALLBACK_BASE_URL") or "").strip().rstrip("/")
+    if eco_callback_base_url:
+        problem = _http_url_error(eco_callback_base_url)
+        if problem:
+            raise ConfigError(f"ECO_CALLBACK_BASE_URL={eco_callback_base_url} 无效：{problem}")
+    eco_trusted_sources = _json_object_env(env, "ECO_TRUSTED_SOURCES")
+    eco_node_url = (env.get("ECO_NODE_URL") or "").strip().rstrip("/")
+    eco_node_allow_private = _bool_env(env, "ECO_NODE_ALLOW_PRIVATE", False)
+    eco_node_pubkey = (env.get("ECO_NODE_PUBKEY") or "").strip()
+    if eco_node_url:
+        problem = _node_url_error(
+            eco_node_url, allow_private=eco_node_allow_private, pinned_key=eco_node_pubkey
+        )
+        if problem:
+            raise ConfigError(f"ECO_NODE_URL={eco_node_url} 无效：{problem}")
+
+    update_enabled = _bool_env(env, "UPDATE_ENABLED", False)
+    update_check_interval_hours = _int_env(env, "UPDATE_CHECK_INTERVAL_HOURS", 0)
+    if update_check_interval_hours < 0:
+        raise ConfigError("UPDATE_CHECK_INTERVAL_HOURS 不能为负数")
+    if 0 < update_check_interval_hours < 1:
+        raise ConfigError("UPDATE_CHECK_INTERVAL_HOURS 最小为 1 小时（0 表示只手动检查）")
+    update_install_dir = (env.get("UPDATE_INSTALL_DIR") or "").strip()
+    if update_install_dir:
+        expanded = Path(update_install_dir).expanduser()
+        if not expanded.is_absolute():
+            raise ConfigError("UPDATE_INSTALL_DIR 必须是绝对路径")
+        update_install_dir = str(expanded)
+    update_restart_command = _json_argv_env(env, "UPDATE_RESTART_COMMAND")
+    update_pubkey = (env.get("UPDATE_PUBKEY") or "").strip()
+
     settings = Settings(
         host=host,
         port=port,
@@ -525,6 +698,23 @@ def load_settings(
         agent_a2a_secret=(env.get("AGENT_A2A_SECRET") or "").strip(),
         meeting_base_url=(env.get("AGENT_MEETING_BASE_URL") or "").strip(),
         provider_probe_domains=(env.get("STUDIO_PROVIDER_PROBE_DOMAINS") or "").strip(),
+        eco_enabled=eco_enabled,
+        eco_agent_id=eco_agent_id,
+        eco_suite_url=eco_suite_url,
+        eco_suite_token=(env.get("ECO_SUITE_TOKEN") or "").strip(),
+        eco_callback_base_url=eco_callback_base_url,
+        eco_trusted_sources=eco_trusted_sources,
+        eco_node_url=eco_node_url,
+        eco_node_token=(env.get("ECO_NODE_TOKEN") or "").strip(),
+        eco_node_pubkey=eco_node_pubkey,
+        eco_node_id=(env.get("ECO_NODE_ID") or "").strip(),
+        eco_node_mdns=_bool_env(env, "ECO_NODE_MDNS", True),
+        eco_node_allow_private=eco_node_allow_private,
+        update_enabled=update_enabled,
+        update_pubkey=update_pubkey,
+        update_check_interval_hours=update_check_interval_hours,
+        update_install_dir=update_install_dir,
+        update_restart_command=update_restart_command,
     )
     if raw_locale and locale != raw_locale:
         settings.startup_warnings.append(

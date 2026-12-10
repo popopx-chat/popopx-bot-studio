@@ -1,6 +1,6 @@
 """``python3 -m app.main --self-test`` 的全量自检运行器。
 
-分组设计（39 组，按运行顺序；权威清单见文件末尾的 ``SELF_TEST_GROUPS``）：
+分组设计（41 组，按运行顺序；权威清单见文件末尾的 ``SELF_TEST_GROUPS``）：
 配置与权限、SQLite 账本、WebSocket 协议帧、进程监督、开通初始化、规则引擎、
 路由引擎、网关管线、插件总线、预设模板与破冰引导、开发者 Open API、Web 后台、
 i18n 完整性、Web 实时链路、隐私邀请链接、跨 Agent 编排、二维码诊断降级、冷备往返、
@@ -10,7 +10,9 @@ i18n 完整性、Web 实时链路、隐私邀请链接、跨 Agent 编排、二�
 P0 加固（Query Token、CSRF、凭证加密、身份边界、A2A 审计）、
 P1 加固（Docker 非 root、ReDoS、Cron、路径、命令执行、SSRF、数据库可靠性、
 工具隔离、审批、访客门户）、P2 工程化（限流等，见 ``selftest_p2``）、
-P3 工程化（容器、配置、探针、备份恢复、审计与文档，见 ``selftest_p3``）。
+P3 工程化（容器、配置、探针、备份恢复、审计与文档，见 ``selftest_p3``）、
+PAP v1 调用端（Service Suite hub 与 Mac Node worker，见 ``selftest_pap_eco``）、
+签名发行与目录交换自更新（见 ``selftest_auto_update``）。
 
 自检只依赖 ``studio/tests/fake_popopx_cli.py``（一个同样讲真协议的本地替身），
 因此不需要真实的 ``popopx-cli``，也不会连接任何 SMP 服务器。
@@ -4050,6 +4052,8 @@ def group_install(test: SelfTest, h: Harness) -> None:
         r'_int_env\(\s*env,\s*"([A-Z0-9_]+)"',
         r'_bool_env\(\s*env,\s*"([A-Z0-9_]+)"',
         r'_float_env\(\s*env,\s*"([A-Z0-9_]+)"',
+        r'_json_object_env\(\s*env,\s*"([A-Z0-9_]+)"',
+        r'_json_argv_env\(\s*env,\s*"([A-Z0-9_]+)"',
     ):
         read_keys.update(re.findall(pattern, config_src))
     t.check("config.py 确实读取了配置项", len(read_keys) >= 20, f"只解析到 {len(read_keys)} 个键名")
@@ -7045,6 +7049,8 @@ SELF_TEST_GROUPS: Dict[str, Callable[[SelfTest, Harness], None]] = {
     "p1_hardening": _external_group("selftest_p1", "p1_hardening"),
     "p2_engineering": _external_group("selftest_p2", "p2_engineering"),
     "p3_engineering": _external_group("selftest_p3", "p3_engineering"),
+    "pap_eco": _external_group("selftest_pap_eco", "pap_eco"),
+    "auto_update": _external_group("selftest_auto_update", "auto_update"),
 }
 
 

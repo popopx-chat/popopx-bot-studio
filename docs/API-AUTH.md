@@ -61,6 +61,8 @@ HttpOnly 的 `studio_token` 与可读的 `studio_csrf`。此后：
 | 入口 | 凭证 |
 | --- | --- |
 | Open API `/api/v1/*`（部分写操作） | 与管理员相同的令牌头；能力范围 `capp_t` 另行约束。 |
+| PAP 管理路由 `/api/admin/pap/*`、`/api/admin/self-update/*` | 与管理令牌相同（Cookie 会话需 CSRF）；`self-update/apply` 额外要求 `confirm` 等于当前 `VERSION`，不一致返回 `409 confirm_mismatch`。 |
+| PAP 机器路由 `POST /api/pap/v1/bot/tasks`、`POST /api/pap/v1/node/callback` | **不读管理令牌**：信封 Ed25519 签名对钉钥自证（±120 s 时间窗、nonce 单次消费、结果白名单），另外每平台+IP 限流与 1 MiB 报文上限；信任模型见 [PAP-V1](./PAP-V1.md)。 |
 | 入站 Webhook `/hooks/<bot_id>/<secret>` | 每插件独立共享密钥（URL 内的 secret），另有每平台+Bot+IP 限流；平台签名（Telegram secret token、WhatsApp `X-Hub-Signature-256`、企业微信 SHA1/AES-CBC）在插件内验。 |
 | 访客预约 `/book/<token>` | 一次性令牌（HMAC 签名、可撤销、有次数预算）；不需要管理员令牌。 |
 | 健康探针 | `/healthz`、`/health`、`/api/health`、`/ready` 无鉴权，但只返回最小状态，不含路径/Secret。 |

@@ -27,13 +27,15 @@ expect() {
   fi
 }
 
-# golden fixture：一个归档 + SHA256SUMS.txt + BUILD-MANIFEST.json + notes
+# golden fixture：一个归档 + SHA256SUMS.txt + BUILD-MANIFEST.json + 两份 detached 签名 + notes
 fixture() {
   local dir="$1" tag="$2"
   mkdir -p "$dir"
   printf 'archive-%s' "$tag" > "$dir/popopx-bot-studio-9.9.9.tar.gz"
   printf '{"version":"9.9.9","commit":"deadbeef"}\n' > "$dir/BUILD-MANIFEST.json"
   ( cd "$dir" && "${HASH[@]}" popopx-bot-studio-9.9.9.tar.gz BUILD-MANIFEST.json > SHA256SUMS.txt )
+  printf 'sig-%s\n' "$tag" > "$dir/SHA256SUMS.txt.sig"
+  printf 'sig-archive-%s\n' "$tag" > "$dir/popopx-bot-studio-9.9.9.tar.gz.sig"
 }
 
 new_case() {
@@ -101,6 +103,20 @@ new_case two-archives
 printf 'second' > "$CASE/new/popopx-bot-studio-9.9.8.tar.gz"
 run
 expect "多归档退出码" 1 "$RC"
+
+# 8) 现有 Release 缺少 detached 签名 → 2
+new_case missing-signature
+rm "$CASE/existing/SHA256SUMS.txt.sig"
+run
+expect "缺签名退出码" 2 "$RC"
+expect "缺签名点名" 1 "$(printf '%s' "$OUTPUT" | grep -c '现有 Release 缺少资产：SHA256SUMS.txt.sig')"
+
+# 9) detached 签名内容不同 → 2
+new_case signature-differs
+printf 'sig-tampered\n' > "$CASE/new/popopx-bot-studio-9.9.9.tar.gz.sig"
+run
+expect "签名差异退出码" 2 "$RC"
+expect "签名差异点名" 1 "$(printf '%s' "$OUTPUT" | grep -c '资产内容不同：popopx-bot-studio-9.9.9.tar.gz.sig')"
 
 if [ "$failures" -gt 0 ]; then
   echo "发行资产校验夹具失败：$failures/$checks" >&2

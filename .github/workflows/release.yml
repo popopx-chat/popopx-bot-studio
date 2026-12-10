@@ -40,8 +40,8 @@ jobs:
         run: |
           set -euo pipefail
           python3 -m app.main --self-test 2>&1 | tee self-test.log
-          grep -Fq '合计 12996 条断言，39/39 组，0 条失败' self-test.log
-          grep -Fq '自检分组 39/39 组，断言 12996 条，失败 0 条' self-test.log
+          grep -Fq '合计 13444 条断言，41/41 组，0 条失败' self-test.log
+          grep -Fq '自检分组 41/41 组，断言 13444 条，失败 0 条' self-test.log
 
   publish:
     name: build and publish immutable release
@@ -97,6 +97,37 @@ jobs:
           scripts/build-release.sh
           ( cd dist && sha256sum --check SHA256SUMS.txt )
 
+      - name: Install signing dependency
+        run: python3 -m pip install --disable-pip-version-check 'cryptography==51.0.1'
+
+      - name: Sign release archive and SHA256SUMS
+        shell: bash
+        env:
+          POPOPX_RELEASE_SIGNING_KEY: ${{ secrets.RELEASE_SIGNING_KEY }}
+        run: |
+          set -euo pipefail
+          if [ -z "${POPOPX_RELEASE_SIGNING_KEY}" ]; then
+            echo "缺少 RELEASE_SIGNING_KEY secret：签名是发布的前置条件，拒绝发布未签名资产" >&2
+            exit 1
+          fi
+          archive="$(cd dist && ls popopx-bot-studio-*.tar.gz)"
+          python3 scripts/sign-release-asset.py sign --in dist/SHA256SUMS.txt --out dist/SHA256SUMS.txt.sig
+          python3 scripts/sign-release-asset.py sign --in "dist/${archive}" --out "dist/${archive}.sig"
+
+      - name: Verify release signatures fail-closed
+        shell: bash
+        env:
+          POPOPX_RELEASE_SIGNING_KEY: ${{ secrets.RELEASE_SIGNING_KEY }}
+        run: |
+          set -euo pipefail
+          pub="$(python3 scripts/sign-release-asset.py pubkey)"
+          archive="$(cd dist && ls popopx-bot-studio-*.tar.gz)"
+          python3 scripts/sign-release-asset.py verify --public-key "$pub" \
+            --in dist/SHA256SUMS.txt --sig dist/SHA256SUMS.txt.sig
+          python3 scripts/sign-release-asset.py verify --public-key "$pub" \
+            --in "dist/${archive}" --sig "dist/${archive}.sig"
+          echo "UPDATE_PUBKEY=${pub}" >> "$GITHUB_STEP_SUMMARY"
+
       - name: Detect an existing release for this tag
         id: existing
         shell: bash
@@ -137,6 +168,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          files=(dist/popopx-bot-studio-*.tar.gz dist/SHA256SUMS.txt dist/BUILD-MANIFEST.json)
+          files=(dist/popopx-bot-studio-*.tar.gz dist/SHA256SUMS.txt dist/BUILD-MANIFEST.json
+            dist/SHA256SUMS.txt.sig dist/popopx-bot-studio-*.tar.gz.sig)
           gh release create "${GITHUB_REF_NAME}" "${files[@]}" --verify-tag \
             --title "${GITHUB_REF_NAME}" --notes-file release-notes.md

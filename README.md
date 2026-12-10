@@ -22,18 +22,26 @@ account and no e-mail address.
 - Zero model downloads: `needle3.cact` (33.7 MiB, under 50 MB) ships inside the repository, is
   SHA-256 verified before loading, and is usable the moment the service starts. Without a C
   runtime or SDK the runtime falls back to the deterministic extractor in this repo (section 5).
-- Self-test gate: `python3 -m app.main --self-test` → **39 groups / 12996 real assertions /
-  0 failures / ~31 s / exit code 0**. It only needs `studio/tests/fake_popopx_cli.py`
+- Self-test gate: `python3 -m app.main --self-test` → **41 groups / 13444 real assertions /
+  0 failures / ~29 s / exit code 0**. It only needs `studio/tests/fake_popopx_cli.py`
   (a local stand-in that speaks the same wire protocol and keeps profiles in `bot_chat.db`,
   so it survives a restart like the real CLI) — no network, no SMP server.
+- PAP v1 eco calls: signed envelopes call the `popopx-service-suite` scheduler/gateway and
+  dispatch heavy inference/media tasks to a LAN `popopx-mac-node` (config or mDNS discovery,
+  the node key must still be pinned) — [PAP-V1](./docs/PAP-V1.md). Live interop with a real
+  hub or Mac Node stays **BLOCKED** until the other products are bound in the same run.
+- Signed self-update: GitHub Releases carry an Ed25519 signature over `SHA256SUMS.txt` and
+  the archive; the updater verifies the whole chain, performs a two-rename directory swap and
+  rolls back automatically if the restart fails — [SELF-UPDATE](./docs/SELF-UPDATE.md).
 - Documentation: [SECURITY.md](./SECURITY.md) (trust boundaries, capability contract,
   audit retention), [CONTRIBUTING.md](./CONTRIBUTING.md), and `docs/` —
   [DEPLOYMENT](./docs/DEPLOYMENT.md) (Docker, systemd/launchd, reverse proxy),
   [ENVIRONMENT](./docs/ENVIRONMENT.md) (every variable),
   [API-AUTH](./docs/API-AUTH.md), [BACKUP](./docs/BACKUP.md) (ledger backup/restore and
   cold bundles), [TROUBLESHOOTING](./docs/TROUBLESHOOTING.md),
-  [PLUGIN-DEV](./docs/PLUGIN-DEV.md), [WORKFLOW-DEV](./docs/WORKFLOW-DEV.md) and
-  [AGENT-TOOL-DEV](./docs/AGENT-TOOL-DEV.md).
+  [PLUGIN-DEV](./docs/PLUGIN-DEV.md), [WORKFLOW-DEV](./docs/WORKFLOW-DEV.md),
+  [AGENT-TOOL-DEV](./docs/AGENT-TOOL-DEV.md), [PAP-V1](./docs/PAP-V1.md) and
+  [SELF-UPDATE](./docs/SELF-UPDATE.md).
 
 ---
 
@@ -270,6 +278,15 @@ cycle/self-loop/dangling/reachability validation, tool nodes must clear the
 (default deny), and deliverables only receive `output_guard`-sanitised output.
 Schedule negotiation admin API: `schedule` (list), `schedule/start`, `schedule/{id}`,
 `schedule/{id}/approve`, `schedule/{id}/decline`, `schedule/{id}/handle` and `schedule/tick`.
+
+Ecosystem calls and self-update admin API, prefix `/api/admin`: `pap/status`, `pap/register`,
+`pap/dispatch`, `pap/tasks/{task_id}`, `pap/node/dispatch`, `pap/results`,
+`pap/nodes/discover`, `self-update/status`, `self-update/check` and `self-update/apply`.
+The machine-facing PAP routes take a signed envelope, not the admin token:
+`POST /api/pap/v1/bot/tasks` accepts an inbound task only from a pinned `ECO_TRUSTED_SOURCES`
+key, and `POST /api/pap/v1/node/callback` accepts a result only from the pinned node key,
+inside a ±120 s window and with single-use `message_id`s. `self-update/apply` requires
+`{"confirm": "<current version>"}`; without `UPDATE_RESTART_COMMAND` the swap is refused.
 
 Guest channel (no admin token — the token *is* the credential): `GET /book`,
 `GET /book/<token>`, `POST /book/<token>` (submit a time preference) and
@@ -653,9 +670,15 @@ calendar:write:*                  # coarse action wildcard
   file count / bytes) and `SHA256SUMS.txt`, then self-checks required files, forbidden
   entries and the archived `VERSION`.
 - `.github/workflows/release.yml` runs on `v*` tags: full self-test with count gates, then
-  tag == `v$(cat VERSION)` and `GITHUB_SHA` checks, the build plus `sha256sum -c`, and finally
-  `gh release create/upload` for the three artifacts.
+  tag == `v$(cat VERSION)` and `GITHUB_SHA` checks, the build plus `sha256sum -c`, Ed25519
+  signing of `SHA256SUMS.txt` and the archive (fail-closed: a missing
+  `RELEASE_SIGNING_KEY` secret aborts the job), a verify-before-publish step, and finally
+  `gh release create` with five assets (archive, `SHA256SUMS.txt`, `BUILD-MANIFEST.json`
+  and the two detached signatures). The signing public key is printed to the run summary
+  for operators to pin in `UPDATE_PUBKEY`.
 - Release flow: bump `VERSION` → commit → `git tag v1.2.3` → `git push origin main --tags`.
+  Existing releases are immutable: re-running the tag compares the published assets and
+  body and fails on any difference.
 
 ```bash
 scripts/build-release.sh --out /tmp/release
@@ -694,7 +717,7 @@ cd studio
 | `bundle` | 281 | export/verify/tamper/cross-ledger migration/idempotency, CLI `invite` and `--raw-links` |
 | `eco_cards` | 89 | `::POPOPX_ECO::` card and `::CB::` receipt codec, rejection of out-of-contract fields |
 | `ics` | 65 | RFC 5545 escaping, UTC instants, UID/DUMPSTAMP, durations and day-spanning events |
-| `install` | 282 | script syntax and flags, dry runs, service-user primary group vs `--group` (including a stubbed real run of `create_service_user`), loopback and zero-bundling, bundled-weight manifest check, no stubs |
+| `install` | 288 | script syntax and flags, dry runs, service-user primary group vs `--group` (including a stubbed real run of `create_service_user`), loopback and zero-bundling, bundled-weight manifest check, no stubs |
 | `mac_node` | 201 | strict loopback and SSRF blocking, `X-PPX-Token`, status/availability/approve, timeouts and degradation |
 | `a2a` | 223 | masked projection, the `FORBIDDEN_KEYS` gate, HMAC signing and replay, timezone intersection, state machine |
 | `guest_portal` | 598 | token issue/verify/expiry/revocation/visit budget, concurrent claims, masked availability, the .ics gate, page escaping and RTL |
@@ -712,7 +735,9 @@ cd studio
 | `p1_hardening` | 305 | P1 hardening on real implementations: Docker non-root/loopback/bundling static contract, ReDoS-safe regex, cron grammar, path sandboxing, command execution limits, SSRF blocking, crash-safe SQLite, tool isolation, approval security and guest portal boundaries |
 | `p2_engineering` | 173 | P2 engineering: sliding-window rate limiting (real 429 + `Retry-After`), tool/workflow reliability, module facades and API contract checks |
 | `p3_engineering` | 174 | P3 engineering: multi-stage container contract, config hardening (masking, production secrets), `/health` `/ready` semantics, real CLI backup/restore roundtrip with 0600/integrity/retention/downgrade refusal, audit operator fingerprint and workflow/tool audit rows, and the documentation contracts |
-| total | **12996** | 39/39 groups, 0 failures, exit code 0 |
+| `pap_eco` | 223 | Service Suite PAP v1 vectors byte-for-byte (canonical JSON, signing preimage, Ed25519, §4.1 signature), envelope rejection codes, URL policy, injected-transport register/dispatch/task/callback; Mac Node `field=value` signing body, 12-key task envelope, pinned-key callback with ±120 s/replay/result whitelist; mDNS wire decoding (compression pointers, malformed packets) and the dispatcher's nonce single-use, 0600 pending/result files and audit field names; admin/machine route auth and rejection paths |
+| `auto_update` | 225 | semver/pre-release ordering, `SHA256SUMS` shape, detached signature rotation/tamper, URL allowlist with ≤4 validated redirects, tar extraction attacks (absolute/`..`/links/devices/wrong prefix/VERSION and manifest mismatches, setuid stripped), check/prepare failures that clean staging, two-rename apply with preserved `.env/.venv/var/dist`, restart-failure rollback, every `recover_on_start` phase, and the real `sign-release-asset.py` CLI (0600 keygen, refuse-overwrite, env seed, verify/tamper/wrong key) |
+| total | **13444** | 41/41 groups, 0 failures, exit code 0 |
 
 ## 11. Operations and security notes
 

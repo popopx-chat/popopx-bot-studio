@@ -17,16 +17,24 @@
   `/usr/local/bin/popopx-cli`，或用 `--no-node-download` 完全跳过。
 - 模型零下载：`needle3.cact`（33.7 MiB，<50 MB）随仓库内置，加载前做 SHA-256 完整性校验，
   部署启动后即刻可用；没有 C 运行时或 SDK 时自动退回本仓自带的确定性抽取器（第 5 节）。
-- 自检门禁：`python3 -m app.main --self-test` → **39 组 / 12996 条真实断言 / 0 失败 / 约 31 秒 / 退出码 0**，
+- 自检门禁：`python3 -m app.main --self-test` → **41 组 / 13444 条真实断言 / 0 失败 / 约 29 秒 / 退出码 0**，
   只依赖 `studio/tests/fake_popopx_cli.py`（同样讲真协议、且把 profile 存在 `bot_chat.db` 里的有状态替身），不联网、不连 SMP。
+- PAP v1 生态调用：以签名信封调用 `popopx-service-suite` 的调度/网关能力，并把重型推理、媒体
+  任务派发到局域网 `popopx-mac-node`（配置或 mDNS 发现，节点公钥仍必须钉扎）——
+  见 [PAP-V1](./docs/PAP-V1.md)。与真实 hub / Mac Node 的在线互通仍标记 **BLOCKED**，
+  直到两个产品在同一次运行里被真正接通。
+- 签名自更新：GitHub Release 对 `SHA256SUMS.txt` 与归档做 Ed25519 detached 签名；更新器
+  验证完整信任链后执行两次 rename 的目录交换，重启失败自动回滚——
+  见 [SELF-UPDATE](./docs/SELF-UPDATE.md)。
 - 文档索引：[SECURITY.md](./SECURITY.md)（信任边界、能力契约、审计保留）、
   [CONTRIBUTING.md](./CONTRIBUTING.md)，以及 `docs/` 下的
   [DEPLOYMENT](./docs/DEPLOYMENT.md)（Docker、systemd/launchd、反代）、
   [ENVIRONMENT](./docs/ENVIRONMENT.md)（全部环境变量）、
   [API-AUTH](./docs/API-AUTH.md)、[BACKUP](./docs/BACKUP.md)（账本备份/恢复与冷备包）、
   [TROUBLESHOOTING](./docs/TROUBLESHOOTING.md)、
-  [PLUGIN-DEV](./docs/PLUGIN-DEV.md)、[WORKFLOW-DEV](./docs/WORKFLOW-DEV.md) 与
-  [AGENT-TOOL-DEV](./docs/AGENT-TOOL-DEV.md)。
+  [PLUGIN-DEV](./docs/PLUGIN-DEV.md)、[WORKFLOW-DEV](./docs/WORKFLOW-DEV.md)、
+  [AGENT-TOOL-DEV](./docs/AGENT-TOOL-DEV.md)、[PAP-V1](./docs/PAP-V1.md) 与
+  [SELF-UPDATE](./docs/SELF-UPDATE.md)。
 
 ---
 
@@ -591,7 +599,7 @@ cd studio
 | `bundle` | 281 | 冷备导出/校验/篡改/跨账本迁移/幂等、CLI `invite` 与 `--raw-links` |
 | `eco_cards` | 89 | `::POPOPX_ECO::` 卡片与 `::CB::` 回执编解码、越界字段拒绝 |
 | `ics` | 65 | RFC 5545 转义、UTC 时刻、UID/DUMPSTAMP、时长与跨天 |
-| `install` | 282 | 脚本语法与旗标、干跑、服务用户主组与 `--group` 一致性（含真跑 `create_service_user` 的无桩探针）、回环与零二进制捆绑、内置权重清单校验、无桩残留 |
+| `install` | 288 | 脚本语法与旗标、干跑、服务用户主组与 `--group` 一致性（含真跑 `create_service_user` 的无桩探针）、回环与零二进制捆绑、内置权重清单校验、无桩残留 |
 | `mac_node` | 201 | 严格回环与 SSRF 阻断、`X-PPX-Token`、状态/忙闲/approve、超时与降级 |
 | `a2a` | 223 | 掩码投影、`FORBIDDEN_KEYS` 闸、HMAC 签名与重放、时区求交、状态机 |
 | `guest_portal` | 598 | 令牌签发/验签/过期/撤销/次数预算、并发领取、脱敏空档、.ics 门槛、页面转义与 RTL |
@@ -609,7 +617,9 @@ cd studio
 | `p1_hardening` | 305 | P1 加固（真实实现）：Docker 非 Root/回环/零捆绑静态契约、ReDoS 安全正则、Cron 语法、路径沙箱、命令执行限制、SSRF 阻断、崩溃安全 SQLite、工具隔离、审批安全与访客门户边界 |
 | `p2_engineering` | 173 | P2 工程化：滑动窗口限流（真实 429 与 `Retry-After`）、工具/工作流可靠性、模块 Facade 与 API 契约断言 |
 | `p3_engineering` | 174 | P3 工程化：多阶段容器契约、配置加固（掩码、生产环境弱令牌拒绝）、`/health` `/ready` 语义、真实 CLI 备份/恢复往返（0600/完整性/保留策略/拒绝降级）、审计操作者指纹与工作流/工具审计行、文档契约 |
-| 合计 | **12996** | 39/39 组 0 失败，退出码 0 |
+| `pap_eco` | 223 | Service Suite PAP v1 逐字节向量（canonical JSON、签名前像、Ed25519、§4.1 签名）、信封拒绝码、URL 策略、注入传输的 register/dispatch/task/callback；Mac Node `field=value` 签名体、12 键任务信封、钉钥回调与 ±120 s/重放/结果白名单；mDNS 报文解码（压缩指针、畸形包）与派发端 nonce 单次消费、0600 挂起/结果文件与审计字段名；管理端/机器端路由鉴权与拒绝路径 |
+| `auto_update` | 225 | 版本/预发布排序、`SHA256SUMS` 形状、分离签名轮换/篡改、URL 白名单与 ≤4 次校验重定向、tar 解包攻击（绝对路径/`..`/链接/设备/前缀不符/VERSION 与清单不符、setuid 剥离）、check/prepare 失败清理 staging、两次 rename 的热替换保留 `.env/.venv/var/dist`、重启失败回滚、`recover_on_start` 全相位，以及真实 `sign-release-asset.py` CLI（0600 keygen、拒绝覆盖、env seed、verify/篡改/错钥） |
+| 合计 | **13444** | 41/41 组 0 失败，退出码 0 |
 
 ## 11. 运维与安全注意
 
