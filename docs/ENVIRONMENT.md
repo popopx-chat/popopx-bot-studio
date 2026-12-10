@@ -76,7 +76,44 @@ HttpOnly `studio_token`（`SameSite=Strict`）与可读 `studio_csrf`，有效�
 | `MAC_NODE_TIMEOUT_SECONDS` | `8.0` | 桥接超时（0.2–120 秒）。 |
 | `AGENT_A2A_SECRET` | 空 | A2A 掩码密钥；空 = 首次使用在 `<data_dir>/a2a.key` 自动生成（0600）。 |
 
-## 7. 访客预约门户
+## 7. PAP v1 生态调用
+
+两条通道共用 `ECO_*` 前缀但协议不同：Service Suite 是九键 canonical-JSON 信封，
+Mac Node 是 12 键 field=value 文本签名信封。**不做桥接**，调用方显式选择通道。
+
+| 变量 | 默认 | 说明 |
+| --- | --- | --- |
+| `ECO_ENABLED` | `0` | 生态调用启用标记；反映在 `/api/admin/pap/status` 的 `enabled` 字段。通道是否可调用由 URL/凭据是否配置决定（未配置时调用返回 `503 not_configured`）。 |
+| `ECO_AGENT_ID` | `bot-studio` | hub 注册 id / 派发 sender（`^[a-z0-9][a-z0-9._-]{0,63}$`）。 |
+| `ECO_SUITE_URL` | 空 | hub 基址；远端必须 https/443，回环允许 http。 |
+| `ECO_SUITE_TOKEN` | 空 | hub 管理凭证；只走环境变量，绝不入账本。 |
+| `ECO_CALLBACK_BASE_URL` | 空 | 本端对外回调基址；远端 https，回环/私网 http。 |
+| `ECO_TRUSTED_SOURCES` | 空 | JSON 对象：来源产品 → Ed25519 公钥；入站只认这张表。 |
+| `ECO_NODE_URL` | 空 | Mac Node 基址；默认只允许回环，私网需另两项。 |
+| `ECO_NODE_TOKEN` | 空 | 节点 `X-PPX-Token`；只随回环/已钉扎私网请求发送。 |
+| `ECO_NODE_PUBKEY` | 空 | 节点回调签名公钥；私网连接的强制前置。 |
+| `ECO_NODE_ID` | 空 | 节点标识（定向派发）；空 = 任意 worker。 |
+| `ECO_NODE_MDNS` | `1` | 允许一次 2 秒 mDNS 发现查询（只给候选，不自动连接）。 |
+| `ECO_NODE_ALLOW_PRIVATE` | `0` | 允许 http/私网 IP 节点；仍要求 `ECO_NODE_PUBKEY`。 |
+
+服务端两张表共用 `ECO_NODE_ALLOW_PRIVATE` 的语义：回环永远允许；私网 IP 字面量必须
+同时满足“开关为 1 + 公钥已钉扎”；link-local/multicast/unspecified 永远拒绝。
+
+## 8. 自更新（签名发行资产）
+
+| 变量 | 默认 | 说明 |
+| --- | --- | --- |
+| `UPDATE_ENABLED` | `0` | 检查/应用总开关；关闭时接口与 CLI 均拒绝。 |
+| `UPDATE_PUBKEY` | 空 | 发行签名公钥（base64url，逗号分隔可轮换）。 |
+| `UPDATE_CHECK_INTERVAL_HOURS` | `0` | 周期检查间隔；0 = 只手动。周期只检查，不自动替换。 |
+| `UPDATE_INSTALL_DIR` | 空 | 被替换的运行目录（绝对路径；空 = 仓库根）。 |
+| `UPDATE_RESTART_COMMAND` | 空 | JSON 字符串数组（不经 shell）；30 秒内退出且返回 0。 |
+
+签名链：`UPDATE_PUBKEY` 验证 `SHA256SUMS.txt`（以及存在时的 `<归档>.sig`）→ 清单只允许
+归档与 `BUILD-MANIFEST.json` 两项 → 归档 SHA-256 必须匹配 → 解包拒绝链接/设备/绝对
+路径/`..`/setuid。任何一步失败都保留旧目录。
+
+## 9. 访客预约门户
 
 | 变量 | 默认 | 说明 |
 | --- | --- | --- |
@@ -86,7 +123,7 @@ HttpOnly `studio_token`（`SameSite=Strict`）与可读 `studio_csrf`，有效�
 | `GUEST_DEFAULT_TTL_HOURS` | `72` | 新建访客链接默认有效期（小时）。 |
 | `AGENT_MEETING_BASE_URL` | 空 | 写入 `.ics` 的会议室链接前缀；空 = 无会议室字段。 |
 
-## 8. 仅供安装脚本 / Compose 使用（应用进程忽略）
+## 10. 仅供安装脚本 / Compose 使用（应用进程忽略）
 
 | 变量 | 说明 |
 | --- | --- |
@@ -95,7 +132,7 @@ HttpOnly `studio_token`（`SameSite=Strict`）与可读 `studio_csrf`，有效�
 | `STUDIO_HOST_PORT` | Compose 宿主侧发布端口（容器内固定 8090）。 |
 | `GITHUB_TOKEN` | 仅 CI/私有下载使用；不要写进 `.env`。 |
 
-## 9. 校验与失败行为
+## 11. 校验与失败行为
 
 - 非法整数/浮点/枚举、负限流、`BOT_WS_PORT_MAX < BASE`、非回环 `STUDIO_HOST`、
   `MAC_NODE_URL` 非回环、`REASONER_BASE_URL` 明文远端 → `ConfigError`，退出码非 0。

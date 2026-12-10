@@ -49,7 +49,7 @@ hash_file() { "${HASH[@]}" "$1" | awk '{print $1}'; }
 differences=()
 add_diff() { differences+=("$1"); }
 
-# 产物集合按名字固定：一个归档 + 校验文件 + 构建清单。
+# 产物集合按名字固定：一个归档 + 校验文件 + 构建清单 + 两份 detached 签名。
 NEW_ARCHIVES=()
 for path in "$NEW_DIR"/popopx-bot-studio-*.tar.gz; do
   [ -e "$path" ] || continue
@@ -60,7 +60,8 @@ if [ "${#NEW_ARCHIVES[@]}" -ne 1 ]; then
     "${#NEW_ARCHIVES[@]}" >&2
   exit 1
 fi
-EXPECTED=("${NEW_ARCHIVES[0]}" "SHA256SUMS.txt" "BUILD-MANIFEST.json")
+EXPECTED=("${NEW_ARCHIVES[0]}" "SHA256SUMS.txt" "BUILD-MANIFEST.json" \
+  "SHA256SUMS.txt.sig" "${NEW_ARCHIVES[0]}.sig")
 
 # 现有资产的集合必须与新构建完全一致：多一个少一个都算差异。
 shopt -s nullglob dotglob

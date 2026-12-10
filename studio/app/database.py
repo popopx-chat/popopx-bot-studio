@@ -120,6 +120,13 @@ ADMIN_AUDIT_ACTIONS = (
     "capability.scope_violation",
     "workflow.approval",
     "tool.cancel",
+    "pap.register",
+    "pap.dispatch",
+    "pap.node_dispatch",
+    "pap.discover",
+    "self_update.check",
+    "self_update.apply",
+    "self_update.rollback",
 )
 #: 模型 Provider 类型。``gateway`` 与 ``openai`` 同为 OpenAI 兼容协议，分开只为审计语义。
 PROVIDER_KINDS = ("openai", "ollama", "gateway")

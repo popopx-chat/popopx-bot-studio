@@ -70,6 +70,39 @@ single source of the version, and `.github/workflows/release.yml` refuses a tag 
   (merge commit `4c0a53fd`; the PR-head run `48074561313` and the main run `48075153748`
   both passed all seven jobs with zero annotations).
 
+### Added — PAP v1 ecosystem calls and signed self-update
+
+- PAP v1 caller: `pap_crypto` implements the nine-key signed envelope
+  byte-for-byte (canonical JSON, `popopx.pap.v1\n` preimage, raw Ed25519
+  b64url), `pap_suite` registers/dispatches/tracks tasks on a Service Suite and
+  `pap_node` sends 12-key task envelopes to a Mac Node with `field=value`
+  signing bodies; both inbound callback paths verify pinned keys, the ±120 s
+  replay window, nonce single-use and the result whitelist. `mdns` decodes
+  DNS-SD wire packets (compression pointers, malformed input) for LAN discovery
+  with an explicit config fallback, and `eco_dispatcher` queues work with 0600
+  pending/result files and audit rows that never carry payload plaintext.
+  Admin routes are cookie/token + CSRF gated; machine routes authenticate the
+  peer instead (`POST /api/pap/v1/bot/tasks`, `POST /api/pap/v1/node/callback`).
+- Signed self-update: `auto_update` checks GitHub Releases for a newer
+  `VERSION`, downloads the archive + `BUILD-MANIFEST.json` + `SHA256SUMS.txt`
+  plus both detached signatures, and only then stages the update. Failures at
+  any link of the chain (signature, sums shape, hashes, manifest, tar member
+  rules) abort with the old version untouched and staging removed. Apply
+  validates the staged tree, performs a two-rename swap that preserves
+  `.env`, `.venv`, `var` and `dist`, writes a 0600 marker, restarts, and rolls
+  back in reverse order if the new release refuses to come up; `recover_on_start`
+  resolves every marker phase after a crash.
+- Release pipeline now signs the archive and `SHA256SUMS.txt` with an Ed25519
+  key from the `RELEASE_SIGNING_KEY` secret, verifies both signatures
+  fail-closed before publishing, uploads five assets (archive, sums, manifest,
+  two `.sig` files), and publishes the public key as `UPDATE_PUBKEY=` in the
+  step summary.
+- New self-test groups `pap_eco` (223 assertions) and `auto_update` (225
+  assertions), both also runnable standalone via `python3 -m app.selftest_*`.
+- `docs/PAP-V1.md` (envelope spec, trust model, routes, BLOCKED live interop
+  list) and `docs/SELF-UPDATE.md` (trust chain, swap/rollback phases, operator
+  runbook).
+
 ### Changed
 
 - Console test suite is now 5 files / 31 cases (was 3 / 24).
@@ -82,9 +115,9 @@ single source of the version, and `.github/workflows/release.yml` refuses a tag 
   `localStorage`, `sessionStorage`, the URL or the DOM, legacy keys are purged at
   boot, and the admin API base is strictly same-origin. Header/Bearer clients are
   unchanged.
-- Self-test total is **12996** assertions (39 groups, 0 failures): +6 come from the
-  three new CI shell scripts, which the existing install-group loop now checks for
-  TODO residue and `set -euo pipefail`.
+- Self-test total is **13444** assertions (41 groups, 0 failures): +448 from the
+  two new groups (`pap_eco` 223, `auto_update` 225) and +6 from the install
+  group's updated `create_service_user` probe.
 
 ### Fixed
 

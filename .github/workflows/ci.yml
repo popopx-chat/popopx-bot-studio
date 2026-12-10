@@ -52,8 +52,8 @@ jobs:
         run: |
           set -euo pipefail
           python3 -m app.main --self-test 2>&1 | tee self-test.log
-          grep -Fq '合计 12996 条断言，39/39 组，0 条失败' self-test.log
-          grep -Fq '自检分组 39/39 组，断言 12996 条，失败 0 条' self-test.log
+          grep -Fq '合计 13444 条断言，41/41 组，0 条失败' self-test.log
+          grep -Fq '自检分组 41/41 组，断言 13444 条，失败 0 条' self-test.log
 
       - name: Smoke-test standalone group runners
         working-directory: studio
@@ -62,6 +62,8 @@ jobs:
           set -euo pipefail
           python3 -m app.selftest_agent_engine
           python3 -m app.selftest_guest
+          python3 -m app.selftest_pap_eco
+          python3 -m app.selftest_auto_update
 
   console:
     name: console (unit tests, bundle reproducibility, npm audit)
