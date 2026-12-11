@@ -52,8 +52,8 @@ jobs:
         run: |
           set -euo pipefail
           python3 -m app.main --self-test 2>&1 | tee self-test.log
-          grep -Fq '合计 13444 条断言，41/41 组，0 条失败' self-test.log
-          grep -Fq '自检分组 41/41 组，断言 13444 条，失败 0 条' self-test.log
+          grep -Fq '合计 13578 条断言，43/43 组，0 条失败' self-test.log
+          grep -Fq '自检分组 43/43 组，断言 13578 条，失败 0 条' self-test.log
 
       - name: Smoke-test standalone group runners
         working-directory: studio
@@ -175,7 +175,7 @@ jobs:
         working-directory: studio
         run: python3 -m pip install --requirement requirements.txt
 
-      - name: Database v12 → v15 upgrade drill
+      - name: Database v12 → v16 upgrade drill
         working-directory: studio
         run: python3 tests/db_upgrade_drill.py
 

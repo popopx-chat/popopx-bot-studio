@@ -597,7 +597,7 @@ def _check_module_facades(t: SelfTest) -> None:
 
     t.eq("拆分：schema 版本单一来源", database.SCHEMA_VERSION, db_schema.SCHEMA_VERSION)
     t.check("拆分：迁移表同一对象", database._MIGRATIONS is db_schema.MIGRATIONS)
-    t.eq("拆分：迁移步数", len(db_schema.MIGRATIONS), 15)
+    t.eq("拆分：迁移步数", len(db_schema.MIGRATIONS), 16)
 
     t.check("拆分：GuestError 同一类型", guest_portal.GuestError is guest_tokens.GuestError)
     t.check("拆分：GUEST_ERRORS 同一映射", guest_portal.GUEST_ERRORS is guest_tokens.GUEST_ERRORS)

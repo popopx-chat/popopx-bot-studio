@@ -7,6 +7,7 @@ records every applied step so an install can be upgraded in place.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import math
 import os
@@ -498,6 +499,26 @@ class Database:
                 self.conn.execute("COMMIT")
                 applied.append(version)
         return applied
+
+    @contextlib.contextmanager
+    def transaction(self):
+        """单写事务（``BEGIN IMMEDIATE``），供需要「状态 + Outbox + 审计」原子落盘的模块使用。
+
+        连接以 ``isolation_level=None`` 自动提交，这里手工开事务；不可重入——
+        调用方在事务内只能把 ``conn`` 往下传，不能再次进入本方法。
+        """
+        with self._lock:
+            self.conn.execute("BEGIN IMMEDIATE")
+            try:
+                yield self.conn
+            except BaseException:
+                try:
+                    self.conn.execute("ROLLBACK")
+                except sqlite3.Error:
+                    pass
+                raise
+            else:
+                self.conn.execute("COMMIT")
 
     def journal_mode(self) -> str:
         with self._lock:

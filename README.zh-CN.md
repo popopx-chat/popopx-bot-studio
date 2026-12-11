@@ -17,7 +17,7 @@
   `/usr/local/bin/popopx-cli`，或用 `--no-node-download` 完全跳过。
 - 模型零下载：`needle3.cact`（33.7 MiB，<50 MB）随仓库内置，加载前做 SHA-256 完整性校验，
   部署启动后即刻可用；没有 C 运行时或 SDK 时自动退回本仓自带的确定性抽取器（第 5 节）。
-- 自检门禁：`python3 -m app.main --self-test` → **41 组 / 13444 条真实断言 / 0 失败 / 约 29 秒 / 退出码 0**，
+- 自检门禁：`python3 -m app.main --self-test` → **43 组 / 13578 条真实断言 / 0 失败 / 约 34 秒 / 退出码 0**，
   只依赖 `studio/tests/fake_popopx_cli.py`（同样讲真协议、且把 profile 存在 `bot_chat.db` 里的有状态替身），不联网、不连 SMP。
 - PAP v1 生态调用：以签名信封调用 `popopx-service-suite` 的调度/网关能力，并把重型推理、媒体
   任务派发到局域网 `popopx-mac-node`（配置或 mDNS 发现，节点公钥仍必须钉扎）——
@@ -213,6 +213,17 @@ Bot 控制端口不对外发布，源码卷只读挂载，状态存命名卷 `st
 `send` `contacts` `groups` `rules` `routing` `start` `stop` `restart`）`rules/{id}`
 `rules/preview` `routing/{id}` `routing/preview` `plugins` `plugins/{id}` `presets` `logs` `updates`
 `backup/export` `backup/import` `backups` `config` `i18n/parity`。
+
+跨产品任务面（E1–E3）：`/api/admin/tasks`（创建/列表/详情，`stats`、`outbox`、
+`outbox/drain`、`sweep`，以及单任务 `approve` `reject` `revoke` `cancel`
+`confirm-cancel` `dispatch`）、`/api/admin/nodes`（`register` `discover` `trust`
+`heartbeat` `revoke`）与 `/api/admin/services`（`trust` `rotate` `revoke`），外加两条
+签名自证的机器回调 `POST /api/pap/v1/tasks/node-callback` 与
+`POST /api/pap/v1/tasks/suite-callback`（不读管理令牌）。审批以 Ed25519 绑定任务
+权限范围；Chat 确认卡片为 `popopx.taskcard.v1`，回执沿用既有
+`::CB::ppxok/ppxno` 通道。两套 PAP v1 信封在代码层保持物理隔离；详见
+`docs/engineering/TASK-LIFECYCLE.md` 与 E1/E2/E3 文档。
+
 `qrcode` 与 `qr.png` 默认返回 `https://popopx.chat/i/v1/<Base64URL密文>` 隐私封装邀请链接
 （HKDF-SHA256 + ChaCha20-Poly1305，隐藏真实 SMP 节点域名；密钥参数
 IKM/salt/info/AAD 与 `popopx-service-suite` 的 `opaque_invite_codec.py @ a6c1632`
@@ -619,7 +630,9 @@ cd studio
 | `p3_engineering` | 174 | P3 工程化：多阶段容器契约、配置加固（掩码、生产环境弱令牌拒绝）、`/health` `/ready` 语义、真实 CLI 备份/恢复往返（0600/完整性/保留策略/拒绝降级）、审计操作者指纹与工作流/工具审计行、文档契约 |
 | `pap_eco` | 223 | Service Suite PAP v1 逐字节向量（canonical JSON、签名前像、Ed25519、§4.1 签名）、信封拒绝码、URL 策略、注入传输的 register/dispatch/task/callback；Mac Node `field=value` 签名体、12 键任务信封、钉钥回调与 ±120 s/重放/结果白名单；mDNS 报文解码（压缩指针、畸形包）与派发端 nonce 单次消费、0600 挂起/结果文件与审计字段名；管理端/机器端路由鉴权与拒绝路径 |
 | `auto_update` | 225 | 版本/预发布排序、`SHA256SUMS` 形状、分离签名轮换/篡改、URL 白名单与 ≤4 次校验重定向、tar 解包攻击（绝对路径/`..`/链接/设备/前缀不符/VERSION 与清单不符、setuid 剥离）、check/prepare 失败清理 staging、两次 rename 的热替换保留 `.env/.venv/var/dist`、重启失败回滚、`recover_on_start` 全相位，以及真实 `sign-release-asset.py` CLI（0600 keygen、拒绝覆盖、env seed、verify/篡改/错钥） |
-| 合计 | **13444** | 41/41 组 0 失败，退出码 0 |
+| `task_lifecycle` | 63 | 非法跃迁与终态锁（已拒绝/过期/吊销不再回到执行链）、幂等键、Ed25519 绑定审批（异种子/篡改范围/目标集不符/过期/撤销/一次性）、事务 Outbox 离线补发与退避、回调幂等，以及全账本列的零明文审计普查 |
+| `eco_adapters` | 71 | mDNS 候选保持 `DISCOVERED` 直至指纹钉扎信任、派发前 SSRF 重验、PAP Node 信封/回调验签（±120 秒时间窗与持久化 nonce）、Service Suite 数据最小化（正文键拒收、密钥掩码、穿越引用拒绝）与密钥轮换/吊销、任务卡片与 `::CB::ppxok/ppxno` 审批回执 |
+| 合计 | **13578** | 43/43 组 0 失败，退出码 0 |
 
 ## 11. 运维与安全注意
 

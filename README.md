@@ -22,8 +22,8 @@ account and no e-mail address.
 - Zero model downloads: `needle3.cact` (33.7 MiB, under 50 MB) ships inside the repository, is
   SHA-256 verified before loading, and is usable the moment the service starts. Without a C
   runtime or SDK the runtime falls back to the deterministic extractor in this repo (section 5).
-- Self-test gate: `python3 -m app.main --self-test` → **41 groups / 13444 real assertions /
-  0 failures / ~29 s / exit code 0**. It only needs `studio/tests/fake_popopx_cli.py`
+- Self-test gate: `python3 -m app.main --self-test` → **43 groups / 13578 real assertions /
+  0 failures / ~34 s / exit code 0**. It only needs `studio/tests/fake_popopx_cli.py`
   (a local stand-in that speaks the same wire protocol and keeps profiles in `bot_chat.db`,
   so it survives a restart like the real CLI) — no network, no SMP server.
 - PAP v1 eco calls: signed envelopes call the `popopx-service-suite` scheduler/gateway and
@@ -241,6 +241,17 @@ Admin API, prefix `/api/admin`: `session` `overview` `bots` `bots/{id}` (plus
 `qrcode` `qr.png` `send` `contacts` `groups` `rules` `routing` `start` `stop` `restart`)
 `rules/{id}` `rules/preview` `routing/{id}` `routing/preview` `plugins` `plugins/{id}`
 `presets` `logs` `updates` `backup/export` `backup/import` `backups` `config` `i18n/parity`.
+
+Cross-product task plane (E1–E3): `/api/admin/tasks` (create/list/detail, `stats`,
+`outbox`, `outbox/drain`, `sweep`, and per-task `approve` `reject` `revoke` `cancel`
+`confirm-cancel` `dispatch`), `/api/admin/nodes` (`register` `discover` `trust`
+`heartbeat` `revoke`) and `/api/admin/services` (`trust` `rotate` `revoke`), plus two
+signature-verified machine callbacks — `POST /api/pap/v1/tasks/node-callback` and
+`POST /api/pap/v1/tasks/suite-callback` (they never read the admin token). Approvals are
+Ed25519-bound to the task scope; the Chat confirmation card is `popopx.taskcard.v1` over
+the existing `::CB::ppxok/ppxno` channel. The two PAP v1 envelopes remain physically
+separate; see `docs/engineering/TASK-LIFECYCLE.md` and the E1/E2/E3 documents.
+
 `qrcode` and `qr.png` return an opaque `https://popopx.chat/i/v1/<Base64URL ciphertext>` invite
 link by default (HKDF-SHA256 + ChaCha20-Poly1305, hiding the real SMP node hostnames;
 the IKM/salt/info/AAD parameters match `popopx-service-suite`'s
@@ -737,7 +748,9 @@ cd studio
 | `p3_engineering` | 174 | P3 engineering: multi-stage container contract, config hardening (masking, production secrets), `/health` `/ready` semantics, real CLI backup/restore roundtrip with 0600/integrity/retention/downgrade refusal, audit operator fingerprint and workflow/tool audit rows, and the documentation contracts |
 | `pap_eco` | 223 | Service Suite PAP v1 vectors byte-for-byte (canonical JSON, signing preimage, Ed25519, §4.1 signature), envelope rejection codes, URL policy, injected-transport register/dispatch/task/callback; Mac Node `field=value` signing body, 12-key task envelope, pinned-key callback with ±120 s/replay/result whitelist; mDNS wire decoding (compression pointers, malformed packets) and the dispatcher's nonce single-use, 0600 pending/result files and audit field names; admin/machine route auth and rejection paths |
 | `auto_update` | 225 | semver/pre-release ordering, `SHA256SUMS` shape, detached signature rotation/tamper, URL allowlist with ≤4 validated redirects, tar extraction attacks (absolute/`..`/links/devices/wrong prefix/VERSION and manifest mismatches, setuid stripped), check/prepare failures that clean staging, two-rename apply with preserved `.env/.venv/var/dist`, restart-failure rollback, every `recover_on_start` phase, and the real `sign-release-asset.py` CLI (0600 keygen, refuse-overwrite, env seed, verify/tamper/wrong key) |
-| total | **13444** | 41/41 groups, 0 failures, exit code 0 |
+| `task_lifecycle` | 63 | illegal transitions and terminal locks (rejected/expired/revoked never re-enter the run chain), idempotency keys, Ed25519-bound approvals (wrong seed/tampered scope/wrong target set/expired/revoked/single-use), transactional outbox with offline retry and backoff, callback idempotency, and a zero-plaintext audit sweep over every ledger column |
+| `eco_adapters` | 71 | mDNS candidates stay `DISCOVERED` until a fingerprint-pinned trust, SSRF re-checks before dispatch, PAP Node envelope/callback verification with ±120 s window and persistent nonces, Service Suite data minimization (body keys refused, secrets masked, traversal refs refused) plus key rotation/revocation, and task cards with `::CB::ppxok/ppxno` approval receipts |
+| total | **13578** | 43/43 groups, 0 failures, exit code 0 |
 
 ## 11. Operations and security notes
 

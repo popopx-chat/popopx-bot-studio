@@ -186,7 +186,7 @@ def _check_query_token_and_csrf(t: SelfTest, h: Harness) -> None:
 # ----------------------------------------------------------------------- P0-03
 def _check_secret_storage(t: SelfTest, h: Harness) -> None:
     t.section("hardening:secret-storage")
-    t.eq("账本 schema 版本", SCHEMA_VERSION, 15)
+    t.eq("账本 schema 版本", SCHEMA_VERSION, 16)
     stack = h.stack(tag="hardeningsecrets")
     db = stack.db
     bot = db.create_bot("sealedbot", 5386)

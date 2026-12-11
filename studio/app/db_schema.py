@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from typing import Tuple
 
-SCHEMA_VERSION = 15
+SCHEMA_VERSION = 16
 
 MIGRATIONS: Tuple[Tuple[int, str, Tuple[str, ...]], ...] = (
     (
@@ -682,6 +682,164 @@ MIGRATIONS: Tuple[Tuple[int, str, Tuple[str, ...]], ...] = (
         (
             "ALTER TABLE admin_audit_logs ADD COLUMN actor TEXT NOT NULL DEFAULT ''",
             "CREATE INDEX IF NOT EXISTS idx_admin_audit_actor_ts ON admin_audit_logs (actor, ts)",
+        ),
+    ),
+    (
+        16,
+        "统一任务生命周期：16 态任务、持久化审批、事务 Outbox、任务审计、"
+        "回调幂等表、信封 nonce 表、Mac Node / Service Suite 身份注册表",
+        (
+            """
+            CREATE TABLE IF NOT EXISTS lifecycle_tasks (
+                task_id TEXT PRIMARY KEY,
+                idempotency_key TEXT NOT NULL UNIQUE,
+                channel TEXT NOT NULL CHECK (channel IN ('node','suite','chat','internal')),
+                capability TEXT NOT NULL,
+                capability_tier TEXT NOT NULL DEFAULT '',
+                status TEXT NOT NULL CHECK (status IN
+                    ('CREATED','VALIDATING','PENDING_APPROVAL','APPROVED','REJECTED',
+                     'QUEUED','DISPATCHING','ACCEPTED','RUNNING','CALLBACK_PENDING',
+                     'SUCCEEDED','FAILED','CANCEL_REQUESTED','CANCELLED','EXPIRED','REVOKED')),
+                approval_required INTEGER NOT NULL DEFAULT 1,
+                owner_identity TEXT NOT NULL DEFAULT '',
+                target TEXT NOT NULL DEFAULT '',
+                scope_json TEXT NOT NULL DEFAULT '{}',
+                request_json TEXT NOT NULL DEFAULT '{}',
+                request_sha256 TEXT NOT NULL DEFAULT '',
+                result_json TEXT NOT NULL DEFAULT '',
+                error_code TEXT NOT NULL DEFAULT '',
+                detail TEXT NOT NULL DEFAULT '',
+                expires_at REAL NOT NULL DEFAULT 0,
+                created_at REAL NOT NULL,
+                updated_at REAL NOT NULL,
+                approved_at REAL NOT NULL DEFAULT 0,
+                dispatched_at REAL NOT NULL DEFAULT 0,
+                accepted_at REAL NOT NULL DEFAULT 0,
+                finished_at REAL NOT NULL DEFAULT 0
+            )
+            """,
+            "CREATE INDEX IF NOT EXISTS idx_lifecycle_tasks_status "
+            "ON lifecycle_tasks (status, updated_at)",
+            "CREATE INDEX IF NOT EXISTS idx_lifecycle_tasks_channel "
+            "ON lifecycle_tasks (channel, status)",
+            "CREATE INDEX IF NOT EXISTS idx_lifecycle_tasks_owner "
+            "ON lifecycle_tasks (owner_identity, created_at)",
+            """
+            CREATE TABLE IF NOT EXISTS task_approvals (
+                approval_id TEXT PRIMARY KEY,
+                task_id TEXT NOT NULL,
+                approver_identity TEXT NOT NULL,
+                capability TEXT NOT NULL,
+                scope_json TEXT NOT NULL DEFAULT '{}',
+                one_time INTEGER NOT NULL DEFAULT 1,
+                revocable INTEGER NOT NULL DEFAULT 1,
+                status TEXT NOT NULL CHECK (status IN ('granted','consumed','revoked','expired')),
+                binding_sha256 TEXT NOT NULL DEFAULT '',
+                signature TEXT NOT NULL DEFAULT '',
+                granted_at REAL NOT NULL,
+                expires_at REAL NOT NULL,
+                consumed_at REAL NOT NULL DEFAULT 0,
+                revoked_at REAL NOT NULL DEFAULT 0,
+                revoke_reason TEXT NOT NULL DEFAULT ''
+            )
+            """,
+            "CREATE INDEX IF NOT EXISTS idx_task_approvals_task "
+            "ON task_approvals (task_id, status)",
+            """
+            CREATE TABLE IF NOT EXISTS task_outbox (
+                event_id INTEGER PRIMARY KEY AUTOINCREMENT,
+                task_id TEXT NOT NULL,
+                event_type TEXT NOT NULL,
+                payload_json TEXT NOT NULL DEFAULT '{}',
+                status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending','acked','dead')),
+                attempts INTEGER NOT NULL DEFAULT 0,
+                next_attempt_at REAL NOT NULL DEFAULT 0,
+                dedupe_key TEXT NOT NULL UNIQUE,
+                created_at REAL NOT NULL,
+                acked_at REAL NOT NULL DEFAULT 0,
+                last_error TEXT NOT NULL DEFAULT ''
+            )
+            """,
+            "CREATE INDEX IF NOT EXISTS idx_task_outbox_due "
+            "ON task_outbox (status, next_attempt_at)",
+            """
+            CREATE TABLE IF NOT EXISTS task_audit (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                task_id TEXT NOT NULL,
+                channel TEXT NOT NULL DEFAULT '',
+                capability TEXT NOT NULL DEFAULT '',
+                actor TEXT NOT NULL DEFAULT '',
+                from_status TEXT NOT NULL DEFAULT '',
+                to_status TEXT NOT NULL DEFAULT '',
+                verdict TEXT NOT NULL DEFAULT 'transition',
+                detail_code TEXT NOT NULL DEFAULT '',
+                ts REAL NOT NULL
+            )
+            """,
+            "CREATE INDEX IF NOT EXISTS idx_task_audit_task ON task_audit (task_id, ts)",
+            "CREATE INDEX IF NOT EXISTS idx_task_audit_verdict ON task_audit (verdict, ts)",
+            """
+            CREATE TABLE IF NOT EXISTS task_callback_seen (
+                task_id TEXT NOT NULL,
+                dedupe_id TEXT NOT NULL,
+                channel TEXT NOT NULL DEFAULT '',
+                seen_at REAL NOT NULL,
+                PRIMARY KEY (task_id, dedupe_id)
+            )
+            """,
+            """
+            CREATE TABLE IF NOT EXISTS task_nonces (
+                source TEXT NOT NULL,
+                nonce TEXT NOT NULL,
+                expires_at REAL NOT NULL,
+                seen_at REAL NOT NULL,
+                PRIMARY KEY (source, nonce)
+            )
+            """,
+            "CREATE INDEX IF NOT EXISTS idx_task_nonces_expiry ON task_nonces (expires_at)",
+            """
+            CREATE TABLE IF NOT EXISTS pap_nodes (
+                node_id TEXT PRIMARY KEY,
+                base_url TEXT NOT NULL DEFAULT '',
+                public_key TEXT NOT NULL DEFAULT '',
+                key_fingerprint TEXT NOT NULL DEFAULT '',
+                status TEXT NOT NULL CHECK (status IN
+                    ('DISCOVERED','TRUSTED','READY','BUSY','OFFLINE','REVOKED')),
+                capabilities_json TEXT NOT NULL DEFAULT '[]',
+                source TEXT NOT NULL DEFAULT 'mdns',
+                note TEXT NOT NULL DEFAULT '',
+                discovered_at REAL NOT NULL DEFAULT 0,
+                trusted_at REAL NOT NULL DEFAULT 0,
+                last_seen_at REAL NOT NULL DEFAULT 0,
+                updated_at REAL NOT NULL
+            )
+            """,
+            "CREATE INDEX IF NOT EXISTS idx_pap_nodes_status ON pap_nodes (status, updated_at)",
+            """
+            CREATE TABLE IF NOT EXISTS pap_services (
+                service_id TEXT PRIMARY KEY,
+                public_key TEXT NOT NULL DEFAULT '',
+                key_fingerprint TEXT NOT NULL DEFAULT '',
+                status TEXT NOT NULL CHECK (status IN ('trusted','rotated','revoked')),
+                note TEXT NOT NULL DEFAULT '',
+                created_at REAL NOT NULL,
+                updated_at REAL NOT NULL
+            )
+            """,
+            """
+            CREATE TABLE IF NOT EXISTS pap_service_keys (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                service_id TEXT NOT NULL,
+                public_key TEXT NOT NULL,
+                key_fingerprint TEXT NOT NULL,
+                status TEXT NOT NULL CHECK (status IN ('active','retired')),
+                added_at REAL NOT NULL,
+                retired_at REAL NOT NULL DEFAULT 0,
+                UNIQUE (service_id, public_key)
+            )
+            """,
+            "CREATE INDEX IF NOT EXISTS idx_pap_service_keys_service "
+            "ON pap_service_keys (service_id, status)",
         ),
     ),
 )

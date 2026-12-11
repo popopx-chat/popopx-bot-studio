@@ -90,6 +90,13 @@ class EcoDispatcher:
             self._node = PapNodeClient.from_settings(self.settings)
         return self._node
 
+    # 供任务生命周期适配器复用同一份延迟构造的客户端（装配期仍不建 socket）。
+    def suite_client(self) -> PapSuiteClient:
+        return self._suite_client()
+
+    def node_client(self) -> PapNodeClient:
+        return self._node_client()
+
     def _write_json(self, path: Path, payload: Mapping[str, Any]) -> None:
         self._ensure_dir(path.parent)
         tmp = path.with_suffix(path.suffix + ".tmp")
