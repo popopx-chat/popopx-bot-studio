@@ -34,6 +34,11 @@ POPOPX Bot Studio 是一个**单操作者、本机优先**的控制面：一个 
   计数为进程内滑动窗口；多 worker/多实例部署各自计数。
 - 入站 Webhook 限流：每（平台, Bot, 来源 IP）每 60 秒 300 次
   （`STUDIO_WEBHOOK_RATE_LIMIT` / `STUDIO_WEBHOOK_RATE_WINDOW`）。
+- 机器路由不读管理令牌，凭**签名自证**：`/api/pap/v1/bot/tasks`（可信来源表）、
+  `/api/pap/v1/node/callback` 与 `/api/pap/v1/tasks/node-callback`（钉扎公钥 +
+  ±120 s 时间窗 + `message_id` 持久化重放表）、`/api/pap/v1/tasks/suite-callback`
+  （登记键验签 + nonce 持久化重放表 + `pap.callback` 能力归一）。全部按来源限流，
+  验签失败返回 401 且不改变任何任务状态。
 
 ## 3. 敏感配置与密钥卫生
 
@@ -62,6 +67,18 @@ POPOPX Bot Studio 是一个**单操作者、本机优先**的控制面：一个 
   不能复活 `capp_t` 范围之外的调用（取交集语义）。
 - 工具输出进入消息管线前剥离零宽/ANSI/双向覆盖字符，并中和伪造的
   `::POPOPX_SYS::` / `::POPOPX_AGENT::` / `::CB::` 帧。
+- 统一任务账本（E1–E3）：审批是 Ed25519 **密码学绑定**（域前缀
+  `b"popopx.task-approval.v1\n"`，绑定 task/capability/owner/目标公钥指纹/有效期），
+  scope 任一字段漂移即 `approval_scope_mismatch`；一次性审批只在 `DISPATCHING`
+  消费。审批种子由服务端主种子派生，不经 API、不出现在任何响应。
+- Mac Node：mDNS 只产生候选，信任必须经管理路由以指纹钉扎；每次派发前重跑
+  `validate_node_url`（私网需显式放行 + 钉扎公钥，域名仅私网 IP 字面量）；
+  回调验签使用**钉扎公钥**而非信封自称的 `sender_key`。
+- Service Suite：出站载荷唯一构造入口 `sanitize_suite_payload`——正文类键名直接
+  拒收（不是掩码），密钥类键名值替换为 `***`，仅接受标量、总量 ≤64 KiB；
+  服务密钥支持轮换（双钥窗口）与吊销，吊销对入站/回调立即生效。
+- Chat 卡片：`popopx.taskcard.v1` 不含任务正文；`::CB::ppxok/ppxno` 回执的审批人
+  身份由 Chat 端到端会话给出，桥接层不信任按钮自报；错身份 403、重放幂等。
 
 ## 5. 审计与保留策略
 
@@ -76,6 +93,10 @@ POPOPX Bot Studio 是一个**单操作者、本机优先**的控制面：一个 
    验签失败、提案、撤销、卡片投递等，载荷为零泄漏投影。
 3. `tool_loop_events`（敏感工具执行）：`decision` / `approval` / `tool_result`
    只落能力名、目标摘要与 SHA-256，不落文件内容或命令输出原文。
+4. `task_audit`（统一任务账本）：只落状态迁移对、十类 `verdict`、原因码与
+   ≤128 字符摘要；Outbox 事件载荷走 `EVENT_PAYLOAD_KEYS` 白名单（无正文字段）。
+   自检含全库列 canary 扫描：聊天正文、API key、审批种子注入后断言零命中
+   （仅 `lifecycle_tasks.request_json` 承载任务请求本身，属业务数据）。
 
 登录成功/失败、就绪探针失败走结构化安全日志（logger `popopx.security`），
 **不写业务审计表**：失败请求没有可归属的操作者。

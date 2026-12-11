@@ -168,9 +168,32 @@ hub 不做发现、也不做加密：payload 在 hub 是明文，因此调用方
 `application/json` 强制）：
 
 - `POST /api/pap/v1/bot/tasks`：hub 入站任务，签名自证 + 可信来源表；
-- `POST /api/pap/v1/node/callback`：Mac Node 回调，钉扎公钥 + 时间窗 + 重放表。
+- `POST /api/pap/v1/node/callback`：Mac Node 回调，钉扎公钥 + 时间窗 + 重放表；
+- `POST /api/pap/v1/tasks/node-callback`：**任务账本**的节点回调（body
+  `{"node_id", "callback"}`；钉扎公钥验签 + ±120 s 时间窗 + `message_id` 持久化
+  重放表），记账到统一任务状态机；
+- `POST /api/pap/v1/tasks/suite-callback`：**任务账本**的 Suite 回调（body
+  `{"service_id", "callback"}`；9 键信封验签 + `pap.callback` 能力归一 + nonce
+  持久化重放表），记账到统一任务状态机。
 
-## 5. 已验证与未验证
+任务账本路由与上文 legacy 路由**并行存在**：legacy 路由保持原有语义不变，
+新路由只做「验签通过后的状态记账」，不改变任何信封或签名字节。
+
+## 5. 任务集成面（统一编排）
+
+跨产品的任务（Node / Suite）可走统一的 16 态任务账本；内部模型只负责编排与
+审批，出站传输仍分别经 `PAPNodeAdapter` / `PAPSuiteAdapter` 按本文两套原协议
+封包（绝不复用对方的签名算法）。管理路由位于 `/api/admin/tasks/*`、
+`/api/admin/nodes/*`、`/api/admin/services/*`（管理令牌；legacy
+`/api/admin/pap/*` 不变）。审批为 Ed25519 密码学绑定（域前缀
+`popopx.task-approval.v1`），Chat 端确认卡片为 `popopx.taskcard.v1`，
+回执沿用 `::CB::ppxok/ppxno_<task_id>`。细节见
+[`docs/engineering/TASK-LIFECYCLE.md`](engineering/TASK-LIFECYCLE.md)、
+[`E1-MAC-NODE.md`](engineering/E1-MAC-NODE.md)、
+[`E2-SERVICE-SUITE.md`](engineering/E2-SERVICE-SUITE.md)、
+[`E3-CHAT-INTEGRATION.md`](engineering/E3-CHAT-INTEGRATION.md)。
+
+## 6. 已验证与未验证
 
 已验证（离线自检 `pap_eco` 223 条断言 + 真实 CLI 签发）：规范 §4.1 向量
 逐字节一致、信封拒绝码、URL 策略、注入 transport 的注册/派发/回执全链、

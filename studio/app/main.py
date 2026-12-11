@@ -97,9 +97,13 @@ from . import workflow_admin
 from .agent_runtime import AgentRuntime, PLUGIN_ID as AGENT_PLUGIN_ID, build_sender
 from .agent_versioning import AgentVersioner, add_version_routes
 from .auto_update import AutoUpdater, UpdateError
+from .chat_task_cards import TaskChatBridge
 from .eco_admin import add_eco_routes
 from .eco_dispatcher import EcoDispatcher
 from .field_crypto import FieldCryptoError, cipher_from_settings
+from .mac_node_registry import CallbackVerifier, MacNodeRegistry, PAPNodeAdapter
+from .suite_registry import PAPSuiteAdapter, ServiceRegistry
+from .task_lifecycle import ApprovalService, TaskOrchestrator, derive_approval_seed
 from .provider_registry import ProviderRegistry, add_provider_routes
 from .session_replay import add_replay_routes
 from .tool_loop import ToolLoopEngine
@@ -259,6 +263,13 @@ class StudioStack:
     pap: Optional[EcoDispatcher] = None
     updates: Optional[AutoUpdater] = None
     update_cycle: Optional[asyncio.Task] = None
+    taskbus: Optional[TaskOrchestrator] = None
+    nodes: Optional[MacNodeRegistry] = None
+    suite_registry: Optional[ServiceRegistry] = None
+    node_verifier: Optional[CallbackVerifier] = None
+    node_adapter: Optional[PAPNodeAdapter] = None
+    suite_adapter: Optional[PAPSuiteAdapter] = None
+    chat_tasks: Optional[TaskChatBridge] = None
 
     async def start(self, *, spawn: bool = True) -> Dict[str, Any]:
         self._recover_update()
@@ -420,6 +431,37 @@ def build_stack(
     # 生态调用与自更新：两者都只在被调用时构造客户端，装配阶段不建 socket、不读密钥。
     stack.pap = EcoDispatcher(conf, ledger)
     stack.updates = AutoUpdater.from_settings(conf)
+    # 统一任务生命周期：审批签名钥由根种子派生（域分离），装配期不读密钥文件。
+    taskbus = TaskOrchestrator(
+        ledger,
+        approvals=ApprovalService(
+            ledger, seed_provider=lambda: derive_approval_seed(conf.ensure_eco_secret())
+        ),
+    )
+    nodes = MacNodeRegistry(ledger)
+    suite_registry = ServiceRegistry(ledger)
+    node_verifier = CallbackVerifier(nodes, nonce_guard=taskbus.guard_nonce)
+    callback_base = str(conf.eco_callback_base_url or "").rstrip("/")
+    node_adapter = PAPNodeAdapter(
+        nodes,
+        sender=str(conf.eco_agent_id or ""),
+        seed_provider=conf.ensure_eco_secret,
+        token_provider=lambda: str(conf.eco_node_token or ""),
+        callback_url=callback_base + "/api/pap/v1/tasks/node-callback" if callback_base else "",
+        allow_private=bool(conf.eco_node_allow_private),
+    )
+    suite_adapter = PAPSuiteAdapter(
+        suite_registry,
+        client_factory=lambda: stack.pap.suite_client() if stack.pap is not None else None,
+        nonce_guard=taskbus.guard_nonce,
+    )
+    stack.taskbus = taskbus
+    stack.nodes = nodes
+    stack.suite_registry = suite_registry
+    stack.node_verifier = node_verifier
+    stack.node_adapter = node_adapter
+    stack.suite_adapter = suite_adapter
+    stack.chat_tasks = TaskChatBridge(taskbus, locale=str(conf.default_locale or "zh"))
     return stack
 
 

@@ -733,7 +733,7 @@ def _check_database(t: SelfTest, h: Harness) -> None:
     t.eq("synchronous 为 NORMAL",
          int(db.conn.execute("PRAGMA synchronous").fetchone()[0]), 1)
     t.eq("重复迁移是幂等的", db.migrate(), [])
-    t.eq("账本 schema 版本", SCHEMA_VERSION, 15)
+    t.eq("账本 schema 版本", SCHEMA_VERSION, 16)
 
     # 注入一条必然失败的迁移：前一条 CREATE TABLE 必须随之回滚。
     probe_path = h.root / "p1_migration_probe.db"
@@ -1255,8 +1255,8 @@ def _check_upgrade_path(t: SelfTest, h: Harness) -> None:
     upgraded = Database(legacy_path)
     try:
         applied = upgraded.migrate()
-        t.eq("12→15 迁移链全部应用", (len(applied), applied[-1] if applied else 0), (3, 15))
-        t.eq("升级后版本为 15", upgraded.schema_version(), 15)
+        t.eq("12→16 迁移链全部应用", (len(applied), applied[-1] if applied else 0), (4, 16))
+        t.eq("升级后版本为 16", upgraded.schema_version(), 16)
         row = upgraded.conn.execute(
             "SELECT name, bot_token, bot_token_hash FROM bots WHERE id = ?",
             ("bot_legacy",),
@@ -1298,7 +1298,7 @@ def _check_upgrade_path(t: SelfTest, h: Harness) -> None:
         t.eq("中断迁移整体回滚：版本停在 12", recovered.schema_version(), 12)
         t.eq("中断迁移的建表没有残留", "p1_kill_probe" in recovered.table_names(), False)
         follow = recovered.migrate()
-        t.eq("中断后可继续迁移到 15", (len(follow), follow[-1] if follow else 0), (3, 15))
+        t.eq("中断后可继续迁移到 16", (len(follow), follow[-1] if follow else 0), (4, 16))
     finally:
         recovered.close()
 
