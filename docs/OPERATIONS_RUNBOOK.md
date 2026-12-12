@@ -8,7 +8,9 @@
 
 1. 一个 `STUDIO_DATA_DIR` 同一时刻只允许一个进程。横向扩容（多副本/多 worker）
    当前不支持，见 §3。
-2. 升级前先备份；降级不受支持。备份/恢复见 §2。
+2. 升级前先备份；降级不受支持。**v1.2.0（schema v15）→ v1.3.0-ready
+   （schema v17）必须先执行 `--backup`；v17 备份不被 v15 程序接受，不能只换
+   程序不换库。** 备份/恢复见 §2。
 3. 审批、取消、派发全部 fail-closed：拿不到授权或状态不明时拒绝，不猜测。
 4. 审计与日志不记录聊天正文、令牌、私钥。导出审计也不要带敏感上下文。
 5. `prompt.md`、`1207upprompt.md` 等运行资产不属于发布物，不要打包、不要提交。
@@ -98,6 +100,16 @@ curl -sS http://127.0.0.1:8090/ready
 程序刚升级而数据库未迁移、或恢复/回滚后版本不一致，都不要强行放流量。
 
 ## 5. 升级路径
+
+> **强制前提：v1.2.0（schema v15）→ v1.3.0-ready（schema v17）**
+>
+> 1. 先停服务（或走在线更新的排空流程），再执行
+>    `cd studio && ../.venv/bin/python -m app.main --backup`，把 JSON 输出
+>    （`path`/`bytes`/`sha256`/`integrity`/`schema_version`）与备份文件一起归档。
+> 2. 本升级**不支持降级**：旧程序不认识 v16/v17 新表，`--restore` 会拒绝高于
+>    自身 schema 的备份；回滚必须同时恢复旧程序与升级前备份（§5.3）。
+> 3. 在线更新生成的 `.pre-update-<version>.bak` 只防自动更新失败，不替代这份
+>    手工冷备份（§2.1）。
 
 ### 5.1 签名在线更新（首选）
 
@@ -231,7 +243,69 @@ curl -sS -H "X-Admin-Token: $STUDIO_ADMIN_TOKEN" \
 - 生产环境保持 `STUDIO_HOST=127.0.0.1` + 反向代理；代理必须覆写
   `X-Forwarded-Proto`，且只让代理访问应用端口。
 
-## 10. 不要做的事
+## 10. Operations Center 六面板与真实 CLI 验收
+
+### 10.1 六面板一句话（用户向）
+
+`/ops` 是只读聚合页，数据接口全部要求管理令牌；面板只输出计数、状态与标识符，
+不显示消息正文、令牌或 Secret 明文。六个面板分别回答：
+
+| 面板 | 一句话 |
+| --- | --- |
+| Bot Fleet | 每个 Bot 的状态、工具授权数与派发作业分布——看“谁在用哪些工具、积压在哪”。 |
+| Workflow Monitor | 草稿/已发布工作流数量、运行按状态计数与等待审批的运行——看“流程卡在审批还是失败”。 |
+| Task Center | 16 态任务计数、Worker 心跳/租约、最近任务与死信（DLQ）——看“任务为什么没动”。 |
+| Integration Center | Chat/Node/Service/ExternalPAP 四条适配器的 `enabled`/`configured`/`reachable`/`last_error` 与 PAP 配置概况——看“哪条外部通道配好、探测过、失败在哪”。 |
+| Security Center | 审批授予/消费/撤销/过期计数、工具授权、Secret/nonce 数量、拒绝事件与最近审计——看“有没有越权或被拒动作”。 |
+| Resource Center | 作业按状态、工作流运行/节点、工具注册、用量与限流计数、PAP 结果、Worker 排空与签名更新状态——看“资源、配额与更新在哪一步”。 |
+
+**`status()` 未探测不等于在线**：面板原样展示适配器的 `reachable`
+（`not_configured` / `unknown` / `ok` / `failed` / `skipped`）。`status()` 是纯读，
+不建 socket；只有在 Integration Center 显式点击探测（或调用
+`POST /api/admin/ops/adapters/probe`）才会发一次 5 秒超时的只读 `probe()`。
+`unknown` / `skipped` / `not_configured` 都不是“已连通”，也不能用来解除 PAP 的
+BLOCKED 状态。
+
+### 10.2 可选：真实 `popopx-cli` 验收（默认离线自检不含）
+
+默认 `python3 -m app.main --self-test` 使用 `studio/tests/fake_popopx_cli.py`：
+它讲同一套本机 WebSocket 协议、把 profile 存在独立 `bot_chat.db`，因此 CI 与离线
+自检**不需要**真实 CLI，也不会下载二进制。真实 CLI 只作为可选手工验收，不进入
+默认 CI，也不能替代 `docs/PAP-V1.md` §7 的 Unblock Criteria。
+
+步骤（使用 staging 数据目录，不要碰生产实例）：
+
+1. 从你信任的来源取得 `popopx-cli`（本仓不捆绑；发行安装脚本从其固定 Release
+   源下载并校验 SHA-256），安装为 `/usr/local/bin/popopx-cli`，或设置
+   `CLI_BIN_PATH` 指向它。先用 `test -x` 或 CLI 自带的版本命令确认可执行。
+2. 先切到独立数据目录，管理令牌只放环境变量（不要用 `--token` 放命令行）：
+   ```bash
+   export STUDIO_DATA_DIR="/tmp/studio-cli-accept-$(date +%s)"
+   export STUDIO_ADMIN_TOKEN="…"
+   ```
+3. 只做配置/依赖体检（不监听端口，也不会启动 CLI）：
+   ```bash
+   cd studio
+   ../.venv/bin/python -m app.main --check
+   ```
+   输出 JSON 里的 `settings.cli_bin_path` 应指向真实二进制；缺依赖或目录问题会
+   以非 0 退出。确认后再启动 staging 实例：
+   ```bash
+   ../.venv/bin/python -m app.main --serve --port 8190
+   ```
+4. 在 `/` 控制台或 `POST /api/admin/bots` 创建一个测试 Bot（`start=true`），确认
+   Bot 进入 running、日志/审计出现 `bot.create` 与生命周期事件，且
+   `BOT_WS_PORT_BASE..BOT_WS_PORT_MAX`（默认 5230–5299）没有冲突。
+5. 发送一条测试消息并等待回执；检查 `/api/admin/audit-logs` 与任务记录，确认
+   消息链路与取消/恢复等本地能力可用。
+6. 停止 staging 实例，归档证据：日期、CLI 版本与二进制 SHA-256、Studio 版本与
+   提交 SHA、Bot/任务 id、通过/失败点；不要保留令牌或聊天正文。
+
+边界：真实 CLI 验收通过只说明“本机 Bot 生命周期与消息链路可用”，不说明
+Telegram/WhatsApp/WeCom、公网模型或 PAP 真机互通可用，也不改变任何 BLOCKED
+状态。
+
+## 11. 不要做的事
 
 - 不要用 `--no-verify`、手工改 `VERSION`、跳过计数门禁来“先发出去”。
 - 不要在服务运行时 `--restore`，也不要删除 `-wal`/`-shm` 后强行启动。

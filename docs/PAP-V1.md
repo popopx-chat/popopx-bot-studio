@@ -7,8 +7,14 @@ Bot Studio 作为**调用端**接入 PAP（POPOPX Agent Protocol）v1，同时�
 
 | 通道 | 对端 | 协议形状 | 本端代码 |
 | --- | --- | --- | --- |
-| Service Suite hub | `popopx-service-suite`（`feat/pap-scheduler`） | 九键 JSON 信封，canonical JSON 签名 | `pap_suite.py` |
-| Mac Node worker | `popopx-mac-node`（`feat/pap-worker`） | 12 键 JSON 信封，`field=value` 文本签名体 | `pap_node.py` |
+| Service Suite hub | `popopx-service-suite`（`main @ 1f9d3e4`，PAP 接收端已合入） | 九键 JSON 信封，canonical JSON 签名 | `pap_suite.py` |
+| Mac Node worker | `popopx-mac-node`（`main @ cb454ef`，PAP 接收端已合入） | 12 键 JSON 信封，`field=value` 文本签名体 | `pap_node.py` |
+
+> 对端状态（2026-12-13 复核）：Service Suite（`main @ 1f9d3e4`）与 Mac Node
+> （`main @ cb454ef`）的 PAP 接收端均已合入各自 `main`。本仓当前唯一阻塞是
+> **跨端真机/实服务往返验收尚未执行**（**BLOCKED**），不是对端缺少接收代码；
+> 协议级自检、注入 transport 与替身进程都不能解除 BLOCKED。验收入口见 §7 与
+> `scripts/verify_pap_interop.py`。
 
 门面是 `eco_dispatcher.py` 的 `EcoDispatcher`：管理路由只写能力名、task_id 与
 结果码到审计，payload/token/正文一律不落账。
@@ -142,13 +148,22 @@ hub 不做发现、也不做加密：payload 在 hub 是明文，因此调用方
 `<data_dir>/pap/{pending,results}/<task_id>.json`，目录 0700、文件 0600，
 写入走临时文件 + `os.replace`。
 
-## 3. 发现
+## 3. 发现与连接
 
-`ECO_NODE_URL` 手工配置是主路径。`ECO_NODE_MDNS=1` 时，
-`POST /api/admin/pap/nodes/discover` 会发一次 2 秒的
+**连接主路径只有一条**：显式配置 `ECO_NODE_URL`（以及 `ECO_NODE_TOKEN`），并在
+`ECO_NODE_PUBKEY` 钉扎节点公钥。派发前会重新校验地址策略与钉扎位；未钉扎的候选
+不会被自动信任，也不会自动建立连接。
+
+`ECO_NODE_MDNS=1` 时，`POST /api/admin/pap/nodes/discover` 才会发一次 2 秒的
 `_popopx._tcp.local` 查询并聚合 PTR/SRV/TXT/A/AAAA 记录（压缩指针有环检测），
-但**只返回候选**：连接前仍要求操作员在配置里钉扎节点公钥；
-`base_url()` 只挑回环或私网地址字面量，`.local` 主机名不直接用于请求。
+但**只返回候选列表**。候选不会自动成为连接：操作员必须手工把选中的节点写进
+`ECO_NODE_URL` 并钉扎 `ECO_NODE_PUBKEY`。`base_url()` 只挑回环或私网地址字面量，
+`.local` 主机名不直接用于请求。
+
+**当前对端不广播**：`popopx-mac-node` 的 `main @ cb454ef`（v1.1.0 草案）源码中
+没有 Bonjour/NWBrowser 广播，因此真实环境里的 `discover()` 只会返回空表（或畸形
+自测记录）。空列表不是配置错误，也不会自动连上任何节点；连接仍以
+`ECO_NODE_URL + 钉扎公钥` 为准。
 
 ## 4. 本端 HTTP 面
 
@@ -215,16 +230,40 @@ pending/result 文件权限与审计字段名；四条平台适配器的独立�
 状态如实展示与一次性探测语义。平台整体设计见
 [`PLATFORM-ARCHITECTURE.md`](PLATFORM-ARCHITECTURE.md)。
 
-**BLOCKED（未做真机互通，不得当作已完成）**：
+**BLOCKED（未做真机/实服务互通，不得当作已完成）**：两端的 PAP 接收端都已合入
+各自的 `main`，阻塞点只剩“还没在真实服务上跑过一次可复现往返”。
 
-- 与真实 `popopx-service-suite` 进程的端到端调用（本仓只有注入 transport 的
-  协议级验证）——需要可达的 hub 地址与 `X-Admin-Token`；
-- 真实 `popopx-mac-node` 的 mDNS 发现：mac-node 当前版本源码里没有任何
-  Bonjour 广播（无 NetService/NWBrowser），`discover()` 只能返回空表；
+- 与真实 `popopx-service-suite` 进程的端到端调用——对端接收端已在
+  `main @ 1f9d3e4`；本仓仍只有注入 transport 的协议级验证，需要可达的 hub 地址
+  与 `X-Admin-Token` 才能做真实 register/dispatch/callback；
+- 真实 `popopx-mac-node` 的 mDNS 发现——对端接收端已在 `main @ cb454ef`，但该
+  版本源码仍没有任何 Bonjour 广播（无 NetService/NWBrowser），`discover()` 只能
+  返回空表；
 - 真实 Mac Node 任务派发与回调闭环——需要节点地址、`X-PPX-Token` 与钉扎公钥。
 
-这些边界在 README 与 CHANGELOG 中同样标注为 BLOCKED；只有拿到真实对端并能
-复现一次成功往返后，才可以把它们改为已验证。
+这些边界在 README 与 CHANGELOG 中同样标注为 BLOCKED；对端已合入接收代码不等于
+互通已完成，只有拿到真实对端并能复现一次成功往返后，才可以把它们改为已验证。
+
+### 6.1 跨产品兼容性与端口/回调路径
+
+下表是 2026-12-13 对三方 `main` 的静态核对结果，**不是互通见证**。三端默认端口
+只是出厂值；远程部署必须经反向代理 + `https`，并满足 §7.1 的传输与脱敏要求。
+
+| 方向 | 本端最低基线 | 对端最低基线 | 对端入口（默认端口） | 回调端点 | 隔离 payload 边界 |
+| --- | --- | --- | --- | --- | --- |
+| Studio → Service Suite hub（register / dispatch / tasks / callback） | `main @ 5116add`（v1.3.0-ready，schema v17；PAP 调用端自 `ad55933` 起；`v1.2.0`/schema v15 无 PAP） | `main @ 1f9d3e4`（PAP 调度器自 `924dba2` 合入；v1.2.0 草案未打 Tag，最新 Tag `v1.1.0` 无 PAP） | `http://127.0.0.1:8080`（`POPOPX_GATEWAY_PORT`）；`POST /api/v1/pap/register`、`/dispatch`、`GET /api/v1/pap/tasks/{task_id}`、`POST /api/v1/pap/callback`；`X-Admin-Token` | hub 回投本端 `ECO_CALLBACK_BASE_URL + /api/pap/v1/bot/tasks`；本端回执走 hub `/api/v1/pap/callback` | 九键 canonical JSON 信封，payload 深度 ≤12、禁浮点、canonical ≤64 KiB；payload 在 hub 是明文，只放引用与短状态 |
+| Studio → Mac Node（派发 + 摘要回调） | 同上 | `main @ cb454ef`（PAP worker 自 `ae8013d`/`43e7a5d` 合入；v1.1.0 草案未打 Tag，最新 Tag `v1.0.3` 无 PAP） | 回环 `http://127.0.0.1:18920`（Web Console 同端口）；`POST /api/pap/v1/tasks`、`/api/pap/v1/registry/tasks`、`GET /api/pap/v1/capabilities`、`/api/pap/v1/status`、`POST /api/pap/v1/registration`；`X-PPX-Token` | 节点回调本端 `ECO_CALLBACK_BASE_URL + /api/pap/v1/node/callback` | 12 键信封；payload 只含 `prompt`/`text`/`model`/`media_base64` 四个字符串键，`prompt`/`text` 各 ≤65,536 字符、canonical ≤8 MiB；回调只带 `output_sha256`/`output_bytes`/`output_characters`/`fields`，永不回传正文 |
+| 任务账本入站（统一 16 态） | 同上 | 同上 | — | `POST /api/pap/v1/tasks/suite-callback`、`POST /api/pap/v1/tasks/node-callback` | 仅在验签通过后记账；不改信封字节、不复用对方签名算法 |
+
+补充：
+
+- Studio 管理面默认 `STUDIO_PORT=8090`；Mac Node 控制台默认回环 `18920`；
+  Service Suite 网关默认 `POPOPX_GATEWAY_PORT=8080`。端口可配置，表中只是出厂值。
+- `ECO_CALLBACK_BASE_URL` 必须是对端可达的地址；对端不在同一台机器时，回环地址
+  不可达，必须用对端可访问的 `https` 地址（§7.1）。
+- 两套信封在代码层物理隔离（`pap_suite.py` / `pap_node.py`），不共享签名字面量；
+  不得把一套信封或签名重编码后发给另一套。`PAP_PROTOCOL_VERSION="pap.v1"` 与产品
+  `VERSION` 解耦，升级产品版本不会自动改变信封字节。
 
 ## 7. 解除 BLOCKED 硬核验收检查表（Unblock Criteria）
 

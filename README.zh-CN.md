@@ -54,9 +54,12 @@ docker compose logs studio | head -40   # 控制台地址 + 一次性管理员�
   取消与恢复——见 [PLATFORM-ARCHITECTURE](./docs/PLATFORM-ARCHITECTURE.md) 与
   [INDEPENDENT-PLATFORM-AUDIT](./docs/INDEPENDENT-PLATFORM-AUDIT.md)。
 - PAP v1 生态调用：以签名信封调用 `popopx-service-suite` 的调度/网关能力，并把重型推理、媒体
-  任务派发到局域网 `popopx-mac-node`（配置或 mDNS 发现，节点公钥仍必须钉扎）——
-  见 [PAP-V1](./docs/PAP-V1.md)。与真实 hub / Mac Node 的在线互通仍标记 **BLOCKED**，
-  直到两个产品在同一次运行里被真正接通。
+  任务派发到局域网 `popopx-mac-node`。连接主路径写死为 **`ECO_NODE_URL` + 钉扎公钥
+  （Pinned Public Key，`ECO_NODE_PUBKEY`）**；mDNS 只提供可选候选列表，当前 Mac Node
+  （`main @ cb454ef`）没有 Bonjour 广播，发现不会自动建立连接——见 [PAP-V1](./docs/PAP-V1.md)。
+  两端的 PAP 接收端均已合入各自 `main`（Service Suite `main @ 1f9d3e4`、Mac Node
+  `main @ cb454ef`）；当前唯一阻塞是一次有记录的真实服务/真机往返（**BLOCKED**），
+  验收入口为 `scripts/verify_pap_interop.py`。
 - 签名自更新：GitHub Release 对 `SHA256SUMS.txt`、`release-manifest.json` 与归档做 Ed25519
   detached 签名；旧更新器执行两次 rename 的目录交换，而 `popopx-studio update` CLI 会先排空
   Worker 租约、物理备份 SQLite、在版本目录间原子切换符号链接、探测 `/healthz`，失败时把版本
