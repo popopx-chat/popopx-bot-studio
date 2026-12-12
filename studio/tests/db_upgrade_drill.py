@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""数据库升级演练 v12 → v16：逐迁移事务、幂等、被打断、备份/WAL/完整性、
+"""数据库升级演练 v12 → v17：逐迁移事务、幂等、被打断、备份/WAL/完整性、
 恢复前副本、恢复回滚、降级拒绝、字段加密密钥托管。
 
 全部使用临时目录里的真实 SQLite 文件，不触碰任何生产账本。
@@ -137,16 +137,16 @@ def main() -> int:
         expect("冷备含 v12 迁移行", list(range(1, 13)), migration_versions(cold))
         expect("冷备含 v12 历史 Bot 行", "drill-v12-token", raw_token(cold, "drill_bot"))
 
-        # ------------------------------------------------ B. 升级 v12 → v16
+        # ------------------------------------------------ B. 升级 v12 → v17
         db = Database(live)
-        applied = db.migrate(target_version=16)
-        expect("升级应用迁移 = [13, 14, 15, 16]", [13, 14, 15, 16], applied)
-        expect("升级后 schema_version=16", 16, db.schema_version())
-        expect("迁移行 1..16 且无重复", list(range(1, 17)), migration_versions(live))
+        applied = db.migrate(target_version=17)
+        expect("升级应用迁移 = [13, 14, 15, 16, 17]", [13, 14, 15, 16, 17], applied)
+        expect("升级后 schema_version=17", 17, db.schema_version())
+        expect("迁移行 1..17 且无重复", list(range(1, 18)), migration_versions(live))
         expect("升级后 Bot 数据完好", "Drill Bot", db.get_bot("bot_drill")["display_name"])
         expect("升级后令牌可读回", token1, db.get_bot("bot_drill")["bot_token"])
         expect("重复 migrate 幂等返回空", [], db.migrate())
-        expect("幂等后迁移行不增", list(range(1, 17)), migration_versions(live))
+        expect("幂等后迁移行不增", list(range(1, 18)), migration_versions(live))
 
         # ---------------------------- C. 迁移被打断：单迁移整体回滚、可重试
         interrupted_path = work / "interrupted.db"
@@ -170,7 +170,7 @@ def main() -> int:
         expect("被打断后版本停在 12", 12, interrupted.schema_version())
         expect("被打断的迁移没有落版本行", list(range(1, 13)), migration_versions(interrupted_path))
         expect("被打断的半张表已回滚", False, "drill_interrupted" in interrupted.table_names())
-        expect("重试应用 [13, 14, 15, 16]", [13, 14, 15, 16], interrupted.migrate())
+        expect("重试应用 [13, 14, 15, 16, 17]", [13, 14, 15, 16, 17], interrupted.migrate())
         expect("重试后无残留半张表", False, "drill_interrupted" in interrupted.table_names())
         interrupted.close()
 
@@ -183,24 +183,24 @@ def main() -> int:
         finally:
             dbmod._MIGRATIONS = real_migrations
         expect("时段之间版本 = 13", 13, staged.schema_version())
-        expect("第二时段续跑 14、15、16", [14, 15, 16], staged.migrate())
+        expect("第二时段续跑 14、15、16、17", [14, 15, 16, 17], staged.migrate())
         staged.close()
 
         # ------------------------------------------------ D. 在线备份（WAL）
         bot2 = db.create_bot("drill_bot2", 19302)
         expect("WAL 旁挂文件存在", True, Path(str(live) + "-wal").exists())
-        bak16 = work / "backup-v16.db"
-        bak_res = backup_database(db, bak16)
-        expect("在线备份 schema 版本 = 16", 16, bak_res["schema_version"])
+        bak17 = work / "backup-v17.db"
+        bak_res = backup_database(db, bak17)
+        expect("在线备份 schema 版本 = 17", 17, bak_res["schema_version"])
         expect("在线备份完整性 ok", "ok", bak_res["integrity"])
-        expect("在线备份自包含（无 -wal 旁挂）", False, Path(str(bak16) + "-wal").exists())
-        conn = sqlite3.connect(f"file:{bak16}?mode=ro", uri=True)
+        expect("在线备份自包含（无 -wal 旁挂）", False, Path(str(bak17) + "-wal").exists())
+        conn = sqlite3.connect(f"file:{bak17}?mode=ro", uri=True)
         try:
             names = {row[0] for row in conn.execute("SELECT name FROM bots").fetchall()}
         finally:
             conn.close()
         expect("备份快照包含 WAL 中最新写入", {"drill_bot", "drill_bot2"}, names)
-        expect_raises("备份拒绝覆盖已存在目标", lambda: backup_database(db, bak16), "拒绝覆盖")
+        expect_raises("备份拒绝覆盖已存在目标", lambda: backup_database(db, bak17), "拒绝覆盖")
         db.close()
 
         # ------------------------------------------------ E. 恢复（回滚路径）
@@ -220,7 +220,7 @@ def main() -> int:
 
         # 旧库前滚：恢复的 v12 可被当前程序再次升级，数据仍在
         rolled = connect(live)
-        expect("恢复后的 v12 可前滚到 16", 16, rolled.schema_version())
+        expect("恢复后的 v12 可前滚到 17", 17, rolled.schema_version())
         expect("前滚后 Bot 数据仍在", "drill_bot", rolled.get_bot("bot_drill")["name"])
         expect("回滚确实丢掉了升级后新增行", None, rolled.get_bot(bot2["id"]))
         rolled.close()
@@ -245,7 +245,7 @@ def main() -> int:
             dbmod.check_integrity = real_check
         expect("回滚后目标字节不变", live_sha_guard, sha256_of(live))
         rolled = connect(live)
-        expect("回滚后仍是 v16", 16, rolled.schema_version())
+        expect("回滚后仍是 v17", 17, rolled.schema_version())
         rolled.close()
 
         # ------------------------------------------------ G. 降级拒绝
@@ -255,7 +255,7 @@ def main() -> int:
         try:
             conn.execute(
                 "INSERT INTO schema_migrations (version, applied_at, description) "
-                "VALUES (17, 0, 'drill future')"
+                "VALUES (18, 0, 'drill future')"
             )
             conn.commit()
         finally:

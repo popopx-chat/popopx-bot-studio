@@ -22,10 +22,18 @@ account and no e-mail address.
 - Zero model downloads: `needle3.cact` (33.7 MiB, under 50 MB) ships inside the repository, is
   SHA-256 verified before loading, and is usable the moment the service starts. Without a C
   runtime or SDK the runtime falls back to the deterministic extractor in this repo (section 5).
-- Self-test gate: `python3 -m app.main --self-test` → **43 groups / 13578 real assertions /
+- Self-test gate: `python3 -m app.main --self-test` → **47 groups / 13885 real assertions /
   0 failures / ~34 s / exit code 0**. It only needs `studio/tests/fake_popopx_cli.py`
   (a local stand-in that speaks the same wire protocol and keeps profiles in `bot_chat.db`,
   so it survives a restart like the real CLI) — no network, no SMP server.
+- Independent agent platform: a unified executor contract (local / provider / MCP / plugin /
+  remote node / external service), one authoritative 16-state task ledger with a
+  lease/heartbeat/backoff/DLQ dispatch worker, a versioned workflow engine (draft → immutable
+  published → run, approvals and checkpoint resume), a tool registry with per-Bot scopes,
+  quotas, rate limits and an encrypted secret vault, and six Operations Center panels.
+  Every external channel is optional; with Chat/Mac Node/Service Suite all offline, local
+  agents still create, run, cancel and recover — [PLATFORM-ARCHITECTURE](./docs/PLATFORM-ARCHITECTURE.md),
+  audit in [INDEPENDENT-PLATFORM-AUDIT](./docs/INDEPENDENT-PLATFORM-AUDIT.md).
 - PAP v1 eco calls: signed envelopes call the `popopx-service-suite` scheduler/gateway and
   dispatch heavy inference/media tasks to a LAN `popopx-mac-node` (config or mDNS discovery,
   the node key must still be pinned) — [PAP-V1](./docs/PAP-V1.md). Live interop with a real
@@ -41,7 +49,9 @@ account and no e-mail address.
   cold bundles), [TROUBLESHOOTING](./docs/TROUBLESHOOTING.md),
   [PLUGIN-DEV](./docs/PLUGIN-DEV.md), [WORKFLOW-DEV](./docs/WORKFLOW-DEV.md),
   [AGENT-TOOL-DEV](./docs/AGENT-TOOL-DEV.md), [PAP-V1](./docs/PAP-V1.md) and
-  [SELF-UPDATE](./docs/SELF-UPDATE.md).
+  [SELF-UPDATE](./docs/SELF-UPDATE.md), plus
+  [PLATFORM-ARCHITECTURE](./docs/PLATFORM-ARCHITECTURE.md) and
+  [INDEPENDENT-PLATFORM-AUDIT](./docs/INDEPENDENT-PLATFORM-AUDIT.md).
 
 ---
 
@@ -54,7 +64,7 @@ browser console / developer clients
 │ POPOPX Bot Studio (Python 3.11 + FastAPI, single process)          │
 │  main.py           routing, auth, lifecycle                                      │
 │  config.py         .env / environment, permission checks (0700·0600)             │
-│  database.py       SQLite (WAL) ledger + schema_migrations (currently v15)        │
+│  database.py       SQLite (WAL) ledger + schema_migrations (currently v17)        │
 │  bot_supervisor.py per-Bot isolated data dir, loopback port, wrapper, backoff    │
 │  ws_protocol.py    line-protocol frames, /_address /_create /_send commands      │
 │  gateway.py        inbound event → rules/router/plugins → outbound send          │
@@ -105,6 +115,17 @@ browser console / developer clients
         │
    http://127.0.0.1:18920  Mac Node: X-PPX-Token, loopback only, non-loopback refused outright
    http(s)://<studio>/book/<one_time_token>  channel B: no session, no cookie, no external assets
+```
+
+Independent platform layer (schema v17):
+
+```
+TaskRuntime → dispatch_jobs (lease · heartbeat · backoff · DLQ · recover)
+            → ExecutorRegistry: local · provider · mcp · plugin · remote_node · external_service
+WorkflowRuntime v2: draft → immutable published → run (versioned, node records, checkpoint)
+ToolRegistry: per-Bot grants · file/domain scope · quotas · rate limits · encrypted vault
+AdapterHub: PAP v1, Chat/Node/Service/ExternalPAP — optional, status() ≠ probe()
+Operations Center: /ops six panels, /api/admin/ops/{panels,trace,adapters,adapters/probe,adapters/toggle}
 ```
 
 Isolation contract (guarded by the `supervisor`, `config`, `install`, `mac_node`,
@@ -708,7 +729,7 @@ cd studio
 | Group | Assertions | Coverage |
 | --- | --- | --- |
 | `config` | 62 | environment parsing, loopback constraint, permission warnings, illegal Mac Node/reasoner endpoints |
-| `database` | 110 | ledger CRUD, migrations v1..v15, soft delete, plugin config, proposal/negotiation/guest tables, workflow and schedule tables |
+| `database` | 110 | ledger CRUD, migrations v1..v17, soft delete, plugin config, proposal/negotiation/guest tables, workflow and schedule tables |
 | `agent_ledger` | 153 | proposal and negotiation state persistence, audit writes, availability cache, idempotency, plus the v7 11-state task rows and the row-by-row v6 mapping (11-state vocabulary, derived `outcome`, `timeout` error-code backfill) |
 | `ws_protocol` | 103 | line-protocol frames, command grammar, probe commands and error-frame wake-ups, errors and timeouts |
 | `supervisor` | 86 | port allocation, isolated dirs, wrapper and first-launch profile name, reconnect backoff |
@@ -741,7 +762,7 @@ cd studio
 | `governance` | 92 | the unified capability gate's per-tool tiers (unknown/write/sensitive denied by default, deny list wins, three-level resource allowlists, single-use `resource_gate` release, loopback network exception); the plugin bus blocks before execution with empty-body denial logs and counters while unrelated plugins keep working; scheduled announcements and runtime cards/receipts are authorized before their direct send as well; Needle intent recognition stays separate from Dispatcher authorization (denials keep the extraction audit and send nothing); rotated/revoked tokens are rejected on the very next request; admin audit covers Bot create/update/delete, plugin config, resource allowlists, workflow saves and token operations, storing field names only and exporting no plaintext secrets, profile values or chat bodies |
 | `agent_tooling` | 221 | controlled multi-step loop: allowlisted reads run automatically, forged frames/zero-width are stripped and the output is wrapped in an untrusted boundary, writes/external sends park for single-use HMAC or Ed25519 receipts with signer TOFU, denial/timeout/explicit red-line termination and a step cap; multi-provider registry: AES-GCM at rest, `****` + last 4, 5xx failover with secret-free audit, loopback/domain probe policy; incrementing version snapshots with audited rollback; correlation replay with zero plaintext and JSON export; field-encryption legacy migration and fail-closed bad ciphertext |
 | `capability_scope` | 102 | capp_t grammar and canonicalisation, fail-closed validation (unknown domain/action, relative paths, `..`, shell metacharacters, length and grant caps), Dispatcher intersection semantics (profile allowlists and `resource_gate` can never revive an out-of-scope call), hard block in the tool loop with no approval card, session scope intersected with the stored scope, resume rejected after the scope was tightened while parked, invalid `capp_t` refused before a run starts, and violation audits carrying only capability and `domain:action` |
-| `release_packaging` | 72 | `VERSION` semver validation and fallback, matching versions from `/api/health` `/healthz` `/api/admin/status` with schema 15, the scope admin routes (401/404/400, canonicalisation, clearing, audit field names), release-script syntax and exec bit, tracked-files-only archive (untracked sentinel, `prompt.md`, caches, keys and database files excluded), manifest file count equal to the archived file count, `SHA256SUMS` re-checked with hashlib, archived VERSION matching the root |
+| `release_packaging` | 72 | `VERSION` semver validation and fallback, matching versions from `/api/health` `/healthz` `/api/admin/status` with schema 17, the scope admin routes (401/404/400, canonicalisation, clearing, audit field names), release-script syntax and exec bit, tracked-files-only archive (untracked sentinel, `prompt.md`, caches, keys and database files excluded), manifest file count equal to the archived file count, `SHA256SUMS` re-checked with hashlib, archived VERSION matching the root |
 | `hardening` | 148 | P0 hardening on real routes and ledger: query-token policy, CSRF, credential encryption at rest, identity boundaries and A2A audit |
 | `p1_hardening` | 305 | P1 hardening on real implementations: Docker non-root/loopback/bundling static contract, ReDoS-safe regex, cron grammar, path sandboxing, command execution limits, SSRF blocking, crash-safe SQLite, tool isolation, approval security and guest portal boundaries |
 | `p2_engineering` | 173 | P2 engineering: sliding-window rate limiting (real 429 + `Retry-After`), tool/workflow reliability, module facades and API contract checks |
@@ -750,7 +771,11 @@ cd studio
 | `auto_update` | 225 | semver/pre-release ordering, `SHA256SUMS` shape, detached signature rotation/tamper, URL allowlist with ≤4 validated redirects, tar extraction attacks (absolute/`..`/links/devices/wrong prefix/VERSION and manifest mismatches, setuid stripped), check/prepare failures that clean staging, two-rename apply with preserved `.env/.venv/var/dist`, restart-failure rollback, every `recover_on_start` phase, and the real `sign-release-asset.py` CLI (0600 keygen, refuse-overwrite, env seed, verify/tamper/wrong key) |
 | `task_lifecycle` | 63 | illegal transitions and terminal locks (rejected/expired/revoked never re-enter the run chain), idempotency keys, Ed25519-bound approvals (wrong seed/tampered scope/wrong target set/expired/revoked/single-use), transactional outbox with offline retry and backoff, callback idempotency, and a zero-plaintext audit sweep over every ledger column |
 | `eco_adapters` | 71 | mDNS candidates stay `DISCOVERED` until a fingerprint-pinned trust, SSRF re-checks before dispatch, PAP Node envelope/callback verification with ±120 s window and persistent nonces, Service Suite data minimization (body keys refused, secrets masked, traversal refs refused) plus key rotation/revocation, and task cards with `::CB::ppxok/ppxno` approval receipts |
-| total | **13578** | 43/43 groups, 0 failures, exit code 0 |
+| `platform_runtime` | 87 | the executor contract exercised end-to-end with `LocalExecutor` plus injected-transport remote fakes (remote receipts are never counted as success, `supports_cancel=False` is reported honestly; provider/mcp/plugin are registered production implementations not driven against real services here), the 16-state task authority, dispatch payload delivery, single consumption of one-time approvals, idempotent duplicate submits, job lease/heartbeat/exponential backoff/max attempts/DLQ/crash recovery, real cancellation with late-result reconciliation, persisted rate limits that survive a restart, and persisted nonce replay rejection across orchestrator instances |
+| `workflow_engine_v2` | 89 | draft → immutable published → rollback, runs record version/inputs/outputs/executor/duration/errors/`trace_id`, per-node records keyed by `(run,node,attempt)`, serial/parallel/condition/bounded loop/subworkflow/data mapping, retry/fallback/catch, approval pause and checkpoint resume, cron bucket dedupe and event triggers, and `tool_denied` instead of `workflow_crashed` |
+| `tool_registry` | 50 | unified tool schema (permissions, timeout, risk level, version), per-Bot grant intersection, file and domain scopes resolved fail-closed, quota and sliding-window rate limits, encrypted per-Bot secret vault with cross-Bot denial, and Ed25519-signed execution receipts |
+| `ops_center` | 81 | the six panels' data shapes (Bot Fleet, Workflow Monitor, Task Center, Integration Center, Security Center, Resource Center), `trace` lookup by `trace_id`/`task_id`/`correlation_id`, adapter enabled/configured/reachable shown truthfully, one-shot probe and toggle semantics, and 401/422 boundaries |
+| total | **13885** | 47/47 groups, 0 failures, exit code 0 |
 
 ## 11. Operations and security notes
 

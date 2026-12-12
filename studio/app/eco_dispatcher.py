@@ -64,12 +64,14 @@ class EcoDispatcher:
         suite: Optional[PapSuiteClient] = None,
         node: Optional[PapNodeClient] = None,
         clock: Optional[Any] = None,
+        nonce_guard: Optional[Any] = None,
     ) -> None:
         self.settings = settings
         self.db = db
         self._suite = suite
         self._node = node
         self._clock = clock or (lambda: int(time.time() * 1000))
+        self.nonce_guard = nonce_guard
         self._suite_nonce_seen: "OrderedDict[tuple, int]" = OrderedDict()
         self.root = Path(settings.data_dir) / "pap"
         self.pending_dir = self.root / "pending"
@@ -192,6 +194,14 @@ class EcoDispatcher:
         return {"ok": True, "idempotent": bool(result.get("idempotent")), "task": result.get("task", {})}
 
     def _guard_nonce(self, source: str, nonce: str, expires_ms: int) -> None:
+        if self.nonce_guard is not None:
+            try:
+                self.nonce_guard(source, nonce, int(expires_ms) / 1000.0 + 300.0)
+            except Exception as exc:  # noqa: BLE001 - 持久防重放拒绝即拒绝
+                code = str(getattr(exc, "code", "") or "replayed_nonce")
+                detail = str(getattr(exc, "detail", "") or "nonce 已消费")
+                raise EcoError(code, detail, status_code=409) from None
+            return
         now = self._clock()
         while self._suite_nonce_seen:
             first_key, first_expiry = next(iter(self._suite_nonce_seen.items()))

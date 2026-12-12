@@ -1,6 +1,6 @@
 """``python3 -m app.main --self-test`` 的全量自检运行器。
 
-分组设计（43 组，按运行顺序；权威清单见文件末尾的 ``SELF_TEST_GROUPS``）：
+分组设计（47 组，按运行顺序；权威清单见文件末尾的 ``SELF_TEST_GROUPS``）：
 配置与权限、SQLite 账本、WebSocket 协议帧、进程监督、开通初始化、规则引擎、
 路由引擎、网关管线、插件总线、预设模板与破冰引导、开发者 Open API、Web 后台、
 i18n 完整性、Web 实时链路、隐私邀请链接、跨 Agent 编排、二维码诊断降级、冷备往返、
@@ -13,7 +13,9 @@ P1 加固（Docker 非 root、ReDoS、Cron、路径、命令执行、SSRF、数�
 P3 工程化（容器、配置、探针、备份恢复、审计与文档，见 ``selftest_p3``）、
 PAP v1 调用端（Service Suite hub 与 Mac Node worker，见 ``selftest_pap_eco``）、
 签名发行与目录交换自更新（见 ``selftest_auto_update``）、
-统一任务生命周期（状态机/审批/Outbox/审计）与生态适配器（节点/服务/卡片，见 ``selftest_tasks``）。
+统一任务生命周期（状态机/审批/Outbox/审计）与生态适配器（节点/服务/卡片，见 ``selftest_tasks``）、
+独立 Agent 平台（统一执行器/派发 Worker、生产工作流引擎、工具注册表与隔离、
+运营中心六面板，见 ``selftest_platform``）。
 
 自检只依赖 ``studio/tests/fake_popopx_cli.py``（一个同样讲真协议的本地替身），
 因此不需要真实的 ``popopx-cli``，也不会连接任何 SMP 服务器。
@@ -4474,7 +4476,7 @@ def group_agent_ledger(test: SelfTest, h: Harness) -> None:
     t = test
     db = h.database("agent_ledger")
 
-    t.eq("账本 schema 版本推进到 16", SCHEMA_VERSION, 16)
+    t.eq("账本 schema 版本推进到 17", SCHEMA_VERSION, 17)
     tables = {row["name"] for row in db.conn.execute(
         "SELECT name FROM sqlite_master WHERE type = 'table'")}
     t.eq("v5 的六张表全部建成", [x for x in AGENT_TABLES if x not in tables], [])
@@ -4484,10 +4486,10 @@ def group_agent_ledger(test: SelfTest, h: Harness) -> None:
         "OR name LIKE 'idx_negot%' OR name LIKE 'idx_cal%')")}
     t.check("v5 建了配套索引", len(indexes) >= 6, str(sorted(indexes)))
     t.eq("重跑迁移不再应用任何版本", db.migrate(target_version=SCHEMA_VERSION), [])
-    t.eq("迁移台账记到 16",
+    t.eq("迁移台账记到 17",
          [r["version"] for r in db.conn.execute(
              "SELECT version FROM schema_migrations ORDER BY version")],
-         [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16])
+         [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17])
     again = {row["name"] for row in db.conn.execute(
         "SELECT name FROM sqlite_master WHERE type = 'table'")}
     t.eq("重跑迁移不会把表建两遍", sorted(again & set(AGENT_TABLES)), sorted(AGENT_TABLES))
@@ -4523,7 +4525,7 @@ def group_agent_ledger(test: SelfTest, h: Harness) -> None:
             (task_id, "th_legacy000001", status, result_json, error_code),
         )
     applied = legacy.migrate()
-    t.eq("迁移只补 v7..v16 十个版本", applied, [7, 8, 9, 10, 11, 12, 13, 14, 15, 16])
+    t.eq("迁移只补 v7..v17 十一个版本", applied, [7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17])
     t.eq("v8 存量 Bot 迁移后保持商业地址",
          legacy.conn.execute(
              "SELECT business_address FROM bots WHERE id = 'bot_legacy0001'"
@@ -7054,6 +7056,10 @@ SELF_TEST_GROUPS: Dict[str, Callable[[SelfTest, Harness], None]] = {
     "auto_update": _external_group("selftest_auto_update", "auto_update"),
     "task_lifecycle": _external_group("selftest_tasks", "task_lifecycle"),
     "eco_adapters": _external_group("selftest_tasks", "eco_adapters"),
+    "platform_runtime": _external_group("selftest_platform", "platform_runtime"),
+    "workflow_engine_v2": _external_group("selftest_platform", "workflow_engine_v2"),
+    "tool_registry": _external_group("selftest_platform", "tool_registry"),
+    "ops_center": _external_group("selftest_platform", "ops_center"),
 }
 
 

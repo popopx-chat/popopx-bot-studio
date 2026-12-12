@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from typing import Tuple
 
-SCHEMA_VERSION = 16
+SCHEMA_VERSION = 17
 
 MIGRATIONS: Tuple[Tuple[int, str, Tuple[str, ...]], ...] = (
     (
@@ -840,6 +840,215 @@ MIGRATIONS: Tuple[Tuple[int, str, Tuple[str, ...]], ...] = (
             """,
             "CREATE INDEX IF NOT EXISTS idx_pap_service_keys_service "
             "ON pap_service_keys (service_id, status)",
+        ),
+    ),
+    (
+        17,
+        "独立 Agent 平台：派发作业 / 工作流版本与运行 / 工具注册表 / Bot 隔离 / 持久限流",
+        (
+            """
+            CREATE TABLE IF NOT EXISTS dispatch_jobs (
+                job_id TEXT PRIMARY KEY,
+                task_id TEXT NOT NULL UNIQUE,
+                executor_kind TEXT NOT NULL DEFAULT 'local',
+                executor_ref TEXT NOT NULL DEFAULT '',
+                payload_json TEXT NOT NULL DEFAULT '{}',
+                status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN
+                    ('pending','leased','accepted','running','succeeded','failed','cancelled','dead')),
+                priority INTEGER NOT NULL DEFAULT 100,
+                attempts INTEGER NOT NULL DEFAULT 0,
+                max_attempts INTEGER NOT NULL DEFAULT 5,
+                lease_owner TEXT NOT NULL DEFAULT '',
+                lease_expires_at REAL NOT NULL DEFAULT 0,
+                heartbeat_at REAL NOT NULL DEFAULT 0,
+                next_attempt_at REAL NOT NULL DEFAULT 0,
+                timeout_seconds REAL NOT NULL DEFAULT 120,
+                cancel_requested INTEGER NOT NULL DEFAULT 0,
+                cancel_receipt TEXT NOT NULL DEFAULT '',
+                handle_ref TEXT NOT NULL DEFAULT '',
+                last_error TEXT NOT NULL DEFAULT '',
+                trace_id TEXT NOT NULL DEFAULT '',
+                correlation_id TEXT NOT NULL DEFAULT '',
+                bot_id TEXT NOT NULL DEFAULT '',
+                created_at REAL NOT NULL,
+                updated_at REAL NOT NULL,
+                accepted_at REAL NOT NULL DEFAULT 0,
+                started_at REAL NOT NULL DEFAULT 0,
+                finished_at REAL NOT NULL DEFAULT 0,
+                dead_at REAL NOT NULL DEFAULT 0
+            )
+            """,
+            "CREATE INDEX IF NOT EXISTS idx_dispatch_jobs_due "
+            "ON dispatch_jobs (status, next_attempt_at, priority)",
+            "CREATE INDEX IF NOT EXISTS idx_dispatch_jobs_task ON dispatch_jobs (task_id)",
+            "CREATE INDEX IF NOT EXISTS idx_dispatch_jobs_lease "
+            "ON dispatch_jobs (status, lease_expires_at)",
+            """
+            CREATE TABLE IF NOT EXISTS dispatch_events (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                job_id TEXT NOT NULL,
+                task_id TEXT NOT NULL DEFAULT '',
+                event TEXT NOT NULL,
+                detail TEXT NOT NULL DEFAULT '',
+                actor TEXT NOT NULL DEFAULT '',
+                ts REAL NOT NULL
+            )
+            """,
+            "CREATE INDEX IF NOT EXISTS idx_dispatch_events_job ON dispatch_events (job_id, ts)",
+            """
+            CREATE TABLE IF NOT EXISTS workflow_drafts (
+                workflow_id TEXT PRIMARY KEY,
+                bot_id TEXT NOT NULL DEFAULT '',
+                name TEXT NOT NULL,
+                description TEXT NOT NULL DEFAULT '',
+                graph_json TEXT NOT NULL DEFAULT '{}',
+                profile_json TEXT NOT NULL DEFAULT '{}',
+                revision INTEGER NOT NULL DEFAULT 1,
+                created_at REAL NOT NULL,
+                updated_at REAL NOT NULL
+            )
+            """,
+            """
+            CREATE TABLE IF NOT EXISTS workflow_versions_v2 (
+                workflow_id TEXT NOT NULL,
+                version INTEGER NOT NULL,
+                digest TEXT NOT NULL,
+                graph_json TEXT NOT NULL,
+                profile_json TEXT NOT NULL DEFAULT '{}',
+                status TEXT NOT NULL DEFAULT 'published'
+                    CHECK (status IN ('published','retired')),
+                note TEXT NOT NULL DEFAULT '',
+                published_at REAL NOT NULL,
+                PRIMARY KEY (workflow_id, version)
+            )
+            """,
+            """
+            CREATE TABLE IF NOT EXISTS workflow_run_records (
+                run_id TEXT PRIMARY KEY,
+                workflow_id TEXT NOT NULL,
+                version INTEGER NOT NULL,
+                bot_id TEXT NOT NULL DEFAULT '',
+                status TEXT NOT NULL CHECK (status IN
+                    ('queued','running','awaiting_approval','succeeded','failed','cancelled')),
+                inputs_json TEXT NOT NULL DEFAULT '{}',
+                checkpoint_json TEXT NOT NULL DEFAULT '{}',
+                output_json TEXT NOT NULL DEFAULT '{}',
+                error_code TEXT NOT NULL DEFAULT '',
+                detail TEXT NOT NULL DEFAULT '',
+                trace_id TEXT NOT NULL DEFAULT '',
+                correlation_id TEXT NOT NULL DEFAULT '',
+                created_at REAL NOT NULL,
+                updated_at REAL NOT NULL,
+                finished_at REAL NOT NULL DEFAULT 0
+            )
+            """,
+            "CREATE INDEX IF NOT EXISTS idx_workflow_run_records_wf "
+            "ON workflow_run_records (workflow_id, created_at)",
+            """
+            CREATE TABLE IF NOT EXISTS workflow_run_nodes (
+                run_id TEXT NOT NULL,
+                node_id TEXT NOT NULL,
+                attempt INTEGER NOT NULL DEFAULT 1,
+                status TEXT NOT NULL,
+                executor TEXT NOT NULL DEFAULT '',
+                input_json TEXT NOT NULL DEFAULT '{}',
+                output_json TEXT NOT NULL DEFAULT '{}',
+                error_code TEXT NOT NULL DEFAULT '',
+                trace_id TEXT NOT NULL DEFAULT '',
+                started_at REAL NOT NULL DEFAULT 0,
+                finished_at REAL NOT NULL DEFAULT 0,
+                PRIMARY KEY (run_id, node_id, attempt)
+            )
+            """,
+            """
+            CREATE TABLE IF NOT EXISTS workflow_trigger_state (
+                workflow_id TEXT NOT NULL,
+                trigger_node TEXT NOT NULL,
+                bucket TEXT NOT NULL,
+                fired_at REAL NOT NULL,
+                run_id TEXT NOT NULL DEFAULT '',
+                PRIMARY KEY (workflow_id, trigger_node, bucket)
+            )
+            """,
+            """
+            CREATE TABLE IF NOT EXISTS tool_registry (
+                tool_id TEXT PRIMARY KEY,
+                name TEXT NOT NULL UNIQUE,
+                description TEXT NOT NULL DEFAULT '',
+                input_schema_json TEXT NOT NULL DEFAULT '{}',
+                output_schema_json TEXT NOT NULL DEFAULT '{}',
+                provider TEXT NOT NULL DEFAULT 'local',
+                execution_target TEXT NOT NULL DEFAULT 'local',
+                permissions_json TEXT NOT NULL DEFAULT '[]',
+                timeout_seconds REAL NOT NULL DEFAULT 30,
+                risk_level TEXT NOT NULL DEFAULT 'low'
+                    CHECK (risk_level IN ('low','medium','high','critical')),
+                version TEXT NOT NULL DEFAULT '1.0.0',
+                enabled INTEGER NOT NULL DEFAULT 1,
+                created_at REAL NOT NULL,
+                updated_at REAL NOT NULL
+            )
+            """,
+            """
+            CREATE TABLE IF NOT EXISTS bot_tool_grants (
+                bot_id TEXT NOT NULL,
+                tool_id TEXT NOT NULL,
+                enabled INTEGER NOT NULL DEFAULT 1,
+                permissions_json TEXT NOT NULL DEFAULT '[]',
+                quota_json TEXT NOT NULL DEFAULT '{}',
+                created_at REAL NOT NULL,
+                updated_at REAL NOT NULL,
+                PRIMARY KEY (bot_id, tool_id)
+            )
+            """,
+            """
+            CREATE TABLE IF NOT EXISTS bot_runtime_policies (
+                bot_id TEXT PRIMARY KEY,
+                file_roots_json TEXT NOT NULL DEFAULT '[]',
+                allowed_domains_json TEXT NOT NULL DEFAULT '[]',
+                rate_limit_json TEXT NOT NULL DEFAULT '{}',
+                resource_quota_json TEXT NOT NULL DEFAULT '{}',
+                updated_at REAL NOT NULL
+            )
+            """,
+            """
+            CREATE TABLE IF NOT EXISTS bot_secrets (
+                bot_id TEXT NOT NULL,
+                secret_name TEXT NOT NULL,
+                ciphertext TEXT NOT NULL,
+                note TEXT NOT NULL DEFAULT '',
+                created_at REAL NOT NULL,
+                updated_at REAL NOT NULL,
+                PRIMARY KEY (bot_id, secret_name)
+            )
+            """,
+            """
+            CREATE TABLE IF NOT EXISTS bot_usage_counters (
+                bot_id TEXT NOT NULL,
+                scope TEXT NOT NULL,
+                window_start REAL NOT NULL,
+                used INTEGER NOT NULL DEFAULT 0,
+                PRIMARY KEY (bot_id, scope, window_start)
+            )
+            """,
+            """
+            CREATE TABLE IF NOT EXISTS platform_rate_hits (
+                scope TEXT NOT NULL,
+                key TEXT NOT NULL,
+                ts REAL NOT NULL
+            )
+            """,
+            "CREATE INDEX IF NOT EXISTS idx_platform_rate_hits "
+            "ON platform_rate_hits (scope, key, ts)",
+            """
+            CREATE TABLE IF NOT EXISTS guest_session_bindings (
+                session_key TEXT PRIMARY KEY,
+                expires_at REAL NOT NULL,
+                updated_at REAL NOT NULL
+            )
+            """,
+            "CREATE INDEX IF NOT EXISTS idx_guest_session_bindings_exp "
+            "ON guest_session_bindings (expires_at)",
         ),
     ),
 )

@@ -67,6 +67,7 @@ from . import ics
 from .config import DEFAULT_HOST, Settings, is_loopback_http_url
 from .database import Database, LedgerError, new_guest_link_id
 from .eco_cards import EcoCardError, EcoLimits, confirmation_card
+from .persistent_state import RateHitStore
 from .i18n import (
     FALLBACK_LOCALE,
     LOCALES,
@@ -398,10 +399,11 @@ class _ClaimLedger:
 
 
 class _RateLimiter:
-    """按 ``(link_id, visitor)`` 键的滑动窗口 + 突发窗口，纯内存。
+    """按 ``(link_id, visitor)`` 键的滑动窗口 + 突发窗口。
 
     门户只绑回环或本机反代，攻击面是一条能被枚举的 URL；这里不追求精确计费，只求
-    「刷不动」，所以 ``max_keys`` 触顶就淘汰最旧键，保证内存不随令牌洪水增长。
+    「刷不动」。传入 ``store`` 时命中历史落在 SQLite（重启不清零，读库失败即拒绝）；
+    不传时保持纯内存，供独立单元测试使用。
     """
 
     def __init__(
@@ -412,18 +414,22 @@ class _RateLimiter:
         burst_seconds: float = RATE_LIMIT_BURST_SECONDS,
         burst_hits: int = RATE_LIMIT_BURST_MESSAGES,
         max_keys: int = RATE_LIMIT_MAX_KEYS,
+        store: Any = None,
     ) -> None:
         self.window_seconds = float(window_seconds)
         self.window_hits = max(1, int(window_hits))
         self.burst_seconds = float(burst_seconds)
         self.burst_hits = max(1, int(burst_hits))
         self.max_keys = max(8, int(max_keys))
+        self._store = store
         self._lock = threading.Lock()
         self._hits: "OrderedDict[str, List[float]]" = OrderedDict()
 
     def hit(self, key: str, now: float) -> float:
         """记录一次命中；返回需要等待的秒数，``0`` 表示放行。"""
         moment = float(now)
+        if self._store is not None:
+            return self._hit_persistent(key, moment)
         horizon = max(self.window_seconds, self.burst_seconds)
         with self._lock:
             stamps = [item for item in self._hits.get(key, []) if moment - item <= horizon]
@@ -444,7 +450,31 @@ class _RateLimiter:
                 self._hits.popitem(last=False)
             return 0.0
 
+    def _hit_persistent(self, key: str, moment: float) -> float:
+        horizon = max(self.window_seconds, self.burst_seconds)
+        try:
+            stamps = self._store.recent("guest", str(key), since=moment - horizon, now=moment)
+        except Exception:  # noqa: BLE001 - 限流状态读不到就 fail closed
+            return max(0.1, self.window_seconds)
+        recent = [item for item in stamps if moment - item <= self.window_seconds]
+        burst = [item for item in stamps if moment - item <= self.burst_seconds]
+        if len(recent) >= self.window_hits or len(burst) >= self.burst_hits:
+            if len(recent) >= self.window_hits:
+                return max(0.1, recent[0] + self.window_seconds - moment)
+            return max(0.1, burst[0] + self.burst_seconds - moment)
+        try:
+            self._store.record("guest", str(key), ts=moment)
+        except Exception:  # noqa: BLE001 - 写不进历史同样拒绝，避免变成无限额度
+            return max(0.1, self.window_seconds)
+        return 0.0
+
     def reset(self, key: str = "") -> None:
+        if self._store is not None:
+            try:
+                self._store.clear("guest", key)
+            except Exception:  # noqa: BLE001 - 清理失败不影响调用方的继续动作
+                pass
+            return
         with self._lock:
             if key:
                 self._hits.pop(key, None)
@@ -452,6 +482,11 @@ class _RateLimiter:
                 self._hits.clear()
 
     def __len__(self) -> int:
+        if self._store is not None:
+            try:
+                return self._store.count_keys("guest")
+            except Exception:  # noqa: BLE001
+                return 0
         with self._lock:
             return len(self._hits)
 
@@ -1492,7 +1527,7 @@ class GuestPortal:
         if callable(self.now):
             self.clock = self.now
         self._claims = _ClaimLedger()
-        self._limiter = _RateLimiter()
+        self._limiter = _RateLimiter(store=RateHitStore(self.db))
         self._sessions = _Sessions()
         self._audit_failures: List[str] = []
         self._owner_cache: Dict[str, List[str]] = {}
