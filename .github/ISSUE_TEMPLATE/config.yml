@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: 安全漏洞私下报告 / Report a security vulnerability
+    url: https://github.com/popopx-chat/popopx-bot-studio/security/advisories/new
+    about: 请勿在公开 Issue 中披露漏洞细节、凭据或用户数据。使用 GitHub 私有 Security Advisory 报告，参见 SECURITY.md。
+  - name: 使用问题与讨论 / Usage questions
+    url: https://github.com/popopx-chat/popopx-bot-studio/blob/main/README.zh-CN.md
+    about: 部署与使用问题请先查阅 README、docs/OPERATIONS_RUNBOOK.md 与 docs/ECOSYSTEM_BOUNDARIES.md。

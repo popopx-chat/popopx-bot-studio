@@ -449,6 +449,10 @@ def _check_docs(t: SelfTest) -> None:
         "docs/PLUGIN-DEV.md": 1_000,
         "docs/WORKFLOW-DEV.md": 1_000,
         "docs/AGENT-TOOL-DEV.md": 1_000,
+        "docs/OPERATIONS_RUNBOOK.md": 5_000,
+        "docs/PLUGINS_AND_IM_BRIDGES.md": 5_000,
+        "docs/ECOSYSTEM_BOUNDARIES.md": 3_000,
+        "docs/RELEASE_NOTES_v1.3.0_DRAFT.md": 3_000,
     }
     for name, minimum in docs.items():
         text = _read(REPO / name)
@@ -494,13 +498,54 @@ def _check_docs(t: SelfTest) -> None:
     readme = _read(REPO / "README.md")
     readme_zh = _read(REPO / "README.zh-CN.md")
     for name in ("SECURITY.md", "CONTRIBUTING.md", "docs/BACKUP.md",
-                 "docs/DEPLOYMENT.md", "docs/ENVIRONMENT.md"):
+                 "docs/DEPLOYMENT.md", "docs/ENVIRONMENT.md",
+                 "docs/OPERATIONS_RUNBOOK.md", "docs/PLUGINS_AND_IM_BRIDGES.md",
+                 "docs/ECOSYSTEM_BOUNDARIES.md"):
         t.contains(f"README：文档索引链接 {name}", readme, name)
         t.contains(f"README.zh-CN：文档索引链接 {name}", readme_zh, name)
 
     troubleshooting = _read(REPO / "docs" / "TROUBLESHOOTING.md")
     for needle in ("--check", "--self-test", "/ready", "STUDIO_LOG_FORMAT"):
         t.contains(f"文档：故障排查包含 {needle}", troubleshooting, needle)
+
+    pap_doc = _read(REPO / "docs" / "PAP-V1.md")
+    t.contains("文档：PAP 写明解除 BLOCKED 检查表", pap_doc, "Unblock Criteria")
+    t.contains("文档：PAP 解除清单点名回调路由", pap_doc, "/api/pap/v1/bot/tasks")
+    runbook = _read(REPO / "docs" / "OPERATIONS_RUNBOOK.md")
+    for needle in ("exit 75", "--backup", "/ready", "回滚"):
+        t.contains(f"文档：Runbook 包含 {needle}", runbook, needle)
+    boundaries = _read(REPO / "docs" / "ECOSYSTEM_BOUNDARIES.md")
+    t.check("文档：生态边界覆盖五个产品",
+            all(name in boundaries for name in ("Bot Studio", "Service Suite", "Mac Node",
+                                                "POPOPX Embedded", "POPOPX 客户端")), "")
+    plugins_doc = _read(REPO / "docs" / "PLUGINS_AND_IM_BRIDGES.md")
+    t.contains("文档：插件文档写明单 persona 口径", plugins_doc, "每个 Bot 恰好一个 persona")
+    t.contains("文档：插件文档列出签名拒绝码", plugins_doc, "bad_signature")
+
+    interop = REPO / "scripts" / "verify_pap_interop.py"
+    interop_text = _read(interop)
+    t.check("联调脚本：存在且可执行", interop.is_file() and os.access(interop, os.X_OK),
+            f"{len(interop_text)} B")
+    t.check("联调脚本：覆盖 suite 与 node 两个目标",
+            "--target" in interop_text and '"suite"' in interop_text
+            and '"node"' in interop_text, "")
+    t.check("联调脚本：默认只连回环地址",
+            "127.0.0.1" in interop_text or "loopback" in interop_text.lower(), "")
+
+    issue_dir = REPO / ".github" / "ISSUE_TEMPLATE"
+    forms = ("deployment_failure.yml", "protocol_compatibility.yml", "console_regression.yml")
+    t.check("社区：三个 Issue 表单齐备",
+            all((issue_dir / name).is_file() for name in forms),
+            str([name for name in forms if not (issue_dir / name).is_file()]))
+    t.contains("社区：config.yml 引导私有安全公告", _read(issue_dir / "config.yml"),
+               "security/advisories/new")
+    t.check("社区：每个表单都有安全提醒",
+            all("安全提醒" in _read(issue_dir / name) for name in forms), "")
+
+    release_draft = _read(REPO / "docs" / "RELEASE_NOTES_v1.3.0_DRAFT.md")
+    t.check("文档：v1.3.0 草案标注未打 Tag 且覆盖 schema v17",
+            "DRAFT" in release_draft and "schema v17" in release_draft
+            and "未" in release_draft, "")
 
 
 def group_p3_engineering(test: SelfTest, h: Harness) -> None:

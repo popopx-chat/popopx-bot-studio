@@ -1,0 +1,81 @@
+name: 部署故障 / Deployment failure
+description: 安装、升级、启动、健康检查或数据目录相关的问题
+title: "[部署] "
+labels: ["deployment"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        > **安全提醒**：请勿附上 `.env`、`STUDIO_ADMIN_TOKEN`、PAP/IM 令牌、私钥或任何用户的聊天正文。
+        > 日志中如有敏感内容请先脱敏（替换为 `<redacted>`）。安全漏洞请走私有 Security Advisory，不要在这里提交。
+  - type: input
+    id: version
+    attributes:
+      label: 版本
+      description: 输出 `popopx-studio --version` 或附上发行包文件名
+      placeholder: "1.2.0 / popopx-studio-1.2.0.tar.gz"
+    validations:
+      required: true
+  - type: dropdown
+    id: install
+    attributes:
+      label: 部署方式
+      options:
+        - 发行包（release archive）
+        - 源码 + venv（python -m app.main）
+        - scripts/quickstart.sh 一键启动
+        - 其他（请在描述中说明）
+    validations:
+      required: true
+  - type: dropdown
+    id: stage
+    attributes:
+      label: 故障阶段
+      options:
+        - 首次安装 / quickstart
+        - 启动（serve / --serve）
+        - 升级（popopx-studio update apply）
+        - 升级后回滚（update rollback）
+        - 运行中（健康检查、调度、任务）
+        - 备份 / 恢复（--backup / --restore）
+    validations:
+      required: true
+  - type: dropdown
+    id: os
+    attributes:
+      label: 操作系统
+      options:
+        - macOS (arm64)
+        - macOS (x86_64)
+        - Linux x86_64
+        - 其他（请在描述中说明）
+    validations:
+      required: true
+  - type: textarea
+    id: symptom
+    attributes:
+      label: 现象与复现步骤
+      description: 说明期望行为、实际行为与最小复现步骤；涉及退出码时请贴出退出码
+      placeholder: |
+        1. 运行 ...
+        2. 期望 ...
+        3. 实际 ...（exit 75 / 503 / traceback ...）
+    validations:
+      required: true
+  - type: textarea
+    id: diagnostics
+    attributes:
+      label: 诊断输出（已脱敏）
+      description: 建议附上 `curl -s http://127.0.0.1:8090/healthz`、`curl -s http://127.0.0.1:8090/ready` 与相关审计/日志片段；务必先移除令牌与正文
+      render: shell
+    validations:
+      required: false
+  - type: checkboxes
+    id: confirmations
+    attributes:
+      label: 提交前确认
+      options:
+        - label: 我已阅读 docs/OPERATIONS_RUNBOOK.md 的升级、备份与回滚章节
+          required: true
+        - label: 我已移除所有凭据、令牌、私钥与聊天正文
+          required: true

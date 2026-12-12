@@ -1,0 +1,65 @@
+{
+  "schema": "popopx.workflow.v1",
+  "name": "制造质量异常通报",
+  "description": "每周一 08:00 汇总质检异常，AI 专家按质量口径整理分级与复检建议，质量负责人审批后生成通报。示例域名 mes.example.com 仅用于演示，上线前请替换为真实受控的 MES/QMS 接口。",
+  "industry": "manufacturing",
+  "order": 20,
+  "profile": {
+    "permissions": {
+      "allowed_domains": ["mes.example.com"]
+    }
+  },
+  "graph": {
+    "nodes": [
+      {
+        "id": "schedule",
+        "kind": "trigger_schedule",
+        "title": "每周一质量例会",
+        "config": {"cron": "0 8 * * 1", "timezone": "Asia/Shanghai"},
+        "position": {"x": 40, "y": 160}
+      },
+      {
+        "id": "analyze",
+        "kind": "ai_expert",
+        "title": "AI 质量分析",
+        "config": {
+          "expert": "quality_engineer",
+          "prompt": "依据本周质检记录归纳：异常批次、缺陷类型、可能根因、影响范围与建议的停线/复检动作；区分事实与待确认项，不得编造批次数据。"
+        },
+        "position": {"x": 260, "y": 160}
+      },
+      {
+        "id": "mes",
+        "kind": "tool",
+        "title": "读取 MES 质检摘要",
+        "config": {
+          "tool": "mes.quality.summary",
+          "resource_kind": "domain",
+          "resource": "mes.example.com",
+          "operation": "connect"
+        },
+        "position": {"x": 480, "y": 160}
+      },
+      {
+        "id": "approve",
+        "kind": "approval",
+        "title": "质量负责人确认",
+        "config": {"prompt": "确认异常分级与停线/复检建议，批准后才对外通报。", "approver": "owner"},
+        "position": {"x": 700, "y": 160}
+      },
+      {
+        "id": "deliver",
+        "kind": "output",
+        "title": "生成质量通报",
+        "config": {"format": "markdown", "title": "制造质量异常通报", "channel": "chat"},
+        "position": {"x": 920, "y": 160}
+      }
+    ],
+    "edges": [
+      {"source": "schedule", "target": "analyze"},
+      {"source": "analyze", "target": "mes"},
+      {"source": "mes", "target": "approve"},
+      {"source": "approve", "target": "deliver"}
+    ]
+  }
+}

@@ -1,6 +1,6 @@
 # 独立开放 Agent 平台：架构、协议与数据模型
 
-适用版本：schema v17 / 自检 49 组 14388 条断言。Phase 0 审计与缺陷台账见
+适用版本：schema v17 / 自检 49 组 14431 条断言。Phase 0 审计与缺陷台账见
 [`INDEPENDENT-PLATFORM-AUDIT.md`](INDEPENDENT-PLATFORM-AUDIT.md)。
 
 ## 1. 总体原则
@@ -182,7 +182,7 @@ Secret Vault：`bot_secrets` 每 Bot 独立命名空间，AES-256-GCM 信封落�
 
 ## 11. 验证边界
 
-离线自检 49 组 / 14388 条断言覆盖：执行器契约与 `LocalExecutor` 的真实执行、
+离线自检 49 组 / 14431 条断言覆盖：执行器契约与 `LocalExecutor` 的真实执行、
 远端执行器在注入传输上的协议语义（回执 ≠ 成功、不可取消如实上报）、任务状态机
 与派发 Worker、工作流 v2、工具注册表与每 Bot 隔离、适配器状态/探测、六面板与
 trace、限流历史跨重启与 PAP nonce 跨实例重放拒绝。**未验证**：provider / mcp / plugin 执行器接真实

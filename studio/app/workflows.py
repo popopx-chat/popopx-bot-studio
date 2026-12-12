@@ -26,6 +26,7 @@ import json
 import math
 import re
 import time
+from pathlib import Path
 from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Tuple
 
 from . import output_guard
@@ -68,6 +69,9 @@ _RUN_CANCELLED = "cancelled"
 _RESULT_STATUSES = ("succeeded", "skipped")
 
 _ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
+_TEMPLATE_ID_RE = re.compile(r"^[a-z][a-z0-9_]{2,63}$")
+TEMPLATE_DIR = Path(__file__).resolve().parents[1] / "workflow_templates"
+MAX_TEMPLATE_BYTES = 512000
 
 
 class WorkflowError(ValueError):
@@ -534,6 +538,87 @@ def default_template() -> Dict[str, Any]:
             ],
         },
     }
+
+
+def _template_order(value: Any) -> int:
+    if isinstance(value, bool):
+        return 0
+    try:
+        return max(0, min(int(value), 1_000_000))
+    except (TypeError, ValueError):
+        return 0
+
+
+def load_workflow_template(template_id: str) -> Dict[str, Any]:
+    """从 ``studio/workflow_templates/<id>.json`` 读取并校验行业模板。
+
+    模板必须是 ``popopx.workflow.v1``、只含已实现节点，并通过结构/策略校验；
+    任何失败都抛 :class:`WorkflowError`，不会把半坏的图交给调用方。
+    """
+    key = str(template_id or "").strip()
+    if not _TEMPLATE_ID_RE.fullmatch(key):
+        raise WorkflowError("template_invalid", f"模板 id 不合法：{key!r}")
+    path = TEMPLATE_DIR / f"{key}.json"
+    try:
+        raw = path.read_bytes()
+    except FileNotFoundError:
+        raise WorkflowError("template_missing", f"模板 {key} 不存在", detail={"template_id": key}) from None
+    except OSError as exc:
+        raise WorkflowError("template_unreadable", f"模板 {key} 读取失败：{exc}") from None
+    if len(raw) > MAX_TEMPLATE_BYTES:
+        raise WorkflowError("template_too_large", f"模板 {key} 超过 {MAX_TEMPLATE_BYTES} 字节")
+    try:
+        document = json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError) as exc:
+        raise WorkflowError("template_invalid", f"模板 {key} 不是合法 UTF-8 JSON：{exc}") from None
+    if not isinstance(document, Mapping):
+        raise WorkflowError("template_invalid", f"模板 {key} 根节点必须是对象")
+    imported = import_workflow(document)
+    report = validate_workflow(imported["graph"], imported["profile"])
+    if not report["valid"]:
+        first = report["errors"][0] if report["errors"] else {"code": "invalid", "message": "未知结构错误"}
+        raise WorkflowError(
+            "template_invalid",
+            f"模板 {key} 未通过校验：{first.get('message', '')}",
+            node_id=str(first.get("node_id") or ""),
+            detail={"template_id": key, "validation": report},
+        )
+    return {
+        **imported,
+        "id": key,
+        "industry": _text(document.get("industry"), 120),
+        "order": _template_order(document.get("order")),
+        "validation": report,
+    }
+
+
+def list_workflow_templates() -> List[Dict[str, Any]]:
+    """返回模板目录摘要（按 ``order``、``id`` 排序）；坏模板直接报错而不是跳过。"""
+    items: List[Dict[str, Any]] = []
+    if not TEMPLATE_DIR.is_dir():
+        return items
+    for path in sorted(TEMPLATE_DIR.glob("*.json")):
+        if path.name.startswith("."):
+            continue
+        template = load_workflow_template(path.stem)
+        graph = template["graph"]
+        items.append(
+            {
+                "id": template["id"],
+                "name": template["name"],
+                "description": template["description"],
+                "industry": template["industry"],
+                "order": template["order"],
+                "schema": template["schema_version"],
+                "nodes": len(graph["nodes"]),
+                "edges": len(graph["edges"]),
+                "kinds": sorted({node["kind"] for node in graph["nodes"]}),
+                "digest": template["validation"]["digest"],
+                "runnable": template["validation"]["runnable"],
+            }
+        )
+    items.sort(key=lambda item: (item["order"], item["id"]))
+    return items
 
 
 def export_workflow(record: Mapping[str, Any]) -> Dict[str, Any]:
@@ -1104,8 +1189,10 @@ def run_summary(result: Mapping[str, Any]) -> Dict[str, Any]:
 __all__ = (
     "MAX_INPUT_TEXT_CHARS",
     "MAX_NODES",
+    "MAX_TEMPLATE_BYTES",
     "NODE_TIMEOUT_SECONDS",
     "OUTPUT_FORMATS",
+    "TEMPLATE_DIR",
     "TOOL_RESOURCE_KINDS",
     "TRIGGER_MATCHES",
     "WORKFLOW_KINDS",
@@ -1117,6 +1204,8 @@ __all__ = (
     "export_workflow",
     "graph_digest",
     "import_workflow",
+    "list_workflow_templates",
+    "load_workflow_template",
     "normalize_graph",
     "public_graph",
     "run_summary",

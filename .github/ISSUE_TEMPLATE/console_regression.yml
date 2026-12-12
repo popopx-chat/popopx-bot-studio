@@ -1,0 +1,91 @@
+name: 控制台回归 / Console regression
+description: 玻璃控制台（/）或经典控制台（/?classic=1）的显示与交互回归
+title: "[控制台] "
+labels: ["console"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        > **安全提醒**：截图与录屏前请先隐去 Bot 名称、聊天内容与任何令牌。
+        > 安全漏洞（XSS、越权读取等）请走私有 Security Advisory，不要在这里提交。
+  - type: dropdown
+    id: surface
+    attributes:
+      label: 控制台
+      options:
+        - 玻璃控制台（默认 /）
+        - 经典控制台（/?classic=1）
+        - 两者都有
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: 版本
+      placeholder: "1.2.0"
+    validations:
+      required: true
+  - type: input
+    id: browser
+    attributes:
+      label: 浏览器与版本
+      placeholder: "Safari 27 / Chrome 143 / Firefox 148"
+    validations:
+      required: true
+  - type: dropdown
+    id: viewport
+    attributes:
+      label: 视口
+      options:
+        - 桌面（>= 1280px）
+        - 平板（768–1279px）
+        - 窄屏（< 768px）
+        - RTL 语言（ar / he 等）
+    validations:
+      required: true
+  - type: dropdown
+    id: area
+    attributes:
+      label: 回归区域
+      options:
+        - 总览 / 健康状态
+        - Bot 列表与详情
+        - 工作流画布
+        - 任务与审批
+        - Operations Center 面板
+        - 插件与 IM 桥
+        - 设置 / 令牌
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: 期望行为
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: 实际行为
+      description: 附上已脱敏截图或录屏；如有控制台报错请贴出错误文本（不含令牌）
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: 复现步骤
+      placeholder: |
+        1. 打开 ...
+        2. 点击 ...
+        3. 观察到 ...
+    validations:
+      required: true
+  - type: checkboxes
+    id: confirmations
+    attributes:
+      label: 提交前确认
+      options:
+        - label: 我已在经典控制台（/?classic=1）对照确认问题是否同样存在
+          required: false
+        - label: 截图与日志已隐去令牌、Bot 名称与聊天正文
+          required: true

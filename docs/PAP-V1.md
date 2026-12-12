@@ -225,3 +225,154 @@ pending/result 文件权限与审计字段名；四条平台适配器的独立�
 
 这些边界在 README 与 CHANGELOG 中同样标注为 BLOCKED；只有拿到真实对端并能
 复现一次成功往返后，才可以把它们改为已验证。
+
+## 7. 解除 BLOCKED 硬核验收检查表（Unblock Criteria）
+
+本节把“真机互通”从口号变成可复核的硬条件。**协议级自检、注入 transport、替身
+进程都不能解除 BLOCKED**；只有真实对端在线并留下可复现证据，才能把 §6 的条目
+改为“已验证”。任一条不满足，文档与门户必须继续写 BLOCKED。
+
+### 7.1 通用前置
+
+| 项 | 要求 |
+| --- | --- |
+| 实例 | 一个可丢弃的 staging 数据目录（不要用生产实例），单实例 `flock` 已持有 |
+| 凭据 | `STUDIO_ADMIN_TOKEN` 只从环境变量注入，不写命令行/不落日志 |
+| 传输 | 回环 `http` 或具名 `https`；非回环明文一律拒绝（脚本会先校验 URL） |
+| 时间 | 两端时钟偏差 < 60 s；PAP 信封窗口为 ±120 s，Service Suite 有效期 ≤15 min |
+| 脱敏 | 证据只保留 task_id、状态、字段名、计数与 SHA-256；**不保留 prompt/正文/令牌** |
+| 记录 | 证据附在 PR/issue，注明日期、两端版本与提交 SHA；不要在仓库写入密钥或正文 |
+
+### 7.2 Service Suite hub 往返（`bot-studio.status.read`）
+
+**验收定义**：hub 收到本端注册后，能把能力 `bot-studio.status.read` 的任务投到
+`ECO_CALLBACK_BASE_URL + /api/pap/v1/bot/tasks`，本端验签并消费 nonce，再用同一身份把 `succeeded` 回执送回 hub，
+hub 侧任务进入成功终态。
+
+前置：
+
+- `ECO_ENABLED=1`、`ECO_SUITE_URL` 可达、`ECO_SUITE_TOKEN` 有效；
+- `ECO_AGENT_ID`、`ECO_CALLBACK_BASE_URL` 已配置，hub 能访问该回调地址；
+- `ECO_TRUSTED_SOURCES` 含 hub 的 `source_product` 与钉扎公钥（否则入站
+  401 `source_not_trusted` / `signature_invalid`）。
+
+步骤（二选一，推荐脚本）：
+
+```bash
+export STUDIO_BASE_URL="http://127.0.0.1:8090"
+export STUDIO_ADMIN_TOKEN="…"          # 只放在环境里
+python3 scripts/verify_pap_interop.py --target suite --timeout 120
+```
+
+脚本依次执行 `POST /api/admin/pap/register` →
+`POST /api/admin/pap/dispatch`（capability=`bot-studio.status.read`，payload=`{}`）→
+轮询 `GET /api/admin/pap/tasks/{task_id}`。若目标 hub 只允许从自己的 UI/调度器
+触发入站任务，则登记后由 hub 侧派发，本端以 `GET /api/admin/pap/results` 与
+审计日志确认回执。
+
+通过证据（全部满足）：
+
+1. 注册响应含同一 `agent_id`，hub 侧可见该 agent 与回调地址；
+2. 本端审计出现 `pap.register` / `pap_dispatched`，入站验签无拒绝；
+3. hub 任务终态为成功（脚本接受 `succeeded/success/completed/done/ok`），
+   `task_id` 与派发一致；
+4. 重复投递同一信封返回 409 `replayed_nonce`，任务状态不变（重放防证）；
+5. 证据中不出现 payload 正文、令牌或私钥。
+
+失败码定位：
+
+| 现象 | 优先检查 |
+| --- | --- |
+| 503 `not_configured` | `ECO_SUITE_URL` / `ECO_SUITE_TOKEN` / `ECO_CALLBACK_BASE_URL` |
+| 401 `source_not_trusted` | `ECO_TRUSTED_SOURCES` 是否含 hub 的 product 与公钥 |
+| 401 `signature_invalid` | 双方 canonical JSON / 签名前像 / base64url 是否逐字节一致 |
+| 409 `replayed_nonce` | 是否重放了旧 nonce；正常重放测试应只有这一种结果 |
+| 409 `envelope_expired` | 两端时钟、`ttl_ms` 与有效期窗口 |
+| 502 `callback_failed` | hub 回调路由是否可达、hub 是否接受本端身份 |
+
+### 7.3 Mac Node 钉扎公钥摘要回调
+
+**验收定义**：本端向真实 `popopx-mac-node` 派发一次 `text.summarize`（或
+`llm.inference`）任务，节点用钉扎私钥签名回调，本端在 ±120 s 窗口内验签、
+消费 `message_id` 并落盘**仅摘要/计数**的结果。
+
+前置：
+
+- `ECO_NODE_URL` 可达，`ECO_NODE_TOKEN` 有效；
+- `ECO_NODE_PUBKEY` 已钉扎（`status.node.pinned_key=true`）；
+- `ECO_CALLBACK_BASE_URL` 可从节点侧访问（回环或私网按地址策略放行）；
+- 私网 IP 需同时满足 `ECO_NODE_ALLOW_PRIVATE=1` 与已钉扎公钥。
+
+步骤（推荐脚本）：
+
+```bash
+export STUDIO_BASE_URL="http://127.0.0.1:8090"
+export STUDIO_ADMIN_TOKEN="…"
+python3 scripts/verify_pap_interop.py --target node --timeout 180
+```
+
+脚本执行 `POST /api/admin/pap/node/dispatch`（capability=`text.summarize`，固定
+短探针文本），轮询 `GET /api/admin/pap/results?limit=200` 直到出现同一
+`task_id`，并校验结果字段白名单。
+
+通过证据（全部满足）：
+
+1. 派发响应有 `task_id`，pending 文件为 `0600`、目录 `0700`；
+2. 回调 `sender_key` 等于 `ECO_NODE_PUBKEY`，签名验证通过；
+3. 回调 `issued_at` 在 ±120 s 内，`message_id` 首次出现；
+4. `result` 只含 `output_sha256` / `output_bytes` / `output_characters` /
+   `fields`，`fields` 只含 `model` / `input_characters` / `summary_sentences` /
+   `format` / `width` / `height` / `media_bytes`；**没有任何正文原文**；
+5. 同一 `message_id` 重投幂等成功；不同 `message_id` 对已终态任务返回 409
+   `task_state_conflict`；
+6. 失败回调带 `error_code` 且不带 `result`。
+
+失败码定位：
+
+| 现象 | 优先检查 |
+| --- | --- |
+| 503 `not_configured` | `ECO_NODE_URL` / `ECO_NODE_TOKEN` / `ECO_CALLBACK_BASE_URL` |
+| 403 `callback_key_mismatch` | 节点实际签名公钥是否与 `ECO_NODE_PUBKEY` 一致 |
+| 403 `callback_outside_window` | 两端时钟与节点 `issued_at` 是否为 UTC 整秒 |
+| 409 `callback_replayed` | `message_id` 是否被复用 |
+| 409 `task_state_conflict` | 是否对已终态任务发送了新的回调 |
+| 403 `callback_signature_invalid` | `field=value` 签名体、转义规则与载荷摘要 |
+
+### 7.4 对端 mDNS 真实广播
+
+**验收定义**：真实 `popopx-mac-node` 在局域网发布 `_popopx._tcp.local`，本端
+`discover` 能解码出至少一个候选，并且该候选带公钥指纹、其
+`base_url()` 为回环或私网地址字面量。发现只产生候选，**不自动信任**；仍须
+钉扎公钥后才能连接。
+
+前置：`ECO_NODE_MDNS=1`，本机与节点在同一广播域，节点版本包含真实
+Bonjour/NWBrowser 广播实现。
+
+步骤：
+
+```bash
+export STUDIO_BASE_URL="http://127.0.0.1:8090"
+export STUDIO_ADMIN_TOKEN="…"
+curl -sS -X POST -H "X-Admin-Token: $STUDIO_ADMIN_TOKEN" \
+  "$STUDIO_BASE_URL/api/admin/pap/nodes/discover"
+```
+
+通过证据（全部满足）：
+
+1. 响应 `count >= 1`，且不是只有本机自测记录；
+2. 候选 `node_id` / `instance` 与节点侧配置一致，`addresses` 为可路由的回环或
+   私网字面量，`.local` 主机名没有被直接用于 HTTP 请求；
+3. 候选的 `has_pinned_key=true`，且本端配置中的 `ECO_NODE_PUBKEY` 与节点公钥
+   一致；
+4. 在同一个 staging 会话里，用 7.3 的节点往返再成功一次（发现 + 派发 +
+   回调三件事同时成立才算解除 mDNS BLOCKED）；
+5. `count = 0` 或只有畸形/自测记录时，保持 BLOCKED 并记录抓包/对端源码证据。
+
+### 7.5 解禁动作与红线
+
+- 只有当 7.2 / 7.3 / 7.4 各自证据齐全时，才修改 `docs/PAP-V1.md` §6、README、
+  CHANGELOG 中的对应 BLOCKED 条目，并写明日期、两端版本、提交 SHA 与证据位置。
+- 不得用“自检绿了”“脚本跑通了注入 transport”“伪造对端签名”来解禁。
+- 不得为了联调降低签名、时间窗、nonce、结果白名单或地址策略；临时放宽只允许
+  存在于一次性 staging 配置，并在证据中显式说明。
+- 本轮仅新增检查表与手工脚本，**不改变任何 BLOCKED 状态，也不创建 Tag/Release**。

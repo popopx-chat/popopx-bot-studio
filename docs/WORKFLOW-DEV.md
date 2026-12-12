@@ -65,6 +65,8 @@
 | 方法 | 路由 | 说明 |
 | --- | --- | --- |
 | GET | `/api/admin/workflows/template` | 新建示例模板 + 校验报告 |
+| GET | `/api/admin/workflows/templates` | 行业模板目录（`studio/workflow_templates/*.json`，按 order/id 排序） |
+| GET | `/api/admin/workflows/templates/{template_id}` | 单个行业模板 + 校验；未知 id 回 404，非法 id 回 400 |
 | GET | `/api/admin/workflows?bot_id=` | 列表（附模板与 schema） |
 | POST | `/api/admin/workflows` | 创建；body 含 `bot_id`、`name`、`graph`、`profile` |
 | GET/POST | `/api/admin/workflows/{id}` | 详情（含最近 20 次运行）/ 更新 graph·profile·name·enabled |

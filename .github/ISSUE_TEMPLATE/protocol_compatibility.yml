@@ -1,0 +1,87 @@
+name: 协议兼容 / Protocol compatibility
+description: PAP v1（Service Suite / Mac Node / External PAP）或客户端 Chat 通道的互通问题
+title: "[协议] "
+labels: ["protocol"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        > **安全提醒**：请勿附上管理员令牌、PAP/节点令牌、Ed25519 私钥、共享密钥或聊天正文。
+        > 公钥指纹可以贴，原始私钥与 token 一律不要贴。安全漏洞请走私有 Security Advisory。
+  - type: dropdown
+    id: channel
+    attributes:
+      label: 涉及通道
+      options:
+        - Service Suite hub（PAP v1 JSON 信封）
+        - Mac Node（PAP v1 field=value 信封）
+        - 客户端 Chat 通道 / 卡片回执
+        - External PAP / Open API
+    validations:
+      required: true
+  - type: input
+    id: local_version
+    attributes:
+      label: 本端版本与提交
+      description: "`popopx-studio --version`；如从源码运行请附 `git rev-parse HEAD`"
+      placeholder: "1.2.0 / bdd296d"
+    validations:
+      required: true
+  - type: input
+    id: peer_version
+    attributes:
+      label: 对端版本
+      description: 对端产品与版本（Service Suite / Mac Node / 客户端 / Embedded），未知请写“未知”
+      placeholder: "Service Suite x.y.z"
+    validations:
+      required: true
+  - type: dropdown
+    id: direction
+    attributes:
+      label: 失败方向
+      options:
+        - 本端调用对端失败
+        - 对端回调本端失败
+        - 双向都不通
+        - 签名/验签失败（400 bad_signature 等）
+        - 重放或时效被拒（409 replay / 过期）
+    validations:
+      required: true
+  - type: textarea
+    id: symptom
+    attributes:
+      label: 现象
+      description: 贴出状态码、`reason`/`error_code` 字段与 `GET /api/admin/pap/status` 的已脱敏片段；说明是否满足 docs/PAP-V1.md §7 的 Unblock Criteria
+      placeholder: |
+        HTTP 状态码: ...
+        error_code / reason: ...
+        status().suite.configured: true/false
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: 复现方式
+      description: 是否使用 scripts/verify_pap_interop.py？附上命令与退出码（不要贴令牌）
+      render: shell
+    validations:
+      required: false
+  - type: textarea
+    id: envelope
+    attributes:
+      label: 信封样例（已脱敏）
+      description: 可贴字段名与结构；签名、nonce、token、正文必须替换为 `<redacted>`
+      render: json
+    validations:
+      required: false
+  - type: checkboxes
+    id: confirmations
+    attributes:
+      label: 提交前确认
+      options:
+        - label: 我已阅读 docs/PAP-V1.md（含 §7 Unblock Criteria）与 docs/ECOSYSTEM_BOUNDARIES.md
+          required: true
+        - label: 我已移除所有令牌、私钥与正文，仅保留字段结构与脱敏摘要
+          required: true
+        - label: 我理解对端实现不在本仓，必要时需同时联系对应产品仓库
+          required: true

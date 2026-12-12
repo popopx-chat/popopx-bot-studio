@@ -7,6 +7,32 @@ single source of the version, and `.github/workflows/release.yml` refuses a tag 
 
 ## [Unreleased]
 
+### Added — v1.3.0 release readiness and operations
+
+- `docs/RELEASE_NOTES_v1.3.0_DRAFT.md` compares the published `v1.2.0`
+  (schema v15, 39 groups / 12990 assertions) with this branch (schema v17,
+  49 groups / 14431 assertions; baseline `main` was 14388): the 16-state task
+  ledger, independent platform layer, Operations Center, PAP v1 adapters and the
+  signed self-update pipeline, plus an explicit release-readiness checklist.
+  `VERSION` stays at `1.2.0` and no tag or Release is created in this change.
+- `docs/PAP-V1.md` gains hard unblock criteria for the three BLOCKED interop
+  paths (Service Suite status round-trip, Mac Node pinned-key summary callback,
+  real peer mDNS broadcast); `scripts/verify_pap_interop.py` is a manual,
+  stdlib-only probe for `--target suite|node` that stays out of the default
+  offline CI.
+- `docs/OPERATIONS_RUNBOOK.md` (backup before upgrade, single-instance flock
+  exit 75, `/healthz` vs `/ready`, two-rename rollback, fail-closed restart
+  semantics, `scope_violation` diagnosis), `docs/PLUGINS_AND_IM_BRIDGES.md`
+  (six bus plugins and the Telegram/WhatsApp/WeCom bridges with their rejection
+  codes) and `docs/ECOSYSTEM_BOUNDARIES.md` (Bot Studio / Service Suite /
+  Mac Node / Embedded / client responsibilities).
+- Importable industry DAG templates in `studio/workflow_templates/` use only
+  implemented `popopx.workflow.v1` nodes, exposed through
+  `GET /api/admin/workflows/templates[/{template_id}]` and covered by the
+  workflow self-test group.
+- `.github/ISSUE_TEMPLATE/` adds deployment, protocol-compatibility and console
+  regression forms; `config.yml` routes security reports to a private advisory.
+
 ### Added — post-v1.2.0 hardening
 
 - RTL/bidi completion for the glass console: every `.lg-mono` node (15 sites) and
