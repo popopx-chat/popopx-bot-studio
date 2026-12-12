@@ -99,9 +99,15 @@ docker compose exec studio python -m app.main --backup
 同一个数据目录（`STUDIO_DATA_DIR`）同一时刻只允许一个 Studio 进程：启动时
 对 `<数据目录>/studio-runtime.lock` 取 `flock` 排他锁，取不到就向 stderr
 打印当前持有者（PID 与用途）并以退出码 75 拒绝启动；`--restore` 也持同一
-把锁，因此恢复前必须先停服务。审批令牌、A2A nonce、限流计数与访客配额账
-本保存在进程内存里，多进程同时服务会让这些一次性状态彼此不可见——这条约
-束是安全边界，不是性能开关。
+把锁，因此恢复前必须先停服务。
+
+自 schema v16/v17 起，16 态任务审批、A2A/PAP nonce、平台限流计数
+（`platform_rate_hits`）、访客配额账本（`max_uses` 条件更新）都已落 SQLite，
+跨重启保留。仍只存在于进程内存并且**重启即失效**的是：`ResourceGate`
+待审批记录、`ToolApprovalBroker` 待决工具审批、IM 出站发件箱与执行器句柄；
+重启后一律 fail-closed——待审批重做、未完成运行按未恢复处理、IM 出站不补发。
+多进程同时服务会让这些进程内状态彼此不可见，因此单实例约束仍是安全边界，
+不是性能开关。逐项语义见 [`OPERATIONS_RUNBOOK.md`](./OPERATIONS_RUNBOOK.md) §6。
 
 不支持 `flock` 的平台会打印降级警告后以单实例假设继续运行，此时必须由部
 署层保证只有一个实例（systemd/launchd 单进程、容器 1 副本）。横向扩容
@@ -171,7 +177,7 @@ Provider 不可达等可选依赖只作为 `checks.cli` 等信息字段，不会
 
 `.github/workflows/release.yml` 只在推送 `v*` 标签时运行，顺序是：
 
-1. 全量自检门禁（49 组 / 14388 条断言 / 0 失败），计数 grep 硬断言；
+1. 全量自检门禁（49 组 / 14431 条断言 / 0 失败），计数 grep 硬断言；
 2. 校验标签与根 `VERSION` 一致、检出提交与 `GITHUB_SHA` 一致；
 3. 从 `CHANGELOG.md` 抽取 `## [x.y.z]` 段落作为发行说明；
 4. `scripts/build-release.sh --builtin-pubkey <签名公钥> --security <0|1> --tests <记录>`

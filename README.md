@@ -53,8 +53,8 @@ docker compose logs studio | head -40   # console URL + one-time admin token
 - Zero model downloads: `needle3.cact` (33.7 MiB, under 50 MB) ships inside the repository, is
   SHA-256 verified before loading, and is usable the moment the service starts. Without a C
   runtime or SDK the runtime falls back to the deterministic extractor in this repo (section 5).
-- Self-test gate: `python3 -m app.main --self-test` → **49 groups / 14388 real assertions /
-  0 failures / ~36 s / exit code 0**. It only needs `studio/tests/fake_popopx_cli.py`
+- Self-test gate: `python3 -m app.main --self-test` → **49 groups / 14431 real assertions /
+  0 failures / ~40 s / exit code 0**. It only needs `studio/tests/fake_popopx_cli.py`
   (a local stand-in that speaks the same wire protocol and keeps profiles in `bot_chat.db`,
   so it survives a restart like the real CLI) — no network, no SMP server.
 - Independent agent platform: a unified executor contract (local / provider / MCP / plugin /
@@ -80,11 +80,23 @@ docker compose logs studio | head -40   # console URL + one-time admin token
   [ENVIRONMENT](./docs/ENVIRONMENT.md) (every variable),
   [API-AUTH](./docs/API-AUTH.md), [BACKUP](./docs/BACKUP.md) (ledger backup/restore and
   cold bundles), [TROUBLESHOOTING](./docs/TROUBLESHOOTING.md),
+  [OPERATIONS-RUNBOOK](./docs/OPERATIONS_RUNBOOK.md) (cold backup, single-instance
+  `flock`, probes, atomic rollback, fail-closed restart semantics),
+  [PLUGINS-AND-IM-BRIDGES](./docs/PLUGINS_AND_IM_BRIDGES.md) (six bus plugins and the
+  official Telegram/WhatsApp/WeCom bridges), [ECOSYSTEM-BOUNDARIES](./docs/ECOSYSTEM_BOUNDARIES.md)
+  (Bot Studio vs Service Suite / Mac Node / Embedded / client),
   [PLUGIN-DEV](./docs/PLUGIN-DEV.md), [WORKFLOW-DEV](./docs/WORKFLOW-DEV.md),
   [AGENT-TOOL-DEV](./docs/AGENT-TOOL-DEV.md), [PAP-V1](./docs/PAP-V1.md) and
   [SELF-UPDATE](./docs/SELF-UPDATE.md), plus
   [PLATFORM-ARCHITECTURE](./docs/PLATFORM-ARCHITECTURE.md) and
   [INDEPENDENT-PLATFORM-AUDIT](./docs/INDEPENDENT-PLATFORM-AUDIT.md).
+- Workflow template library: `studio/workflow_templates/` ships two importable industry
+  DAGs (`ecommerce_order_exception`, `manufacturing_quality_alert`) built only from
+  implemented node kinds; list them via `GET /api/admin/workflows/templates`, import via
+  `POST /api/admin/workflows/import`. Their demo domains must be replaced before production.
+- Release readiness: [RELEASE_NOTES_v1.3.0_DRAFT](./docs/RELEASE_NOTES_v1.3.0_DRAFT.md)
+  compares `v1.2.0` (schema v15) with the current main (schema v17). It is a draft — no
+  `v1.3.0` tag or release is created until explicitly authorized.
 
 ---
 
@@ -337,9 +349,11 @@ Cross-agent orchestration shares the `/api/agent` prefix (same `require_admin` g
 `orch/tasks/{id}/cancel` and `orch/replay?correlation_id=`.
 
 Workflow canvas admin API, prefix `/api/admin`: `workflows` (GET list / POST create),
-`workflows/template` (sample template), `workflows/import`, `workflows/{id}`
-(GET/POST/DELETE), `workflows/{id}/validate`, `workflows/{id}/export`, `workflows/{id}/run`,
-`workflows/{id}/runs` and `workflows/{id}/runs/{run_id}/decision`. The graph is plain JSON
+`workflows/template` (sample template), `workflows/templates` (industry template catalog)
+and `workflows/templates/{template_id}` with 404 for unknown IDs, `workflows/import`,
+`workflows/{id}` (GET/POST/DELETE), `workflows/{id}/validate`, `workflows/{id}/export`,
+`workflows/{id}/run`, `workflows/{id}/runs` and `workflows/{id}/runs/{run_id}/decision`.
+The graph is plain JSON
 (`popopx.workflow.v1`: six node kinds, directed edges, canvas coordinates); saving runs
 cycle/self-loop/dangling/reachability validation, tool nodes must clear the
 `ExecutionProfile` three-tier allowlist both at save time and at execution time
@@ -796,7 +810,7 @@ cd studio
 | `agent_engine` | 6108 | Needle 3 extraction and the deterministic fallback, the weight SHA-256 gate, preference rules, 22 kinds × 21 locales of copy, the four task-card payloads with dedupe/callbacks, reasoner degradation, secret hygiene |
 | `agent_console` | 396 | `/api/agent/*` and `/book/*` routes, auth, panel data shapes (execution profile and task sections included), 21-locale strings |
 | `security` | 172 | tool-output stripping of zero-width/ANSI/bidi layers, neutralization of forged `::POPOPX_SYS::` / `::POPOPX_AGENT::` / `::CB::` frames, untrusted boundaries and truncation budgets, recursive structured cleaning; file/command/domain allowlists (traversal, symlinks, shell metacharacters, URL userinfo and wildcard semantics), out-of-scope requests turned into approval cards, Ed25519/HMAC verification with single-use consumption, expiry and pending caps, SHA-256-only audit; deliverable scan/staging/manifest re-hash, result-card file metadata and manifest hash, post-delivery cleanup under `zero_retention`, and refusal to send hash-mismatched files |
-| `workflow` | 45 | graph validation (cycles, self-loops, dangling nodes, missing trigger/output, unreachable nodes), save and load echo, updates persisting graph and profile together, `ExecutionProfile` default-deny and allowlisted pass (both at save and at run), approval pause and resume, topology-ordered run trace, template export/import with identical digests |
+| `workflow` | 62 | graph validation (cycles, self-loops, dangling nodes, missing trigger/output, unreachable nodes), save and load echo, updates persisting graph and profile together, `ExecutionProfile` default-deny and allowlisted pass (both at save and at run), approval pause and resume, topology-ordered run trace, template export/import with identical digests, and the industry template catalog (exactly two DAGs, implemented kinds only, runnable by default, 401/400/404 and import-through-API) |
 | `schedule_negotiate` | 82 | the `popopx.schedule.negotiate.v1` state machine (propose/counter/consensus/confirmed/declined), conflict recomputation and intersection, zero-leak masked payloads (title/body/e-mail/venue, re-signed tamper rejection), and the both-party dual-sign closure |
 | `im_bridge` | 200 | inbound verification for Telegram's secret token, WhatsApp `X-Hub-Signature-256`, and WeCom SHA1/AES-CBC plus URL verification; forged-frame/zero-width/boundary-escape sanitization; zero sends without approval, unsigned `::CB::` taps refused, single-use HMAC/Ed25519 release, tampered bodies and replayed receipts rejected; no plaintext credentials in admin views, approval cards or audit logs, and 0600 on-disk config |
 | `governance` | 92 | the unified capability gate's per-tool tiers (unknown/write/sensitive denied by default, deny list wins, three-level resource allowlists, single-use `resource_gate` release, loopback network exception); the plugin bus blocks before execution with empty-body denial logs and counters while unrelated plugins keep working; scheduled announcements and runtime cards/receipts are authorized before their direct send as well; Needle intent recognition stays separate from Dispatcher authorization (denials keep the extraction audit and send nothing); rotated/revoked tokens are rejected on the very next request; admin audit covers Bot create/update/delete, plugin config, resource allowlists, workflow saves and token operations, storing field names only and exporting no plaintext secrets, profile values or chat bodies |
@@ -806,7 +820,7 @@ cd studio
 | `hardening` | 148 | P0 hardening on real routes and ledger: query-token policy, CSRF, credential encryption at rest, identity boundaries and A2A audit |
 | `p1_hardening` | 305 | P1 hardening on real implementations: Docker non-root/loopback/bundling static contract, ReDoS-safe regex, cron grammar, path sandboxing, command execution limits, SSRF blocking, crash-safe SQLite, tool isolation, approval security and guest portal boundaries |
 | `p2_engineering` | 173 | P2 engineering: sliding-window rate limiting (real 429 + `Retry-After`), tool/workflow reliability, module facades and API contract checks |
-| `p3_engineering` | 174 | P3 engineering: multi-stage container contract, config hardening (masking, production secrets), `/health` `/ready` semantics, real CLI backup/restore roundtrip with 0600/integrity/retention/downgrade refusal, audit operator fingerprint and workflow/tool audit rows, and the documentation contracts |
+| `p3_engineering` | 200 | P3 engineering: multi-stage container contract, config hardening (masking, production secrets), `/health` `/ready` semantics, real CLI backup/restore roundtrip with 0600/integrity/retention/downgrade refusal, audit operator fingerprint and workflow/tool audit rows, and the documentation/community contracts (runbook, plugins/IM, ecosystem boundaries, PAP unblock criteria, manual interop script, issue templates, release-notes draft) |
 | `pap_eco` | 223 | Service Suite PAP v1 vectors byte-for-byte (canonical JSON, signing preimage, Ed25519, §4.1 signature), envelope rejection codes, URL policy, injected-transport register/dispatch/task/callback; Mac Node `field=value` signing body, 12-key task envelope, pinned-key callback with ±120 s/replay/result whitelist; mDNS wire decoding (compression pointers, malformed packets) and the dispatcher's nonce single-use, 0600 pending/result files and audit field names; admin/machine route auth and rejection paths |
 | `auto_update` | 225 | semver/pre-release ordering, `SHA256SUMS` shape, detached signature rotation/tamper, URL allowlist with ≤4 validated redirects, tar extraction attacks (absolute/`..`/links/devices/wrong prefix/VERSION and manifest mismatches, setuid stripped), check/prepare failures that clean staging, two-rename apply with preserved `.env/.venv/var/dist`, restart-failure rollback, every `recover_on_start` phase, and the real `sign-release-asset.py` CLI (0600 keygen, refuse-overwrite, env seed, verify/tamper/wrong key) |
 | `task_lifecycle` | 63 | illegal transitions and terminal locks (rejected/expired/revoked never re-enter the run chain), idempotency keys, Ed25519-bound approvals (wrong seed/tampered scope/wrong target set/expired/revoked/single-use), transactional outbox with offline retry and backoff, callback idempotency, and a zero-plaintext audit sweep over every ledger column |
@@ -817,7 +831,7 @@ cd studio
 | `ops_center` | 81 | the six panels' data shapes (Bot Fleet, Workflow Monitor, Task Center, Integration Center, Security Center, Resource Center), `trace` lookup by `trace_id`/`task_id`/`correlation_id`, adapter enabled/configured/reachable shown truthfully, one-shot probe and toggle semantics, and 401/422 boundaries |
 | `signed_update` | 380 | `release-manifest.json` schema/signature matrix (pass, tamper, wrong key, garbage, every invalid field), trusted-key env/builtin resolution and fingerprints, manual/security_only/auto policy decisions, two-directory layout bootstrap/stage/activate/rollback/cleanup with foreign-symlink and permission refusals, 0600 journal merge semantics, worker drain wait/timeout with timeout audit and claim blocking, physical DB backup (exact name, 0600, integrity, reuse, corrupt-backup refusal), network tamper matrix (sums/manifest/archive/BUILD-MANIFEST signatures, version/sha drift, traversal, redirects, staging cleanup), rollout success plus health-failure database restore and start/stop/backup failures, service apply/rollback journaling with spawn-failure recovery, the ops-center update API (auth, confirm, grace, trace timeline, 503 without updater) and the real CLI (`status --json`, `apply` without `--yes` refused) |
 | `quickstart` | 121 | zero-config bootstrap on a fresh data dir (one-time high-entropy admin token persisted 0600 and reused idempotently, field/eco key generation, strict mode that generates nothing and never writes a token file), the five seed templates, cold start reaching the admin API with the generated token, template-bound `builtin_starter` answers (intent, sources, readable fallback), Bot creation with persona/tools/published workflow, the connect URI (`popopx://bot/…?fp=sha256:…&pap=…`) with a square QR matrix, and the Live Playground approval loop (pending binding, approve and reject, no pending approval afterwards) |
-| total | **14388** | 49/49 groups, 0 failures, exit code 0 |
+| total | **14431** | 49/49 groups, 0 failures, exit code 0 |
 
 ## 11. Operations and security notes
 

@@ -35,6 +35,8 @@ from .workflows import (
     default_template,
     export_workflow,
     import_workflow,
+    list_workflow_templates,
+    load_workflow_template,
     normalize_graph,
     public_graph,
     run_summary,
@@ -182,6 +184,29 @@ def add_workflow_routes(app: FastAPI) -> None:
                 "validation": validate_workflow(template["graph"], template["profile"]),
             }
         )
+
+    @app.get(f"{ADMIN_PREFIX}/workflows/templates")
+    async def workflow_templates(request: Request, _=Depends(require_admin)) -> Any:
+        try:
+            templates = list_workflow_templates()
+        except WorkflowError as exc:
+            return bad_workflow(exc)
+        return ok({"templates": templates, "count": len(templates), "schema": WORKFLOW_SCHEMA})
+
+    @app.get(f"{ADMIN_PREFIX}/workflows/templates/{{template_id}}")
+    async def workflow_template_get(
+        template_id: str, request: Request, _=Depends(require_admin)
+    ) -> Any:
+        try:
+            template = load_workflow_template(template_id)
+        except WorkflowError as exc:
+            if exc.code == "template_missing":
+                raise HTTPException(
+                    status_code=404,
+                    detail={"ok": False, "error_code": 404, "description": f"工作流模板 {template_id} 不存在"},
+                ) from None
+            return bad_workflow(exc)
+        return ok({"template": template, "validation": template["validation"]})
 
     @app.post(f"{ADMIN_PREFIX}/workflows/import")
     async def workflow_import(request: Request, _=Depends(require_admin)) -> Any:

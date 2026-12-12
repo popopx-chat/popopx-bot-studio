@@ -45,7 +45,7 @@ docker compose logs studio | head -40   # 控制台地址 + 一次性管理员�
   `/usr/local/bin/popopx-cli`，或用 `--no-node-download` 完全跳过。
 - 模型零下载：`needle3.cact`（33.7 MiB，<50 MB）随仓库内置，加载前做 SHA-256 完整性校验，
   部署启动后即刻可用；没有 C 运行时或 SDK 时自动退回本仓自带的确定性抽取器（第 5 节）。
-- 自检门禁：`python3 -m app.main --self-test` → **49 组 / 14388 条真实断言 / 0 失败 / 约 36 秒 / 退出码 0**，
+- 自检门禁：`python3 -m app.main --self-test` → **49 组 / 14431 条真实断言 / 0 失败 / 约 40 秒 / 退出码 0**，
   只依赖 `studio/tests/fake_popopx_cli.py`（同样讲真协议、且把 profile 存在 `bot_chat.db` 里的有状态替身），不联网、不连 SMP。
 - 独立 Agent 平台：统一执行器契约（本地 / Provider / MCP / 插件 / 远端节点 / 外部服务）、单一权威的
   16 态任务账本与带租约/心跳/退避/DLQ 的派发 Worker、版本化工作流引擎（草稿 → 不可变发布 → 运行，
@@ -67,11 +67,23 @@ docker compose logs studio | head -40   # 控制台地址 + 一次性管理员�
   [ENVIRONMENT](./docs/ENVIRONMENT.md)（全部环境变量）、
   [API-AUTH](./docs/API-AUTH.md)、[BACKUP](./docs/BACKUP.md)（账本备份/恢复与冷备包）、
   [TROUBLESHOOTING](./docs/TROUBLESHOOTING.md)、
+  [OPERATIONS-RUNBOOK](./docs/OPERATIONS_RUNBOOK.md)（冷备份、单实例 `flock`、探针、
+  原子回滚与重启后 fail-closed 语义）、
+  [PLUGINS-AND-IM-BRIDGES](./docs/PLUGINS_AND_IM_BRIDGES.md)（六个总线插件与
+  Telegram/WhatsApp/企业微信官方桥）、[ECOSYSTEM-BOUNDARIES](./docs/ECOSYSTEM_BOUNDARIES.md)
+  （Bot Studio 与 Service Suite / Mac Node / Embedded / 客户端的职责边界）、
   [PLUGIN-DEV](./docs/PLUGIN-DEV.md)、[WORKFLOW-DEV](./docs/WORKFLOW-DEV.md)、
   [AGENT-TOOL-DEV](./docs/AGENT-TOOL-DEV.md)、[PAP-V1](./docs/PAP-V1.md) 与
   [SELF-UPDATE](./docs/SELF-UPDATE.md)，以及
   [PLATFORM-ARCHITECTURE](./docs/PLATFORM-ARCHITECTURE.md)、
   [INDEPENDENT-PLATFORM-AUDIT](./docs/INDEPENDENT-PLATFORM-AUDIT.md)。
+- 工作流模板库：`studio/workflow_templates/` 提供两个可直接导入的行业 DAG
+  （`ecommerce_order_exception`、`manufacturing_quality_alert`），只使用已实现节点；
+  用 `GET /api/admin/workflows/templates` 列出、`POST /api/admin/workflows/import` 导入。
+  模板里的示例域名上线前必须替换。
+- 发布就绪：[RELEASE_NOTES_v1.3.0_DRAFT](./docs/RELEASE_NOTES_v1.3.0_DRAFT.md)
+  以结构化对比表列清 `v1.2.0`（schema v15）与当前主干（schema v17）的差异。它只是草案——
+  未经明确授权不会创建 `v1.3.0` Tag 或 Release。
 
 ---
 
@@ -299,7 +311,8 @@ Bot 不存在是 404，存在但还没有永久联系地址是 409，封装被�
 `orch/tasks/{id}`、`orch/tasks/{id}/cancel`、`orch/replay?correlation_id=`。
 
 工作流画布管理 API 前缀 `/api/admin`：`workflows`（GET 列表 / POST 新建）、`workflows/template`
-（示例模板）、`workflows/import`、`workflows/{id}`（GET/POST/DELETE）、`workflows/{id}/validate`、
+（示例模板）、`workflows/templates`（行业模板目录）与 `workflows/templates/{template_id}`
+（未知 id 回 404）、`workflows/import`、`workflows/{id}`（GET/POST/DELETE）、`workflows/{id}/validate`、
 `workflows/{id}/export`、`workflows/{id}/run`、`workflows/{id}/runs`、
 `workflows/{id}/runs/{run_id}/decision`。图谱是标准 JSON（`popopx.workflow.v1`：六类节点、
 有向边、画布坐标），保存前做环路/自环/悬空/可达性校验，工具节点在保存与执行两处都要过
@@ -667,7 +680,7 @@ cd studio
 | `agent_engine` | 6108 | Needle 3 抽取与确定性回退、权重 SHA-256 门禁、偏好规则、22 类 × 21 语种话术、任务卡四型载荷与去重/回调、推理桥降级、密钥卫生 |
 | `agent_console` | 396 | `/api/agent/*` 与 `/book/*` 路由、鉴权、面板数据结构（含执行画像与任务段）、21 语种词条 |
 | `security` | 172 | 工具输出零宽/ANSI/双向覆盖剥离、`::POPOPX_SYS::` / `::POPOPX_AGENT::` / `::CB::` 等伪帧中和、不可信边界与截断预算、结构化递归清洗；文件/命令/域名三级白名单（穿越、符号链接、shell 元字符、URL userinfo 与通配语义）、越界转审批卡、Ed25519/HMAC 验签与单次消费、过期与待审上限、审计只留 SHA-256；成果扫描/暂存/清单复核、结果卡文件元数据与清单哈希、`zero_retention` 投递后清场、哈希不符拒发 |
-| `workflow` | 45 | 图谱校验（环路/自环/悬空/无触发/无输出/不可达）、保存与加载回显、更新连图谱带画像一起落库、`ExecutionProfile` 默认拒绝与白名单放行（保存与执行两处）、审批挂起与恢复、运行轨迹按拓扑序、导出/导入模板摘要一致 |
+| `workflow` | 62 | 图谱校验（环路/自环/悬空/无触发/无输出/不可达）、保存与加载回显、更新连图谱带画像一起落库、`ExecutionProfile` 默认拒绝与白名单放行（保存与执行两处）、审批挂起与恢复、运行轨迹按拓扑序、导出/导入模板摘要一致，以及行业模板目录（恰为两个 DAG、只用已实现节点、默认可执行、401/400/404 与经导入接口落库） |
 | `schedule_negotiate` | 82 | `popopx.schedule.negotiate.v1` 状态机（propose/counter/consensus/confirmed/declined）、冲突重算与交集、脱敏载荷零泄漏（正文/标题/邮箱/地点/篡改重签拒绝）、双方双签回执闭环 |
 | `im_bridge` | 200 | Telegram secret token、WhatsApp `X-Hub-Signature-256`、企业微信 SHA1/AES-CBC 四条入站验签路径与 URL 验证；伪造帧/零宽/边界逃逸消毒；出站未批零发送、`::CB::` 无签名点击不放行、HMAC/Ed25519 单次放行、篡改正文与重放回执拒收；管理员视图/审批卡/审计零明文凭据与 0600 落盘 |
 | `governance` | 92 | 统一能力闸门的逐工具分层（未知/写/敏感默认拒绝、拒绝清单优先、资源目标三级白名单、一次性 `resource_gate` 放行、回环网络例外）；插件总线在执行前拦截并计数、拒绝只写空正文日志、普通插件不受连带影响；定时公告与运行时卡片/回执直发同样先验权再外发；Needle 识别意图与 Dispatcher 验权分离（拒绝仍留抽取审计且零外发）；令牌轮换/吊销后旧令牌下一请求即 401；管理员审计覆盖 Bot 创建/更新/删除、插件配置、三级白名单、工作流保存与令牌操作，只落字段名，导出无明文密钥、画像值或聊天正文 |
@@ -677,7 +690,7 @@ cd studio
 | `hardening` | 148 | P0 加固（真实路由与账本）：Query Token 策略、CSRF、凭证加密、身份边界与 A2A 审计 |
 | `p1_hardening` | 305 | P1 加固（真实实现）：Docker 非 Root/回环/零捆绑静态契约、ReDoS 安全正则、Cron 语法、路径沙箱、命令执行限制、SSRF 阻断、崩溃安全 SQLite、工具隔离、审批安全与访客门户边界 |
 | `p2_engineering` | 173 | P2 工程化：滑动窗口限流（真实 429 与 `Retry-After`）、工具/工作流可靠性、模块 Facade 与 API 契约断言 |
-| `p3_engineering` | 174 | P3 工程化：多阶段容器契约、配置加固（掩码、生产环境弱令牌拒绝）、`/health` `/ready` 语义、真实 CLI 备份/恢复往返（0600/完整性/保留策略/拒绝降级）、审计操作者指纹与工作流/工具审计行、文档契约 |
+| `p3_engineering` | 200 | P3 工程化：多阶段容器契约、配置加固（掩码、生产环境弱令牌拒绝）、`/health` `/ready` 语义、真实 CLI 备份/恢复往返（0600/完整性/保留策略/拒绝降级）、审计操作者指纹与工作流/工具审计行，以及文档/社区契约（运维 Runbook、插件与 IM、生态边界、PAP 解除清单、手工联调脚本、Issue 模板、发布说明草案） |
 | `pap_eco` | 223 | Service Suite PAP v1 逐字节向量（canonical JSON、签名前像、Ed25519、§4.1 签名）、信封拒绝码、URL 策略、注入传输的 register/dispatch/task/callback；Mac Node `field=value` 签名体、12 键任务信封、钉钥回调与 ±120 s/重放/结果白名单；mDNS 报文解码（压缩指针、畸形包）与派发端 nonce 单次消费、0600 挂起/结果文件与审计字段名；管理端/机器端路由鉴权与拒绝路径 |
 | `auto_update` | 225 | 版本/预发布排序、`SHA256SUMS` 形状、分离签名轮换/篡改、URL 白名单与 ≤4 次校验重定向、tar 解包攻击（绝对路径/`..`/链接/设备/前缀不符/VERSION 与清单不符、setuid 剥离）、check/prepare 失败清理 staging、两次 rename 的热替换保留 `.env/.venv/var/dist`、重启失败回滚、`recover_on_start` 全相位，以及真实 `sign-release-asset.py` CLI（0600 keygen、拒绝覆盖、env seed、verify/篡改/错钥） |
 | `task_lifecycle` | 63 | 非法跃迁与终态锁（已拒绝/过期/吊销不再回到执行链）、幂等键、Ed25519 绑定审批（异种子/篡改范围/目标集不符/过期/撤销/一次性）、事务 Outbox 离线补发与退避、回调幂等，以及全账本列的零明文审计普查 |
@@ -688,7 +701,7 @@ cd studio
 | `ops_center` | 81 | 六面板数据形状（Bot Fleet、Workflow Monitor、Task Center、Integration Center、Security Center、Resource Center）、按 `trace_id`/`task_id`/`correlation_id` 串联的 `trace`、适配器 enabled/configured/reachable 如实展示、一次性探测与开关语义，以及 401/422 边界 |
 | `signed_update` | 380 | `release-manifest.json` 模式/签名矩阵（通过、篡改、错钥、垃圾数据、逐字段非法值）、受信公钥 env/内置解析与指纹、manual/security_only/auto 策略判定、双目录启动/staging/切换/回滚/清理与外来符号链接、权限拒绝、0600 journal 合并语义、Worker 排空等待与超时审计及停止认领、物理数据库备份（精确文件名、0600、完整性、复用、坏备份拒绝）、网络篡改矩阵（SUMS/清单/归档/BUILD-MANIFEST 签名、版本与摘要漂移、穿越、重定向、staging 清理）、切换成功、健康失败数据库还原与启动/停止/备份失败、服务端 apply/rollback 的 journal 与 spawn 失败恢复、运营中心更新 API（鉴权、confirm、grace、trace 时间线、无更新器 503），以及真实 CLI（`status --json`、无 `--yes` 拒绝 apply） |
 | `quickstart` | 121 | 空数据目录零配置引导（一次性高熵管理员令牌 0600 落盘且幂等复用、field/eco 密钥生成、严格模式不生成任何密钥且不落令牌文件）、5 套行业模板、用生成令牌冷启动直达管理 API、模板绑定的 `builtin_starter` 回答（意图、来源、可读兜底）、带人设/工具/已发布工作流的 Bot 创建、连接 URI（`popopx://bot/…?fp=sha256:…&pap=…`）与方形二维码矩阵，以及 Live Playground 审批闭环（待决绑定、放行与拒绝、事后无待决项） |
-| 合计 | **14388** | 49/49 组 0 失败，退出码 0 |
+| 合计 | **14431** | 49/49 组 0 失败，退出码 0 |
 
 ## 11. 运维与安全注意
 

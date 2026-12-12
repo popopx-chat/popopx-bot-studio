@@ -1,0 +1,65 @@
+{
+  "schema": "popopx.workflow.v1",
+  "name": "电商订单异常处理",
+  "description": "客户消息命中订单异常关键词后，由 AI 专家整理诉求，查询订单接口，主管审批补偿方案，最后生成处理单。示例域名 orders.example.com 仅用于演示，上线前请在 ExecutionProfile 中改为真实受控接口。",
+  "industry": "ecommerce",
+  "order": 10,
+  "profile": {
+    "permissions": {
+      "allowed_domains": ["orders.example.com"]
+    }
+  },
+  "graph": {
+    "nodes": [
+      {
+        "id": "trigger",
+        "kind": "trigger_message",
+        "title": "客户反馈订单异常",
+        "config": {"match": "contains", "pattern": "订单异常"},
+        "position": {"x": 40, "y": 160}
+      },
+      {
+        "id": "triage",
+        "kind": "ai_expert",
+        "title": "AI 客服研判",
+        "config": {
+          "expert": "customer_service",
+          "prompt": "阅读客户消息，归纳订单号、异常类型（物流/退款/缺货/破损）、客户诉求与紧急程度；只输出结构化要点，不承诺赔偿。"
+        },
+        "position": {"x": 260, "y": 160}
+      },
+      {
+        "id": "lookup",
+        "kind": "tool",
+        "title": "查询订单状态",
+        "config": {
+          "tool": "orders.lookup",
+          "resource_kind": "domain",
+          "resource": "orders.example.com",
+          "operation": "connect"
+        },
+        "position": {"x": 480, "y": 160}
+      },
+      {
+        "id": "approve",
+        "kind": "approval",
+        "title": "主管审批补偿方案",
+        "config": {"prompt": "核对订单事实与客户诉求，确认补偿/退款方案后再交付。", "approver": "owner"},
+        "position": {"x": 700, "y": 160}
+      },
+      {
+        "id": "deliver",
+        "kind": "output",
+        "title": "生成异常处理单",
+        "config": {"format": "markdown", "title": "订单异常处理单", "channel": "chat"},
+        "position": {"x": 920, "y": 160}
+      }
+    ],
+    "edges": [
+      {"source": "trigger", "target": "triage"},
+      {"source": "triage", "target": "lookup"},
+      {"source": "lookup", "target": "approve"},
+      {"source": "approve", "target": "deliver"}
+    ]
+  }
+}

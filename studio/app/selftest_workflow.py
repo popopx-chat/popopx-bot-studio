@@ -39,6 +39,8 @@ from .workflows import (
     WorkflowEngine,
     WorkflowError,
     default_template,
+    list_workflow_templates,
+    load_workflow_template,
     normalize_graph,
     validate_workflow,
 )
@@ -204,6 +206,38 @@ def group_workflow(test: SelfTest, h: Harness) -> None:
     t.eq("模板接口给出同源示例",
          client.get("/api/admin/workflows/template", headers=auth).json()["template"]["schema"],
          WORKFLOW_SCHEMA)
+
+    catalog = list_workflow_templates()
+    t.eq("行业模板目录恰为两个模板", [item["id"] for item in catalog],
+         ["ecommerce_order_exception", "manufacturing_quality_alert"])
+    t.eq("行业模板行业标注", [item["industry"] for item in catalog], ["ecommerce", "manufacturing"])
+    implemented_kinds = {"trigger_message", "trigger_schedule", "ai_expert", "tool", "approval", "output"}
+    t.check("行业模板只用已实现节点", all(set(item["kinds"]) <= implemented_kinds for item in catalog),
+            str([item["kinds"] for item in catalog]))
+    t.eq("行业模板默认放行示例域名", [item["runnable"] for item in catalog], [True, True])
+    t.eq("模板加载拒绝非法 id",
+         _error_code(WorkflowError, load_workflow_template, "../evil"), "template_invalid")
+    t.eq("模板加载未知 id 报 missing",
+         _error_code(WorkflowError, load_workflow_template, "no_such_template"), "template_missing")
+
+    catalog_api = client.get("/api/admin/workflows/templates", headers=auth)
+    t.eq("行业模板目录 API 可读", catalog_api.status_code, 200)
+    t.eq("目录 API 与函数同源", [item["id"] for item in catalog_api.json()["templates"]],
+         [item["id"] for item in catalog])
+    t.eq("目录 API 计数一致", catalog_api.json()["count"], len(catalog))
+    t.eq("目录 API 需要管理令牌", client.get("/api/admin/workflows/templates").status_code, 401)
+    ecommerce = client.get("/api/admin/workflows/templates/ecommerce_order_exception", headers=auth)
+    t.eq("行业模板详情可读", ecommerce.status_code, 200)
+    t.eq("行业模板详情带校验", ecommerce.json()["validation"]["runnable"], True)
+    t.eq("行业模板详情名称", ecommerce.json()["template"]["name"], "电商订单异常处理")
+    t.eq("未知模板返回 404",
+         client.get("/api/admin/workflows/templates/no_such_template", headers=auth).status_code, 404)
+    t.eq("非法模板 id 返回 400",
+         client.get("/api/admin/workflows/templates/BAD", headers=auth).status_code, 400)
+    industry_import = client.post("/api/admin/workflows/import", headers=auth, json={
+        "bot_id": bot["id"], "template": ecommerce.json()["template"]})
+    t.eq("行业模板可经导入接口落库", industry_import.status_code, 200)
+    t.eq("导入的行业模板可执行", industry_import.json()["validation"]["runnable"], True)
 
     created = client.post("/api/admin/workflows", headers=auth, json={
         "bot_id": bot["id"], "name": "纪要助手", "graph": _chain_graph(),
