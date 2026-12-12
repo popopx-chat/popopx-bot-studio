@@ -29,7 +29,7 @@ TOOL_ID_RE = re.compile(r"^[a-z][a-z0-9_-]*(\.[a-z][a-z0-9_-]*){0,3}$")
 TOOL_NAME_RE = re.compile(r"^[A-Za-z][A-Za-z0-9._-]{0,63}$")
 RISK_LEVELS = ("low", "medium", "high", "critical")
 EXECUTION_TARGETS = (
-    "local", "provider", "mcp", "plugin", "remote_node", "external_service",
+    "local", "provider", "mcp", "plugin", "remote_node", "external_service", "builtin_starter",
 )
 KNOWN_PERMISSIONS = (
     "file.read", "file.write", "network", "command.exec",

@@ -3,11 +3,12 @@ import { Button, Glass, SegmentedControl, Select, Toolbar, ToolbarTitle } from "
 import Aurora from "./Aurora";
 import Orchestration from "./Orchestration";
 import Overview from "./Overview";
+import Quickstart from "./Quickstart";
 import Security from "./Security";
 import StatusCapsule from "./StatusCapsule";
 import TokenGate from "./TokenGate";
 import { ApiFailure, api, logoutSession, readSession } from "./api";
-import type { BotRow, BotsResponse, OverviewResponse, ScopeResponse, StatusResponse } from "./types";
+import type { BotRow, BotsResponse, OverviewResponse, QuickstartCreate, ScopeResponse, StatusResponse } from "./types";
 import { currentLocale, getCatalog, isRtl, makeT, normalizeLocale } from "./i18n";
 import { errorText } from "./ui";
 
@@ -25,6 +26,10 @@ export default function App() {
   const [status, setStatus] = useState<StatusResponse | null>(null);
   const [botsData, setBotsData] = useState<BotsResponse | null>(null);
   const [scopes, setScopes] = useState<Record<string, ScopeResponse>>({});
+  // 开箱即用：bot_count == 0 时展示 3 步向导；创建成功后保持连接/Playground
+  // 面板，直到用户主动进入控制台（onDismiss）。
+  const [qaCreated, setQaCreated] = useState<QuickstartCreate | null>(null);
+  const [qaDismissed, setQaDismissed] = useState(false);
   const [notice, setNotice] = useState<Notice>(null);
   const noticeTimer = useRef<number | undefined>(undefined);
 
@@ -149,6 +154,9 @@ export default function App() {
     refresh();
   };
 
+  const showQuickstart =
+    view === "overview" && (qaCreated !== null || (bots.length === 0 && !qaDismissed));
+
   return (
     <div className="lg-app" data-theme="dark" dir={isRtl(locale) ? "rtl" : "ltr"}>
       <Aurora />
@@ -191,6 +199,22 @@ export default function App() {
         </div>
 
         <div className="lg-body">
+          {showQuickstart && (
+            <Quickstart
+              locale={locale}
+              t={t}
+              created={qaCreated}
+              notify={notify}
+              onCreated={(next) => {
+                setQaCreated(next);
+                refresh();
+              }}
+              onDismiss={() => {
+                setQaCreated(null);
+                setQaDismissed(true);
+              }}
+            />
+          )}
           {view === "overview" && (
             <Overview
               overview={overview}
@@ -199,6 +223,7 @@ export default function App() {
               t={t}
               reload={refresh}
               notify={notify}
+              suppressEmpty={showQuickstart}
             />
           )}
           {view === "orchestration" && (

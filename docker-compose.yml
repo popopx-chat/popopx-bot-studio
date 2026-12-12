@@ -7,7 +7,12 @@
 #   2. 严格回环隔离：对宿主机只发布 127.0.0.1。0.0.0.0 与 Bot 控制端口（5230..5299）
 #      的映射全部保持注释状态 —— 解注即等于把管理后台/控制面暴露到局域网。
 #
-# 变量取自项目目录下的 .env（compose 会自动读取，语义见 .env.example）。
+# 零配置开箱即用：`docker compose up -d` 不需要任何环境变量。数据目录
+# （命名卷 popopx-bot-studio-data）首次启动时自动生成 0600 的加密主密钥、
+# AES-GCM 封装根密钥、Ed25519 身份密钥与一次性管理员令牌；启动日志会打印
+# 控制台地址与令牌，可随时用 `docker compose logs studio` 回看：
+#   docker compose up -d && docker compose logs studio | grep '首次启动'
+# 如需固定令牌/自定义端口等，仍可 cp .env.example .env 覆盖（semantics 见 .env.example）：
 #   cp .env.example .env && chmod 600 .env && docker compose config   # 先干跑校验
 
 name: popopx-bot-studio
@@ -42,8 +47,11 @@ services:
       STUDIO_ALLOW_LAN: "1"
       # 容器内固定 8090（与 ports: 的容器侧一致）；宿主机侧端口用 STUDIO_HOST_PORT 调。
       STUDIO_PORT: "8090"
-      # 令牌留空时 Studio 是 fail-closed 的：全部管理路由返回 401，
-      # 仅 /healthz 与静态壳可访问。切勿在版本库里写真实令牌。
+      # 令牌留空（默认）即零配置模式：服务启动时自动生成一次性管理员令牌，
+      # 写入命名卷内数据目录（0600，容器内 /var/lib/popopx-studio/admin.token），
+      # 并在 `docker compose logs studio` 里只打印一次。显式设置 STUDIO_ADMIN_TOKEN
+      # 则改用该令牌（严格模式下的部署请配合 STUDIO_STRICT_SECRETS=1 显式提供）。
+      # 切勿在版本库里写真实令牌。
       STUDIO_ADMIN_TOKEN: "${STUDIO_ADMIN_TOKEN:-}"
       STUDIO_DATA_DIR: /var/lib/popopx-studio
       STUDIO_LOCALE: "${STUDIO_LOCALE:-en}"

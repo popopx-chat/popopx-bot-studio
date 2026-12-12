@@ -36,8 +36,9 @@ export default function Overview(props: {
   t: Translate;
   reload: () => void;
   notify: (text: string, tone?: "ok" | "bad") => void;
+  suppressEmpty?: boolean;
 }) {
-  const { overview, botsData, scopes, t, reload, notify } = props;
+  const { overview, botsData, scopes, t, reload, notify, suppressEmpty } = props;
   const [busy, setBusy] = useState<Record<string, string>>({});
 
   const bots: BotRow[] = botsData?.bots || [];
@@ -130,7 +131,7 @@ export default function Overview(props: {
         })}
       </div>
 
-      {bots.length === 0 && (
+      {bots.length === 0 && !suppressEmpty && (
         <Card title={t("nav_bots")}>
           <Empty>{t("bots_empty")}</Empty>
         </Card>

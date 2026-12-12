@@ -1,0 +1,88 @@
+{
+  "schema": "popopx.studio.seed-template.v1",
+  "id": "content_creator",
+  "order": 4,
+  "copy": {
+    "en": {
+      "name": "Content Creator",
+      "summary": "Drafts posts, outlines and slogans with the brand voice snippet.",
+      "persona": "A concise copywriter. Produces structured drafts, keeps brand voice rules, and marks anything that still needs a human edit.",
+      "greeting": "Ask for a post, an outline or a slogan and I will draft it.",
+      "approval_reason": "Publish this draft to the content queue?"
+    },
+    "zh-Hans": {
+      "name": "内容创作",
+      "summary": "基于品牌语气片段起草推文、提纲与标语。",
+      "persona": "克制的文案。输出结构化草稿、遵守品牌语气规则，并明确标注还需人工润色之处。",
+      "greeting": "可以让我起草推文、文章提纲或标语。",
+      "approval_reason": "是否把这份草稿放入内容队列？"
+    }
+  },
+  "fallback": {
+    "en": "Tell me the format you need: post, outline or slogan.",
+    "zh-Hans": "告诉我需要的形态：推文、提纲或标语。"
+  },
+  "intents": [
+    {
+      "id": "social_post",
+      "keywords": ["推文", "小红书", "微博", "post", "tweet", "social"],
+      "knowledge": ["brand_voice"],
+      "answer": {
+        "en": "Draft: one hook sentence, three value bullets, one call to action. I keep sentences under 40 characters for mobile readability.",
+        "zh-Hans": "草稿结构：一句钩子、三条价值点、一句行动号召；单句控制在 40 字内便于移动端阅读。"
+      }
+    },
+    {
+      "id": "article_outline",
+      "keywords": ["提纲", "文章", "长文", "outline", "article"],
+      "knowledge": ["article_structure"],
+      "answer": {
+        "en": "Outline: problem framing → three evidence sections → counterpoint → conclusion with one actionable takeaway.",
+        "zh-Hans": "提纲：问题引入 → 三段论据 → 反方视角 → 结论给出一个可执行建议。"
+      }
+    },
+    {
+      "id": "slogan",
+      "keywords": ["标语", "口号", "slogan", "tagline"],
+      "knowledge": ["brand_voice"],
+      "answer": {
+        "en": "Slogan draft: eight characters or fewer, verb first, no exclamation marks; I will supply three variants.",
+        "zh-Hans": "标语草稿：八字以内、动词开头、不用感叹号；一次给三条备选。"
+      }
+    },
+    {
+      "id": "edit_review",
+      "keywords": ["润色", "修改", "审稿", "edit", "review"],
+      "knowledge": ["article_structure"],
+      "answer": {
+        "en": "Send the draft and I will mark structure gaps, tone breaks and unverifiable claims; numbers stay only when a source is attached.",
+        "zh-Hans": "把草稿发来，我标注结构缺口、语气断裂与不可核实声明；没有出处的数字一律删除。"
+      }
+    }
+  ],
+  "knowledge": [
+    {
+      "id": "brand_voice",
+      "title": {"en": "Brand voice", "zh-Hans": "品牌语气"},
+      "content": {
+        "en": "Short sentences, verb-first, no hype adjectives, no exclamation marks; every claim must be checkable.",
+        "zh-Hans": "短句、动词优先、不用夸张形容词与感叹号；每条声明都必须可核实。"
+      }
+    },
+    {
+      "id": "article_structure",
+      "title": {"en": "Article structure", "zh-Hans": "文章结构"},
+      "content": {
+        "en": "Problem → evidence (three sections) → counterpoint → conclusion with one actionable takeaway.",
+        "zh-Hans": "问题 → 三段论据 → 反方视角 → 结论给出一个可执行建议。"
+      }
+    }
+  ],
+  "workflow": {
+    "name": {"en": "Draft with editorial approval", "zh-Hans": "草稿与编辑审批"},
+    "description": {
+      "en": "Builtin draft → editorial approval → queue receipt, fully offline.",
+      "zh-Hans": "内置草稿 → 编辑审批 → 队列回执，全程离线。"
+    }
+  }
+}

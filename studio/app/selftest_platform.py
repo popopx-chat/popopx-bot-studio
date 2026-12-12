@@ -1464,8 +1464,10 @@ def group_ops_center(t: Any, harness: Any) -> None:
     t.check("Chat 无探针不冒充在线",
             hub["adapters"]["chat"]["reachable"] == "unknown")
     enabled_kinds = set(integration["executors"]["enabled_executors"])
+    # builtin_starter 是开箱即用的内置本地执行器（零外部模型/CLI），同属「仅本地」。
     t.check("默认启用仅本地执行器",
-            enabled_kinds == {"local", "provider", "mcp", "plugin"}, str(enabled_kinds))
+            enabled_kinds == {"local", "provider", "mcp", "plugin", "builtin_starter"},
+            str(enabled_kinds))
     t.eq("远端节点执行器默认停用",
          integration["executors"]["executors"]["remote_node"]["enabled"], False)
     t.eq("远端服务执行器默认停用",

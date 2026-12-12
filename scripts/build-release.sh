@@ -22,7 +22,7 @@ usage() {
   printf '  --out DIR            产物目录，默认 <repo>/dist\n'
   printf '  --builtin-pubkey KEY Ed25519 公钥（base64url 32 字节）；写入归档内置信任锚\n'
   printf '  --security 0|1       是否安全发行（决定 security_only 策略是否自动应用）\n'
-  printf '  --tests STRING       release-manifest 里的自检记录，如 48/14265\n'
+  printf '  --tests STRING       release-manifest 里的自检记录，如 49/14388\n'
 }
 
 while [ "$#" -gt 0 ]; do

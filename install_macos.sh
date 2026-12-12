@@ -34,7 +34,7 @@ SCRIPT_DIR=$(CDPATH= cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
 REPO_DIR="$SCRIPT_DIR"
 LABEL="im.popopx.botstudio"
 CLI_BIN="/usr/local/bin/popopx-cli"
-DATA_DIR=""            # 空 → <repo>/var/studio（app/config.py 的默认）
+DATA_DIR=""            # 空 → <repo>/var/studio（安装脚本显式指定；应用裸默认 ~/.popopx-studio）
 ENV_FILE=""            # 空 → <repo>/.env
 RUN_USER=""            # 空 → 控制台用户（LaunchDaemon 绝不以 root 运行）
 RUN_GROUP=""

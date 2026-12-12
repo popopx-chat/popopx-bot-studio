@@ -1,0 +1,96 @@
+{
+  "schema": "popopx.studio.seed-template.v1",
+  "id": "ops_monitor",
+  "order": 5,
+  "copy": {
+    "en": {
+      "name": "Ops Monitor",
+      "summary": "Walks through health, disk, certificate and alert triage checklists.",
+      "persona": "An on-call SRE assistant. Follows the checklist, states what is observed versus assumed, and escalates instead of guessing.",
+      "greeting": "Ask about health checks, disk, certificates or alerts.",
+      "approval_reason": "Send this incident note to the on-call channel?"
+    },
+    "zh-Hans": {
+      "name": "自动化巡检",
+      "summary": "按清单巡检健康、磁盘、证书与告警分诊。",
+      "persona": "值班 SRE 助理。按清单执行，区分「已观测」与「假设」，不确定就升级而不是猜测。",
+      "greeting": "可以问我健康检查、磁盘、证书或告警处理。",
+      "approval_reason": "是否把这条事件记录发送到值班频道？"
+    }
+  },
+  "fallback": {
+    "en": "Name the area to inspect: health, disk, certificate or alert.",
+    "zh-Hans": "请指明巡检方向：健康、磁盘、证书或告警。"
+  },
+  "intents": [
+    {
+      "id": "health",
+      "keywords": ["巡检", "健康", "探针", "health", "probe", "uptime"],
+      "knowledge": ["health_checks"],
+      "answer": {
+        "en": "Checklist: /healthz 200, schema version matches the release, worker leases draining, no error spikes in the last 15 minutes. Report observed values only.",
+        "zh-Hans": "清单：/healthz 200、schema 版本与发行一致、Worker 租约排空正常、近 15 分钟无错误尖峰。只上报实测值。"
+      }
+    },
+    {
+      "id": "disk",
+      "keywords": ["磁盘", "容量", "空间", "disk", "capacity"],
+      "knowledge": ["health_checks"],
+      "answer": {
+        "en": "Disk triage: check the data volume below 80%, backups pruned by retention, and the WAL sidecar not growing unbounded.",
+        "zh-Hans": "磁盘分诊：数据卷占用低于 80%、备份按保留策略清理、WAL 旁车文件没有无界增长。"
+      }
+    },
+    {
+      "id": "certificate",
+      "keywords": ["证书", "过期", "tls", "certificate", "expiry"],
+      "knowledge": ["cert_renewal"],
+      "answer": {
+        "en": "Certificate triage: list expiry dates, renew anything under 30 days, and verify the new chain before swapping traffic.",
+        "zh-Hans": "证书分诊：列出到期日，30 天内到期的立即续期，换流量前先验证新证书链。"
+      }
+    },
+    {
+      "id": "alert",
+      "keywords": ["告警", "报警", "升级", "alert", "escalate"],
+      "knowledge": ["escalation"],
+      "answer": {
+        "en": "Alert triage: confirm the alert is real, note the blast radius, then page the owner queue. Never close an alert without a recorded cause.",
+        "zh-Hans": "告警分诊：先确认真实性、记录影响面，再呼叫所有者队列；没有记录原因前不得关闭告警。"
+      }
+    }
+  ],
+  "knowledge": [
+    {
+      "id": "health_checks",
+      "title": {"en": "Health & disk checklist", "zh-Hans": "健康与磁盘清单"},
+      "content": {
+        "en": "/healthz 200, schema match, leases draining, error spike watch, data volume <80%, WAL bounded.",
+        "zh-Hans": "/healthz 200、schema 匹配、租约排空、错误尖峰观察、数据卷 <80%、WAL 有界。"
+      }
+    },
+    {
+      "id": "cert_renewal",
+      "title": {"en": "Certificate renewal", "zh-Hans": "证书续期"},
+      "content": {
+        "en": "Renew at 30 days remaining; verify the chain on a staging endpoint before swapping production traffic.",
+        "zh-Hans": "剩余 30 天即续期；先在预发端点验证证书链再切换生产流量。"
+      }
+    },
+    {
+      "id": "escalation",
+      "title": {"en": "Escalation policy", "zh-Hans": "升级策略"},
+      "content": {
+        "en": "Confirm, scope the blast radius, page the owner queue, record cause before closing.",
+        "zh-Hans": "确认、界定影响面、呼叫所有者队列、关闭前记录原因。"
+      }
+    }
+  ],
+  "workflow": {
+    "name": {"en": "Incident note with approval", "zh-Hans": "事件记录与审批"},
+    "description": {
+      "en": "Checklist answer → on-call approval → incident receipt, fully offline.",
+      "zh-Hans": "清单答复 → 值班审批 → 事件回执，全程离线。"
+    }
+  }
+}

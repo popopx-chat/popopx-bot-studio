@@ -10,6 +10,34 @@
 日历永远等主人点确认；两个替身之间走**只交换掩码时段**的端到端加密 A2A 协商，
 外部访客则用一条零安装、零注册、不留邮箱的一次性网页链接约时间。
 
+## 30 秒开箱即用（零配置）
+
+前提只有一个：Python 3.11+（或 Docker）。不需要 `.env`、不需要事先准备任何密钥或令牌，
+也不需要外部模型和 `popopx-cli`，就能创建并跑起第一个智能体。
+
+```bash
+git clone https://github.com/popopx-chat/popopx-bot-studio.git
+cd popopx-bot-studio
+./scripts/quickstart.sh
+```
+
+首次启动会自动创建 `~/.popopx-studio/`（可用 `POPOPX_STUDIO_DATA_DIR` 覆盖），以 `0600`
+权限生成全部密钥——`field.key`（AES-GCM 字段主密钥）、`eco.key`（PAP 生态根密钥，每个 Bot 的
+Ed25519 身份由它域分离派生）与管理员令牌，**不往仓库里写任何东西**——并把 SQLite 账本迁移到
+当前 **schema v17**，随后打印控制台地址和**只打印一次**的管理员令牌。打开
+`http://127.0.0.1:8090/` 粘贴令牌，控制台会展示 **3 步向导**：名称与人设 → 行业模板 → 生成 Bot。
+`studio/seed_templates/` 内置五套模板（`customer_support`、`knowledge_qa`、`workflow_assistant`、
+`content_creator`、`ops_monitor`），每套都带人设、最小工具白名单和一张已发布的 Workflow v2 图。
+生成后页面给出连接串 `popopx://bot/<bot_id>?fp=…&pap=…` 与二维码，以及 Live Playground：
+回答由 `builtin_starter` 执行器在本进程内生成，每一次外发都会先暂停等你放行或拒绝。
+
+Docker 同样零配置：
+
+```bash
+docker compose up -d
+docker compose logs studio | head -40   # 控制台地址 + 一次性管理员令牌
+```
+
 - 许可：代码 AGPL-3.0-only（见 `LICENSE`）；内置的 Needle 3 权重是第三方 Apache-2.0 资产，
   许可原文与署名见 `studio/assets/models/`（第 12 节）。
 - 零二进制捆绑：本仓库不包含、不下载分发任何 `popopx-chat` 编译产物；运行期只通过
@@ -17,7 +45,7 @@
   `/usr/local/bin/popopx-cli`，或用 `--no-node-download` 完全跳过。
 - 模型零下载：`needle3.cact`（33.7 MiB，<50 MB）随仓库内置，加载前做 SHA-256 完整性校验，
   部署启动后即刻可用；没有 C 运行时或 SDK 时自动退回本仓自带的确定性抽取器（第 5 节）。
-- 自检门禁：`python3 -m app.main --self-test` → **48 组 / 14265 条真实断言 / 0 失败 / 约 35 秒 / 退出码 0**，
+- 自检门禁：`python3 -m app.main --self-test` → **49 组 / 14388 条真实断言 / 0 失败 / 约 36 秒 / 退出码 0**，
   只依赖 `studio/tests/fake_popopx_cli.py`（同样讲真协议、且把 profile 存在 `bot_chat.db` 里的有状态替身），不联网、不连 SMP。
 - 独立 Agent 平台：统一执行器契约（本地 / Provider / MCP / 插件 / 远端节点 / 外部服务）、单一权威的
   16 态任务账本与带租约/心跳/退避/DLQ 的派发 Worker、版本化工作流引擎（草稿 → 不可变发布 → 运行，
@@ -211,12 +239,14 @@ systemctl status popopx-bot-studio
 ### Docker
 
 ```bash
-cp .env.example .env && chmod 600 .env      # 填入 STUDIO_ADMIN_TOKEN
-docker compose up -d
+docker compose up -d                       # 零配置：不需要 .env，也不需要令牌
+docker compose logs studio | head -40     # 控制台地址 + 一次性管理员令牌
 ```
 
 Compose 只在宿主机回环发布端口（`127.0.0.1:${STUDIO_HOST_PORT:-8090}:8090`），
-Bot 控制端口不对外发布，源码卷只读挂载，状态存命名卷 `studio-data`。
+Bot 控制端口不对外发布，源码卷只读挂载，状态存命名卷 `studio-data`——自动生成的
+`0600` 密钥与管理员令牌就在卷内（容器内 `/var/lib/popopx-studio`）。如需固定令牌或
+自定义端口，把 `.env.example` 复制为 `.env`（`chmod 600`）后重新 `docker compose up -d`。
 
 ## 4. Web 控制台与 API
 
@@ -657,7 +687,8 @@ cd studio
 | `tool_registry` | 50 | 统一工具 schema（权限、超时、风险级、版本）、每 Bot 授权交集、文件与域名作用域解析后 fail-closed、配额与滑动窗口限流、每 Bot 加密 Secret 封装柜与跨 Bot 拒绝、Ed25519 签名执行回执 |
 | `ops_center` | 81 | 六面板数据形状（Bot Fleet、Workflow Monitor、Task Center、Integration Center、Security Center、Resource Center）、按 `trace_id`/`task_id`/`correlation_id` 串联的 `trace`、适配器 enabled/configured/reachable 如实展示、一次性探测与开关语义，以及 401/422 边界 |
 | `signed_update` | 380 | `release-manifest.json` 模式/签名矩阵（通过、篡改、错钥、垃圾数据、逐字段非法值）、受信公钥 env/内置解析与指纹、manual/security_only/auto 策略判定、双目录启动/staging/切换/回滚/清理与外来符号链接、权限拒绝、0600 journal 合并语义、Worker 排空等待与超时审计及停止认领、物理数据库备份（精确文件名、0600、完整性、复用、坏备份拒绝）、网络篡改矩阵（SUMS/清单/归档/BUILD-MANIFEST 签名、版本与摘要漂移、穿越、重定向、staging 清理）、切换成功、健康失败数据库还原与启动/停止/备份失败、服务端 apply/rollback 的 journal 与 spawn 失败恢复、运营中心更新 API（鉴权、confirm、grace、trace 时间线、无更新器 503），以及真实 CLI（`status --json`、无 `--yes` 拒绝 apply） |
-| 合计 | **14265** | 48/48 组 0 失败，退出码 0 |
+| `quickstart` | 121 | 空数据目录零配置引导（一次性高熵管理员令牌 0600 落盘且幂等复用、field/eco 密钥生成、严格模式不生成任何密钥且不落令牌文件）、5 套行业模板、用生成令牌冷启动直达管理 API、模板绑定的 `builtin_starter` 回答（意图、来源、可读兜底）、带人设/工具/已发布工作流的 Bot 创建、连接 URI（`popopx://bot/…?fp=sha256:…&pap=…`）与方形二维码矩阵，以及 Live Playground 审批闭环（待决绑定、放行与拒绝、事后无待决项） |
+| 合计 | **14388** | 49/49 组 0 失败，退出码 0 |
 
 ## 11. 运维与安全注意
 

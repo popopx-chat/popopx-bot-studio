@@ -13,6 +13,37 @@ taps confirm. Two stand-ins negotiate over end-to-end-encrypted SMP **exchanging
 slots only**, while external visitors book through a one-time web link that needs no install, no
 account and no e-mail address.
 
+## 30-second zero-config quick start
+
+Prerequisite: Python 3.11+ — or Docker. No `.env`, no keys, no token, no external model and no
+`popopx-cli` are needed to create and run your first agent.
+
+```bash
+git clone https://github.com/popopx-chat/popopx-bot-studio.git
+cd popopx-bot-studio
+./scripts/quickstart.sh
+```
+
+The first boot creates `~/.popopx-studio/` (override with `POPOPX_STUDIO_DATA_DIR`), generates
+every secret with `0600` permissions — `field.key` (AES-GCM field master key), `eco.key` (PAP
+ecosystem root; per-Bot Ed25519 identities are derived from it) and the admin token — and
+nothing is written into the repository, migrates the SQLite ledger to the current schema
+**v17**, and prints the console URL plus the admin token **exactly once**. Open
+`http://127.0.0.1:8090/`, paste the token, and the console shows a **3-step wizard**: name &
+persona → industry template → create the Bot. Five templates ship in `studio/seed_templates/`
+(`customer_support`, `knowledge_qa`, `workflow_assistant`, `content_creator`, `ops_monitor`),
+each with a persona, a minimal tool allowlist and a published Workflow v2 graph. The result page
+shows the connect URI `popopx://bot/<bot_id>?fp=…&pap=…` with a QR code, and a Live Playground:
+answers are produced in-process by the `builtin_starter` executor, and every outgoing delivery
+pauses for your approve/reject decision.
+
+Docker is equally zero-config:
+
+```bash
+docker compose up -d
+docker compose logs studio | head -40   # console URL + one-time admin token
+```
+
 - Licence: code is AGPL-3.0-only (see `LICENSE`); the bundled Needle 3 weights are a third-party
   Apache-2.0 asset — text and attribution live in `studio/assets/models/` (section 12).
 - Zero binary bundling: this repository never contains or ships a compiled `popopx-chat`
@@ -22,8 +53,8 @@ account and no e-mail address.
 - Zero model downloads: `needle3.cact` (33.7 MiB, under 50 MB) ships inside the repository, is
   SHA-256 verified before loading, and is usable the moment the service starts. Without a C
   runtime or SDK the runtime falls back to the deterministic extractor in this repo (section 5).
-- Self-test gate: `python3 -m app.main --self-test` → **48 groups / 14265 real assertions /
-  0 failures / ~35 s / exit code 0**. It only needs `studio/tests/fake_popopx_cli.py`
+- Self-test gate: `python3 -m app.main --self-test` → **49 groups / 14388 real assertions /
+  0 failures / ~36 s / exit code 0**. It only needs `studio/tests/fake_popopx_cli.py`
   (a local stand-in that speaks the same wire protocol and keeps profiles in `bot_chat.db`,
   so it survives a restart like the real CLI) — no network, no SMP server.
 - Independent agent platform: a unified executor contract (local / provider / MCP / plugin /
@@ -237,13 +268,16 @@ weight file is worse than having no on-device model at all.
 ### Docker
 
 ```bash
-cp .env.example .env && chmod 600 .env      # set STUDIO_ADMIN_TOKEN
-docker compose up -d
+docker compose up -d                       # zero config: no .env, no token
+docker compose logs studio | head -40     # console URL + one-time admin token
 ```
 
 Compose publishes on the host loopback only
 (`127.0.0.1:${STUDIO_HOST_PORT:-8090}:8090`), never publishes the Bot control ports,
-mounts the sources read-only and keeps state in the named volume `studio-data`.
+mounts the sources read-only and keeps state in the named volume `studio-data` (the
+generated `0600` keys and admin token live there, inside the container at
+`/var/lib/popopx-studio`). To pin a token or customise ports, copy `.env.example` to `.env`
+(`chmod 600`) and `docker compose up -d` again.
 
 ## 4. Console and APIs
 
@@ -782,7 +816,8 @@ cd studio
 | `tool_registry` | 50 | unified tool schema (permissions, timeout, risk level, version), per-Bot grant intersection, file and domain scopes resolved fail-closed, quota and sliding-window rate limits, encrypted per-Bot secret vault with cross-Bot denial, and Ed25519-signed execution receipts |
 | `ops_center` | 81 | the six panels' data shapes (Bot Fleet, Workflow Monitor, Task Center, Integration Center, Security Center, Resource Center), `trace` lookup by `trace_id`/`task_id`/`correlation_id`, adapter enabled/configured/reachable shown truthfully, one-shot probe and toggle semantics, and 401/422 boundaries |
 | `signed_update` | 380 | `release-manifest.json` schema/signature matrix (pass, tamper, wrong key, garbage, every invalid field), trusted-key env/builtin resolution and fingerprints, manual/security_only/auto policy decisions, two-directory layout bootstrap/stage/activate/rollback/cleanup with foreign-symlink and permission refusals, 0600 journal merge semantics, worker drain wait/timeout with timeout audit and claim blocking, physical DB backup (exact name, 0600, integrity, reuse, corrupt-backup refusal), network tamper matrix (sums/manifest/archive/BUILD-MANIFEST signatures, version/sha drift, traversal, redirects, staging cleanup), rollout success plus health-failure database restore and start/stop/backup failures, service apply/rollback journaling with spawn-failure recovery, the ops-center update API (auth, confirm, grace, trace timeline, 503 without updater) and the real CLI (`status --json`, `apply` without `--yes` refused) |
-| total | **14265** | 48/48 groups, 0 failures, exit code 0 |
+| `quickstart` | 121 | zero-config bootstrap on a fresh data dir (one-time high-entropy admin token persisted 0600 and reused idempotently, field/eco key generation, strict mode that generates nothing and never writes a token file), the five seed templates, cold start reaching the admin API with the generated token, template-bound `builtin_starter` answers (intent, sources, readable fallback), Bot creation with persona/tools/published workflow, the connect URI (`popopx://bot/…?fp=sha256:…&pap=…`) with a square QR matrix, and the Live Playground approval loop (pending binding, approve and reject, no pending approval afterwards) |
+| total | **14388** | 49/49 groups, 0 failures, exit code 0 |
 
 ## 11. Operations and security notes
 

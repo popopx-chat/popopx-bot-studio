@@ -168,11 +168,11 @@ def permission_warnings(
 
 
 def default_data_dir() -> Path:
-    override = os.environ.get("STUDIO_DATA_DIR")
+    """零配置默认目录：``~/.popopx-studio``（可用环境变量覆盖）。"""
+    override = os.environ.get("POPOPX_STUDIO_DATA_DIR") or os.environ.get("STUDIO_DATA_DIR")
     if override:
         return Path(override).expanduser().resolve()
-    root = Path(__file__).resolve().parents[2]
-    return (root / "var" / "studio").resolve()
+    return (Path.home() / ".popopx-studio").resolve()
 
 
 @dataclass
@@ -183,6 +183,9 @@ class Settings:
     port: int = DEFAULT_PORT
     admin_token: str = ""
     environment: str = "development"
+    #: ``POPOPX_STUDIO_STRICT_SECRETS=1``：关闭零配置引导里的自动生成动作
+    #: （管理员令牌 / 密钥文件必须由运维显式提供；production 环境始终如此）。
+    strict_secrets: bool = False
     #: 历史客户端的过渡开关：为 True 时才接受 ``?token=`` 查询串凭证。
     #: 默认关闭（P0-01）；开启会在每次使用查询串认证时返回弃用告警头。
     allow_query_token: bool = False
@@ -278,6 +281,10 @@ class Settings:
     @property
     def eco_key_file(self) -> Path:
         return self.data_dir / "eco.key"
+
+    @property
+    def admin_token_file(self) -> Path:
+        return self.data_dir / "admin.token"
 
     def _read_key(self, path: Path) -> str:
         try:
@@ -400,6 +407,8 @@ class Settings:
             pairs.append(("字段加密主密钥", self.field_key_file))
         if self.eco_key_file.exists():
             pairs.append(("PAP 生态密钥文件", self.eco_key_file))
+        if self.admin_token_file.exists():
+            pairs.append(("管理员令牌文件", self.admin_token_file))
         findings = permission_warnings(pairs)
         if self.bots_dir.is_dir():
             # 目录位是 0710/0700 级别，用 0600 去比对会把 x 位误报成越权。
@@ -557,7 +566,9 @@ def load_settings(
             "如确需对外暴露请显式设置 STUDIO_ALLOW_LAN=1"
         )
 
-    data_dir = Path(env.get("STUDIO_DATA_DIR") or default_data_dir()).expanduser().resolve()
+    data_dir = Path(
+        env.get("POPOPX_STUDIO_DATA_DIR") or env.get("STUDIO_DATA_DIR") or default_data_dir()
+    ).expanduser().resolve()
     cli_bin = Path(env.get("CLI_BIN_PATH") or DEFAULT_CLI_BIN_PATH).expanduser()
     port = _int_env(env, "STUDIO_PORT", DEFAULT_PORT)
     if not 1 <= port <= 65535:
@@ -703,6 +714,7 @@ def load_settings(
         port=port,
         admin_token=admin_token,
         environment=environment,
+        strict_secrets=_bool_env(env, "POPOPX_STUDIO_STRICT_SECRETS", False),
         allow_query_token=allow_query_token,
         auth_failure_limit=auth_failure_limit,
         auth_failure_window=auth_failure_window,
@@ -778,7 +790,8 @@ def load_settings(
     settings.startup_warnings.extend(settings.security_warnings())
     if not admin_token:
         settings.startup_warnings.append(
-            "未设置 STUDIO_ADMIN_TOKEN：管理路由将全部返回 401，请运行 start_macos.sh 或在 .env 中写入令牌"
+            "未设置 STUDIO_ADMIN_TOKEN：零配置服务启动（--serve）会自动生成一次性管理员令牌并写入 "
+            f"{settings.admin_token_file}；其它命令请显式设置令牌或使用 --token"
         )
     if allow_query_token:
         settings.startup_warnings.append(

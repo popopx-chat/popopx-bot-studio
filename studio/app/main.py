@@ -97,6 +97,9 @@ from . import workflow_admin
 from .agent_runtime import AgentRuntime, PLUGIN_ID as AGENT_PLUGIN_ID, build_sender
 from .agent_versioning import AgentVersioner, add_version_routes
 from .auto_update import AutoUpdater, UpdateError
+from .bootstrap import prepare_zero_config
+from .builtin_starter import BuiltinStarterExecutor
+from .quickstart import add_quickstart_routes
 from updater.updater import SignedUpdater
 from .chat_task_cards import TaskChatBridge
 from .eco_admin import add_eco_routes
@@ -564,6 +567,8 @@ def build_stack(
     executors.register(ProviderExecutor(providers.chat))
     executors.register(MCPExecutor(allow_loopback=True))
     executors.register(PluginExecutor())
+    # 开箱即用：零外部模型/CLI 的内置回答执行器（seed_templates 模板绑定驱动）。
+    executors.register(BuiltinStarterExecutor(ledger))
 
     async def _dispatch_node(
         *, node_id: str, capability: str, payload: Mapping[str, Any], task_id: str
@@ -1120,6 +1125,8 @@ def _register_routes(app: FastAPI) -> None:
     im_bridge.add_im_routes(app)
     # PAP v1 生态调用（hub 入站 / Mac Node 回调）与签名自更新管理面
     add_eco_routes(app, require_admin)
+    # 开箱即用：模板目录、3 步向导建 Bot、连接 URI/二维码与 Live Playground
+    add_quickstart_routes(app, require_admin)
     # Operations Center：六只读面板、trace 时间线与可选适配器探测
     add_ops_routes(app, require_admin)
     # 多 Provider 注册、Agent 版本账本与会话回放（全部只读/管理面，只在回环暴露）
@@ -2045,10 +2052,18 @@ def cmd_serve(settings: Settings, *, reload: bool = False) -> int:
         print(f"拒绝启动：{exc}", file=sys.stderr)
         return 75
     try:
+        # 零配置引导：数据目录 / 0600 密钥 / SQLite 迁移 / 一次性管理员令牌。
+        # 必须在 configure_logging 之前完成，新生成的令牌同时进入脱敏登记。
+        zero = prepare_zero_config(settings)
         configure_logging(
             level="INFO",
             json_mode=str(settings.log_format or "").lower() == "json",
-            secrets=[settings.admin_token, settings.reasoner_api_key, settings.mac_node_token],
+            secrets=[
+                settings.admin_token,
+                settings.reasoner_api_key,
+                settings.mac_node_token,
+                str(zero.get("token") or ""),
+            ],
         )
         if not safe_fs.SAFE_WALK:
             print(
@@ -2057,6 +2072,21 @@ def cmd_serve(settings: Settings, *, reload: bool = False) -> int:
             )
         for warning in settings.startup_warnings:
             print(f"[warn] {warning}", file=sys.stderr)
+        keys = ", ".join(zero.get("keys_ready") or []) or "不生成（严格模式）"
+        print(
+            f"[info] 数据目录 {zero['data_dir']}（schema v{zero['schema_version']}；密钥：{keys}）"
+        )
+        print(f"[info] 控制台地址 http://{settings.host}:{settings.port}/")
+        if zero.get("token_created"):
+            print(
+                f"[info] 首次启动：管理员令牌（仅本次打印，已保存到 "
+                f"{settings.admin_token_file}，权限 0600）：{zero['token']}"
+            )
+        elif zero.get("admin_token_source") == "file":
+            print(f"[info] 管理员令牌读取自 {settings.admin_token_file}（权限 0600）")
+        # stdout 被重定向/被 docker 接管时是块缓冲：一次性令牌必须在进程存活期间
+        # 对 `> log` 与 `docker compose logs` 可见，因此显式冲掉缓冲区。
+        sys.stdout.flush()
         app = create_app(settings)
         uvicorn.run(app, host=settings.host, port=settings.port, log_level="info", reload=False)
         return 0

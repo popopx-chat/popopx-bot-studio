@@ -7,6 +7,7 @@ import { api, loginWithToken, logoutSession, readSession } from "../api";
 vi.mock("../Overview", () => ({ default: () => null }));
 vi.mock("../Orchestration", () => ({ default: () => null }));
 vi.mock("../Security", () => ({ default: () => null }));
+vi.mock("../Quickstart", () => ({ default: () => null }));
 
 vi.mock("../api", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../api")>();
