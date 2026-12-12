@@ -244,6 +244,80 @@ def default_restart_runner(argv: List[str], cwd: Path) -> Tuple[int, str]:
     return int(completed.returncode), detail[-1024:]
 
 
+def safe_extract_archive(archive_path: Path, version: str, staging_root: Path) -> Tuple[Path, int]:
+    """安全解包单个发行归档；拒绝链接/越权路径并校验 VERSION 与内嵌 manifest。"""
+    expected_prefix = f"popopx-bot-studio-{version}"
+    target_root = staging_root / "tree"
+    target_root.mkdir(mode=0o700)
+    members = 0
+    total = 0
+    try:
+        with tarfile.open(archive_path, mode="r|gz") as archive:
+            for member in archive:
+                members += 1
+                if members > MAX_MEMBERS:
+                    raise UpdateError("archive_invalid", "归档成员数超过上限", status_code=502)
+                name = member.name.replace("\\", "/").lstrip("./")
+                if not name or name.startswith("/"):
+                    raise UpdateError("archive_invalid", f"归档条目路径非法：{member.name}")
+                path = PurePosixPath(name)
+                if any(part in {"", ".", ".."} for part in path.parts):
+                    raise UpdateError("archive_invalid", f"归档条目含越权段：{member.name}")
+                if path.parts[0] != expected_prefix:
+                    raise UpdateError("archive_invalid", f"归档顶层目录不是 {expected_prefix}/")
+                relative = path.parts[1:]
+                if not relative:
+                    if not member.isdir():
+                        raise UpdateError("archive_invalid", "归档顶层必须是目录")
+                    continue
+                if member.issym() or member.islnk():
+                    raise UpdateError("archive_invalid", f"归档不允许链接：{member.name}")
+                if not (member.isdir() or member.isfile()):
+                    raise UpdateError("archive_invalid", f"归档不允许特殊条目：{member.name}")
+                destination = target_root.joinpath(*relative)
+                resolved_parent = destination.parent.resolve()
+                if target_root.resolve() not in resolved_parent.parents and resolved_parent != target_root.resolve():
+                    raise UpdateError("archive_invalid", f"归档条目越出解包目录：{member.name}")
+                if member.isdir():
+                    destination.mkdir(mode=0o755, parents=True, exist_ok=True)
+                    continue
+                total += int(member.size)
+                if total > MAX_EXTRACTED_BYTES:
+                    raise UpdateError("archive_too_large", "解包体积超过 1 GiB", status_code=413)
+                destination.parent.mkdir(mode=0o755, parents=True, exist_ok=True)
+                source = archive.extractfile(member)
+                if source is None:
+                    raise UpdateError("archive_invalid", f"无法读取归档条目：{member.name}")
+                with open(destination, "xb") as out:
+                    while True:
+                        chunk = source.read(1024 * 1024)
+                        if not chunk:
+                            break
+                        out.write(chunk)
+                mode = (member.mode & 0o777) or 0o644
+                os.chmod(destination, mode)
+    except tarfile.TarError as exc:
+        raise UpdateError("archive_invalid", f"归档无法解包：{exc.__class__.__name__}", status_code=502) from None
+    except UpdateError:
+        shutil.rmtree(staging_root, ignore_errors=True)
+        raise
+    version_file = target_root / "VERSION"
+    try:
+        archived = version_file.read_text(encoding="utf-8").strip()
+    except OSError:
+        raise UpdateError("archive_invalid", "归档缺少 VERSION", status_code=502) from None
+    if archived != version:
+        raise UpdateError("archive_invalid", "归档内 VERSION 与 tag 不一致", status_code=502)
+    manifest_path = target_root / "BUILD-MANIFEST.json"
+    try:
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        raise UpdateError("archive_invalid", "归档缺少可解析的 BUILD-MANIFEST.json", status_code=502) from None
+    if not isinstance(manifest, Mapping) or str(manifest.get("version")) != version:
+        raise UpdateError("archive_invalid", "归档 manifest 的 version 与 tag 不一致", status_code=502)
+    return target_root, total
+
+
 class AutoUpdater:
     def __init__(
         self,
@@ -463,76 +537,7 @@ class AutoUpdater:
             raise
 
     def _safe_extract(self, archive_path: Path, version: str, staging_root: Path) -> Tuple[Path, int]:
-        expected_prefix = f"popopx-bot-studio-{version}"
-        target_root = staging_root / "tree"
-        target_root.mkdir(mode=0o700)
-        members = 0
-        total = 0
-        try:
-            with tarfile.open(archive_path, mode="r|gz") as archive:
-                for member in archive:
-                    members += 1
-                    if members > MAX_MEMBERS:
-                        raise UpdateError("archive_invalid", "归档成员数超过上限", status_code=502)
-                    name = member.name.replace("\\", "/").lstrip("./")
-                    if not name or name.startswith("/"):
-                        raise UpdateError("archive_invalid", f"归档条目路径非法：{member.name}")
-                    path = PurePosixPath(name)
-                    if any(part in {"", ".", ".."} for part in path.parts):
-                        raise UpdateError("archive_invalid", f"归档条目含越权段：{member.name}")
-                    if path.parts[0] != expected_prefix:
-                        raise UpdateError("archive_invalid", f"归档顶层目录不是 {expected_prefix}/")
-                    relative = path.parts[1:]
-                    if not relative:
-                        if not member.isdir():
-                            raise UpdateError("archive_invalid", "归档顶层必须是目录")
-                        continue
-                    if member.issym() or member.islnk():
-                        raise UpdateError("archive_invalid", f"归档不允许链接：{member.name}")
-                    if not (member.isdir() or member.isfile()):
-                        raise UpdateError("archive_invalid", f"归档不允许特殊条目：{member.name}")
-                    destination = target_root.joinpath(*relative)
-                    resolved_parent = destination.parent.resolve()
-                    if target_root.resolve() not in resolved_parent.parents and resolved_parent != target_root.resolve():
-                        raise UpdateError("archive_invalid", f"归档条目越出解包目录：{member.name}")
-                    if member.isdir():
-                        destination.mkdir(mode=0o755, parents=True, exist_ok=True)
-                        continue
-                    total += int(member.size)
-                    if total > MAX_EXTRACTED_BYTES:
-                        raise UpdateError("archive_too_large", "解包体积超过 1 GiB", status_code=413)
-                    destination.parent.mkdir(mode=0o755, parents=True, exist_ok=True)
-                    source = archive.extractfile(member)
-                    if source is None:
-                        raise UpdateError("archive_invalid", f"无法读取归档条目：{member.name}")
-                    with open(destination, "xb") as out:
-                        while True:
-                            chunk = source.read(1024 * 1024)
-                            if not chunk:
-                                break
-                            out.write(chunk)
-                    mode = (member.mode & 0o777) or 0o644
-                    os.chmod(destination, mode)
-        except tarfile.TarError as exc:
-            raise UpdateError("archive_invalid", f"归档无法解包：{exc.__class__.__name__}", status_code=502) from None
-        except UpdateError:
-            shutil.rmtree(staging_root, ignore_errors=True)
-            raise
-        version_file = target_root / "VERSION"
-        try:
-            archived = version_file.read_text(encoding="utf-8").strip()
-        except OSError:
-            raise UpdateError("archive_invalid", "归档缺少 VERSION", status_code=502) from None
-        if archived != version:
-            raise UpdateError("archive_invalid", "归档内 VERSION 与 tag 不一致", status_code=502)
-        manifest_path = target_root / "BUILD-MANIFEST.json"
-        try:
-            manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            raise UpdateError("archive_invalid", "归档缺少可解析的 BUILD-MANIFEST.json", status_code=502) from None
-        if not isinstance(manifest, Mapping) or str(manifest.get("version")) != version:
-            raise UpdateError("archive_invalid", "归档 manifest 的 version 与 tag 不一致", status_code=502)
-        return target_root, total
+        return safe_extract_archive(archive_path, version, staging_root)
 
     # --------------------------------------------------------------- apply
     def _marker_path(self) -> Path:

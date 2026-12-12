@@ -27,15 +27,18 @@ expect() {
   fi
 }
 
-# golden fixture：一个归档 + SHA256SUMS.txt + BUILD-MANIFEST.json + 两份 detached 签名 + notes
+# golden fixture：一个归档 + SHA256SUMS.txt + BUILD-MANIFEST.json + release-manifest.json
+# + 四份 detached 签名 + notes（与 verify-release-assets.sh 的 EXPECTED 集合同步）
 fixture() {
   local dir="$1" tag="$2"
   mkdir -p "$dir"
   printf 'archive-%s' "$tag" > "$dir/popopx-bot-studio-9.9.9.tar.gz"
   printf '{"version":"9.9.9","commit":"deadbeef"}\n' > "$dir/BUILD-MANIFEST.json"
   ( cd "$dir" && "${HASH[@]}" popopx-bot-studio-9.9.9.tar.gz BUILD-MANIFEST.json > SHA256SUMS.txt )
+  printf '{"schema":"popopx.studio.release-manifest.v1","version":"9.9.9"}\n' > "$dir/release-manifest.json"
   printf 'sig-%s\n' "$tag" > "$dir/SHA256SUMS.txt.sig"
   printf 'sig-archive-%s\n' "$tag" > "$dir/popopx-bot-studio-9.9.9.tar.gz.sig"
+  printf 'sig-manifest-%s\n' "$tag" > "$dir/release-manifest.json.sig"
 }
 
 new_case() {
@@ -117,6 +120,20 @@ printf 'sig-tampered\n' > "$CASE/new/popopx-bot-studio-9.9.9.tar.gz.sig"
 run
 expect "签名差异退出码" 2 "$RC"
 expect "签名差异点名" 1 "$(printf '%s' "$OUTPUT" | grep -c '资产内容不同：popopx-bot-studio-9.9.9.tar.gz.sig')"
+
+# 10) 现有 Release 缺少更新清单签名 → 2
+new_case missing-release-manifest-signature
+rm "$CASE/existing/release-manifest.json.sig"
+run
+expect "缺清单签名退出码" 2 "$RC"
+expect "缺清单签名点名" 1 "$(printf '%s' "$OUTPUT" | grep -c '现有 Release 缺少资产：release-manifest.json.sig')"
+
+# 11) 更新清单内容不同 → 2
+new_case release-manifest-differs
+printf '{"schema":"popopx.studio.release-manifest.v1","version":"9.9.8"}\n' > "$CASE/new/release-manifest.json"
+run
+expect "清单差异退出码" 2 "$RC"
+expect "清单差异点名" 1 "$(printf '%s' "$OUTPUT" | grep -c '资产内容不同：release-manifest.json')"
 
 if [ "$failures" -gt 0 ]; then
   echo "发行资产校验夹具失败：$failures/$checks" >&2

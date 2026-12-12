@@ -119,6 +119,33 @@ Mac Node 是 12 键 field=value 文本签名信封。**不做桥接**，调用�
 归档与 `BUILD-MANIFEST.json` 两项 → 归档 SHA-256 必须匹配 → 解包拒绝链接/设备/绝对
 路径/`..`/setuid。任何一步失败都保留旧目录。
 
+### 8.1 签名原子在线更新（`popopx-studio update`）
+
+在 8 的基础上增加 `release-manifest.json` 校验与双目录原子切换。策略只决定
+「是否允许自动应用」，任何策略都会先过 Ed25519 验签与 SHA-256。
+
+| 变量 | 默认 | 说明 |
+| --- | --- | --- |
+| `POPOPX_STUDIO_AUTO_UPDATE` | `manual` | `manual` / `security_only` / `auto`。 |
+| `POPOPX_STUDIO_UPDATE_PUBKEY` | 空 | 签名公钥；空 = 回退 `UPDATE_PUBKEY`，再空 = 内置公钥。 |
+| `POPOPX_STUDIO_UPDATE_INSTALL_DIR` | 空 | 布局根（绝对路径）；空 = 回退 `UPDATE_INSTALL_DIR`。 |
+| `POPOPX_STUDIO_UPDATE_STOP_COMMAND` | 空 | JSON 字符串数组（不经 shell）；apply 前停旧版。 |
+| `POPOPX_STUDIO_UPDATE_START_COMMAND` | 空 | JSON 字符串数组；切换后启动新版并探测健康。 |
+| `POPOPX_STUDIO_UPDATE_RESTART_COMMAND` | 空 | 单命令重启；空 = 回退 `UPDATE_RESTART_COMMAND`。 |
+| `POPOPX_STUDIO_UPDATE_HEALTH_URL` | 空 | `/healthz` 地址；只允许回环（如 `http://127.0.0.1:8090/healthz`）。 |
+| `POPOPX_STUDIO_UPDATE_HEALTH_TIMEOUT` | `60` | 健康探测超时（秒，5–600）。 |
+| `POPOPX_STUDIO_UPDATE_POLL_INTERVAL` | `1` | 探测轮询间隔（秒，0.05–30）。 |
+| `POPOPX_STUDIO_UPDATE_GRACE_SECONDS` | `30` | 租约排空宽限（秒，0–600）；超时拒绝切换并写审计。 |
+
+切换流程：排空 Worker 租约（活跃工作流未结束时拒绝）→ 物理备份
+`<db>.pre-update-<version>.bak`（0600 + `integrity_check`）→ `release-manifest.json`
+Ed25519 验签 + 归档 SHA-256 → 符号链接原子切到 `<install>.releases/<version>` →
+启动并探测 `/healthz`（回环、`ok` 且版本一致）；任一步失败自动切回旧版并还原数据库。
+journal 落在 `<install>.update-journal.json`（0600），`update rollback` 据此恢复。
+运营中心 `GET /api/admin/ops/update/status`、`POST .../check|drain|resume|apply|rollback`，
+每次动作以 `trace_id` 写 `admin_audit_logs`。CLI：`popopx-studio update
+status|check|apply --yes [--offline]|rollback --yes|resume`。
+
 ## 9. 访客预约门户
 
 | 变量 | 默认 | 说明 |

@@ -476,6 +476,9 @@ class TaskDispatchWorker:
         self.poll_interval = max(0.05, float(poll_interval))
         self._loop_task: Optional[asyncio.Task] = None
         self._stopping = asyncio.Event()
+        self._draining = False
+        self._drain_result: Dict[str, Any] = {}
+        self._active_jobs: set[str] = set()
         self.processed = 0
         self.failed = 0
 
@@ -496,6 +499,66 @@ class TaskDispatchWorker:
                 await task
             except (asyncio.CancelledError, Exception):  # noqa: BLE001
                 pass
+
+    # ------------------------------------------------------------- drain
+    def _active_lease_count(self) -> int:
+        try:
+            with self.db.transaction() as conn:
+                row = conn.execute(
+                    "SELECT COUNT(*) AS total FROM dispatch_jobs "
+                    "WHERE status IN ('leased','accepted','running')"
+                ).fetchone()
+            return int(row["total"] if row is not None else 0)
+        except Exception:  # noqa: BLE001 - 排空探测不能因 DB 异常卡死
+            return len(self._active_jobs)
+
+    async def enter_drain_mode(self, *, timeout: float = 30.0) -> Dict[str, Any]:
+        """停止认领新作业并等待活跃租约收尾；超时只审计，不强杀执行。"""
+        limit = max(0.0, float(timeout))
+        loop = asyncio.get_running_loop()
+        started = loop.time()
+        self._draining = True
+        try:
+            self.recover()
+        except Exception:  # noqa: BLE001 - 过期租约回收失败不阻断排空观测
+            pass
+        deadline = started + limit
+        while True:
+            active = max(len(self._active_jobs), self._active_lease_count())
+            if active == 0 or loop.time() >= deadline:
+                break
+            await asyncio.sleep(0.05)
+        active = max(len(self._active_jobs), self._active_lease_count())
+        waited = max(0.0, loop.time() - started)
+        result: Dict[str, Any] = {
+            "draining": True,
+            "drained": active == 0,
+            "active": active,
+            "waited_seconds": round(waited, 3),
+            "timeout_seconds": limit,
+            "timed_out": active > 0,
+        }
+        if active > 0:
+            admin_audit.record(
+                self.db,
+                "self_update.drain_timeout",
+                target=self.worker_id,
+                detail=f"active={active} waited={waited:.1f}s timeout={limit:.0f}s",
+                actor="",
+            )
+        self._drain_result = dict(result)
+        return result
+
+    def resume_claims(self) -> Dict[str, Any]:
+        self._draining = False
+        self._drain_result = {"draining": False, "resumed_at": time.time()}
+        return dict(self._drain_result)
+
+    def drain_status(self) -> Dict[str, Any]:
+        result = dict(self._drain_result)
+        result.setdefault("draining", self._draining)
+        result.setdefault("active", max(len(self._active_jobs), self._active_lease_count()))
+        return result
 
     async def _loop(self) -> None:
         while not self._stopping.is_set():
@@ -527,6 +590,8 @@ class TaskDispatchWorker:
     def _claim(self, *, now: float) -> List[Dict[str, Any]]:
         rows: List[Dict[str, Any]] = []
         dead_tasks: List[str] = []
+        if self._draining:
+            return rows
         with self.db.transaction() as conn:
             due = conn.execute(
                 "SELECT * FROM dispatch_jobs WHERE status = 'pending' AND next_attempt_at <= ? "
@@ -640,6 +705,7 @@ class TaskDispatchWorker:
     async def _process(self, row: Dict[str, Any]) -> Dict[str, Any]:
         job_id = str(row["job_id"])
         task_id = str(row["task_id"])
+        self._active_jobs.add(job_id)
         heartbeat = asyncio.get_running_loop().create_task(self._heartbeat(job_id))
         try:
             try:
@@ -680,6 +746,7 @@ class TaskDispatchWorker:
                 await heartbeat
             except (asyncio.CancelledError, Exception):  # noqa: BLE001
                 pass
+            self._active_jobs.discard(job_id)
 
     async def _execute(self, job_id: str, task_id: str, job: Mapping[str, Any]) -> Dict[str, Any]:
         kind = str(job["executor_kind"])

@@ -171,18 +171,20 @@ Provider 不可达等可选依赖只作为 `checks.cli` 等信息字段，不会
 
 `.github/workflows/release.yml` 只在推送 `v*` 标签时运行，顺序是：
 
-1. 全量自检门禁（47 组 / 13885 条断言 / 0 失败），计数 grep 硬断言；
+1. 全量自检门禁（48 组 / 14265 条断言 / 0 失败），计数 grep 硬断言；
 2. 校验标签与根 `VERSION` 一致、检出提交与 `GITHUB_SHA` 一致；
 3. 从 `CHANGELOG.md` 抽取 `## [x.y.z]` 段落作为发行说明；
-4. `scripts/build-release.sh` 离线打包并 `sha256sum --check`；
-5. 用 `RELEASE_SIGNING_KEY` secret 对归档与 `SHA256SUMS.txt` 各做一次 Ed25519 分离签名，
-   并立即用对应公钥验签（缺 secret 或验签失败 = 拒发）；公钥以 `UPDATE_PUBKEY=` 写入
-   Actions Step Summary，供各部署实例配置自动更新校验；
+4. `scripts/build-release.sh --builtin-pubkey <签名公钥> --security <0|1> --tests <记录>`
+   离线打包并 `sha256sum --check`；同时把公钥写进归档内置信任锚并生成
+   `release-manifest.json`；
+5. 用 `RELEASE_SIGNING_KEY` secret 对归档、`SHA256SUMS.txt` 与 `release-manifest.json`
+   各做一次 Ed25519 分离签名，并立即用对应公钥验签（缺 secret 或验签失败 = 拒发）；
+   公钥以 `UPDATE_PUBKEY=` 写入 Actions Step Summary，供各部署实例配置自动更新校验；
 6. 若该标签**已有** Release：用 `gh release download` 取回既有资产与正文，交给
    `scripts/ci/verify-release-assets.sh` 逐文件比对 SHA-256 与规范化后的正文——
    完全一致 = 幂等成功，任何差异 = 失败并列出差异项，**不覆盖、不改写**；
 7. 若不存在：`gh release create --verify-tag` 首次发布，附件为归档、`SHA256SUMS.txt`、
-   `BUILD-MANIFEST.json` 以及两个 `.sig` 签名文件（共 5 个）。
+   `BUILD-MANIFEST.json`、`release-manifest.json` 以及三个 `.sig` 签名文件（共 7 个）。
 
 注意：`build-release.sh` 的清单包含 `created_at` 时间戳，因此同一条提交的两次打包**不会**逐字节
 相同。对已发布的标签刻意重跑会以「差异」失败关闭（fail-closed），而不是静默覆盖；这是设计选择，

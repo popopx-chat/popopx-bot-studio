@@ -40,8 +40,8 @@ jobs:
         run: |
           set -euo pipefail
           python3 -m app.main --self-test 2>&1 | tee self-test.log
-          grep -Fq '合计 13885 条断言，47/47 组，0 条失败' self-test.log
-          grep -Fq '自检分组 47/47 组，断言 13885 条，失败 0 条' self-test.log
+          grep -Fq '合计 14265 条断言，48/48 组，0 条失败' self-test.log
+          grep -Fq '自检分组 48/48 组，断言 14265 条，失败 0 条' self-test.log
 
   publish:
     name: build and publish immutable release
@@ -90,17 +90,11 @@ jobs:
           PY
           test -s release-notes.md
 
-      - name: Build offline release archive
-        shell: bash
-        run: |
-          set -euo pipefail
-          scripts/build-release.sh
-          ( cd dist && sha256sum --check SHA256SUMS.txt )
-
       - name: Install signing dependency
         run: python3 -m pip install --disable-pip-version-check 'cryptography==51.0.1'
 
-      - name: Sign release archive and SHA256SUMS
+      - name: Resolve signing public key
+        id: signing
         shell: bash
         env:
           POPOPX_RELEASE_SIGNING_KEY: ${{ secrets.RELEASE_SIGNING_KEY }}
@@ -110,9 +104,30 @@ jobs:
             echo "缺少 RELEASE_SIGNING_KEY secret：签名是发布的前置条件，拒绝发布未签名资产" >&2
             exit 1
           fi
+          pub="$(python3 scripts/sign-release-asset.py pubkey)"
+          echo "pubkey=${pub}" >> "$GITHUB_OUTPUT"
+
+      - name: Build offline release archive
+        shell: bash
+        env:
+          BUILTIN_PUBKEY: ${{ steps.signing.outputs.pubkey }}
+          RELEASE_SECURITY: ${{ vars.RELEASE_SECURITY || '0' }}
+        run: |
+          set -euo pipefail
+          scripts/build-release.sh --builtin-pubkey "${BUILTIN_PUBKEY}" \
+            --security "${RELEASE_SECURITY}" --tests '48/14265'
+          ( cd dist && sha256sum --check SHA256SUMS.txt )
+
+      - name: Sign release assets
+        shell: bash
+        env:
+          POPOPX_RELEASE_SIGNING_KEY: ${{ secrets.RELEASE_SIGNING_KEY }}
+        run: |
+          set -euo pipefail
           archive="$(cd dist && ls popopx-bot-studio-*.tar.gz)"
           python3 scripts/sign-release-asset.py sign --in dist/SHA256SUMS.txt --out dist/SHA256SUMS.txt.sig
           python3 scripts/sign-release-asset.py sign --in "dist/${archive}" --out "dist/${archive}.sig"
+          python3 scripts/sign-release-asset.py sign --in dist/release-manifest.json --out dist/release-manifest.json.sig
 
       - name: Verify release signatures fail-closed
         shell: bash
@@ -126,6 +141,11 @@ jobs:
             --in dist/SHA256SUMS.txt --sig dist/SHA256SUMS.txt.sig
           python3 scripts/sign-release-asset.py verify --public-key "$pub" \
             --in "dist/${archive}" --sig "dist/${archive}.sig"
+          python3 scripts/sign-release-asset.py verify --public-key "$pub" \
+            --in dist/release-manifest.json --sig dist/release-manifest.json.sig
+          # 归档内信任锚必须就是本次签名公钥，否则在线更新会验签失败。
+          name="${archive%.tar.gz}"
+          tar -xOzf "dist/${archive}" "${name}/studio/updater/builtin_key.py" | grep -Fq "\"${pub}\""
           echo "UPDATE_PUBKEY=${pub}" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Detect an existing release for this tag
@@ -169,6 +189,7 @@ jobs:
         run: |
           set -euo pipefail
           files=(dist/popopx-bot-studio-*.tar.gz dist/SHA256SUMS.txt dist/BUILD-MANIFEST.json
-            dist/SHA256SUMS.txt.sig dist/popopx-bot-studio-*.tar.gz.sig)
+            dist/release-manifest.json dist/SHA256SUMS.txt.sig
+            dist/popopx-bot-studio-*.tar.gz.sig dist/release-manifest.json.sig)
           gh release create "${GITHUB_REF_NAME}" "${files[@]}" --verify-tag \
             --title "${GITHUB_REF_NAME}" --notes-file release-notes.md

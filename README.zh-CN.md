@@ -17,7 +17,7 @@
   `/usr/local/bin/popopx-cli`，或用 `--no-node-download` 完全跳过。
 - 模型零下载：`needle3.cact`（33.7 MiB，<50 MB）随仓库内置，加载前做 SHA-256 完整性校验，
   部署启动后即刻可用；没有 C 运行时或 SDK 时自动退回本仓自带的确定性抽取器（第 5 节）。
-- 自检门禁：`python3 -m app.main --self-test` → **47 组 / 13885 条真实断言 / 0 失败 / 约 34 秒 / 退出码 0**，
+- 自检门禁：`python3 -m app.main --self-test` → **48 组 / 14265 条真实断言 / 0 失败 / 约 35 秒 / 退出码 0**，
   只依赖 `studio/tests/fake_popopx_cli.py`（同样讲真协议、且把 profile 存在 `bot_chat.db` 里的有状态替身），不联网、不连 SMP。
 - 独立 Agent 平台：统一执行器契约（本地 / Provider / MCP / 插件 / 远端节点 / 外部服务）、单一权威的
   16 态任务账本与带租约/心跳/退避/DLQ 的派发 Worker、版本化工作流引擎（草稿 → 不可变发布 → 运行，
@@ -29,9 +29,10 @@
   任务派发到局域网 `popopx-mac-node`（配置或 mDNS 发现，节点公钥仍必须钉扎）——
   见 [PAP-V1](./docs/PAP-V1.md)。与真实 hub / Mac Node 的在线互通仍标记 **BLOCKED**，
   直到两个产品在同一次运行里被真正接通。
-- 签名自更新：GitHub Release 对 `SHA256SUMS.txt` 与归档做 Ed25519 detached 签名；更新器
-  验证完整信任链后执行两次 rename 的目录交换，重启失败自动回滚——
-  见 [SELF-UPDATE](./docs/SELF-UPDATE.md)。
+- 签名自更新：GitHub Release 对 `SHA256SUMS.txt`、`release-manifest.json` 与归档做 Ed25519
+  detached 签名；旧更新器执行两次 rename 的目录交换，而 `popopx-studio update` CLI 会先排空
+  Worker 租约、物理备份 SQLite、在版本目录间原子切换符号链接、探测 `/healthz`，失败时把版本
+  与数据库一起回滚——见 [SELF-UPDATE](./docs/SELF-UPDATE.md)。
 - 文档索引：[SECURITY.md](./SECURITY.md)（信任边界、能力契约、审计保留）、
   [CONTRIBUTING.md](./CONTRIBUTING.md)，以及 `docs/` 下的
   [DEPLOYMENT](./docs/DEPLOYMENT.md)（Docker、systemd/launchd、反代）、
@@ -655,7 +656,8 @@ cd studio
 | `workflow_engine_v2` | 89 | 草稿 → 不可变发布 → 回滚，运行记录版本/输入输出/执行器/耗时/错误/`trace_id`，节点记录以 `(run,node,attempt)` 为主键，串行/并行/条件/有界循环/子流程/数据映射，Retry/Fallback/Catch，审批暂停与检查点续跑，Cron 桶去重与事件触发，工具拒绝收敛为 `tool_denied` 而非 `workflow_crashed` |
 | `tool_registry` | 50 | 统一工具 schema（权限、超时、风险级、版本）、每 Bot 授权交集、文件与域名作用域解析后 fail-closed、配额与滑动窗口限流、每 Bot 加密 Secret 封装柜与跨 Bot 拒绝、Ed25519 签名执行回执 |
 | `ops_center` | 81 | 六面板数据形状（Bot Fleet、Workflow Monitor、Task Center、Integration Center、Security Center、Resource Center）、按 `trace_id`/`task_id`/`correlation_id` 串联的 `trace`、适配器 enabled/configured/reachable 如实展示、一次性探测与开关语义，以及 401/422 边界 |
-| 合计 | **13885** | 47/47 组 0 失败，退出码 0 |
+| `signed_update` | 380 | `release-manifest.json` 模式/签名矩阵（通过、篡改、错钥、垃圾数据、逐字段非法值）、受信公钥 env/内置解析与指纹、manual/security_only/auto 策略判定、双目录启动/staging/切换/回滚/清理与外来符号链接、权限拒绝、0600 journal 合并语义、Worker 排空等待与超时审计及停止认领、物理数据库备份（精确文件名、0600、完整性、复用、坏备份拒绝）、网络篡改矩阵（SUMS/清单/归档/BUILD-MANIFEST 签名、版本与摘要漂移、穿越、重定向、staging 清理）、切换成功、健康失败数据库还原与启动/停止/备份失败、服务端 apply/rollback 的 journal 与 spawn 失败恢复、运营中心更新 API（鉴权、confirm、grace、trace 时间线、无更新器 503），以及真实 CLI（`status --json`、无 `--yes` 拒绝 apply） |
+| 合计 | **14265** | 48/48 组 0 失败，退出码 0 |
 
 ## 11. 运维与安全注意
 

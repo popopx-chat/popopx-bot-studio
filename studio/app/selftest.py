@@ -1,6 +1,6 @@
 """``python3 -m app.main --self-test`` 的全量自检运行器。
 
-分组设计（47 组，按运行顺序；权威清单见文件末尾的 ``SELF_TEST_GROUPS``）：
+分组设计（48 组，按运行顺序；权威清单见文件末尾的 ``SELF_TEST_GROUPS``）：
 配置与权限、SQLite 账本、WebSocket 协议帧、进程监督、开通初始化、规则引擎、
 路由引擎、网关管线、插件总线、预设模板与破冰引导、开发者 Open API、Web 后台、
 i18n 完整性、Web 实时链路、隐私邀请链接、跨 Agent 编排、二维码诊断降级、冷备往返、
@@ -15,7 +15,9 @@ PAP v1 调用端（Service Suite hub 与 Mac Node worker，见 ``selftest_pap_ec
 签名发行与目录交换自更新（见 ``selftest_auto_update``）、
 统一任务生命周期（状态机/审批/Outbox/审计）与生态适配器（节点/服务/卡片，见 ``selftest_tasks``）、
 独立 Agent 平台（统一执行器/派发 Worker、生产工作流引擎、工具注册表与隔离、
-运营中心六面板，见 ``selftest_platform``）。
+运营中心六面板，见 ``selftest_platform``）、
+签名在线更新（release-manifest 验签、策略、Worker 排空、物理备份、双目录切换与
+健康失败回滚、运营中心更新 API，见 ``selftest_signed_update``）。
 
 自检只依赖 ``studio/tests/fake_popopx_cli.py``（一个同样讲真协议的本地替身），
 因此不需要真实的 ``popopx-cli``，也不会连接任何 SMP 服务器。
@@ -7060,6 +7062,7 @@ SELF_TEST_GROUPS: Dict[str, Callable[[SelfTest, Harness], None]] = {
     "workflow_engine_v2": _external_group("selftest_platform", "workflow_engine_v2"),
     "tool_registry": _external_group("selftest_platform", "tool_registry"),
     "ops_center": _external_group("selftest_platform", "ops_center"),
+    "signed_update": _external_group("selftest_signed_update", "signed_update"),
 }
 
 

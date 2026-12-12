@@ -11,11 +11,15 @@
 from __future__ import annotations
 
 import json
+import secrets
 import time
 from typing import Any, Dict, List, Mapping, Optional
 
 from fastapi import Depends, Request
 from fastapi.responses import HTMLResponse, JSONResponse
+
+from . import admin_audit
+from .auto_update import UpdateError
 
 PANELS = (
     "bot_fleet",
@@ -36,6 +40,18 @@ def _count(db: Any, sql: str, params: tuple = ()) -> int:
 def _rows(db: Any, sql: str, params: tuple = ()) -> List[Dict[str, Any]]:
     with db._lock:
         return [dict(row) for row in db.conn.execute(sql, params).fetchall()]
+
+
+def _active_workflow_runs(db: Any) -> int:
+    """未落定的运行（含待审批）都算活跃；查询失败按 1 处理，失败关闭。"""
+    try:
+        return _count(
+            db,
+            "SELECT COUNT(*) FROM workflow_run_records "
+            "WHERE status IN ('queued','running','awaiting_approval')",
+        )
+    except Exception:  # noqa: BLE001
+        return 1
 
 
 def _task_summary(task: Mapping[str, Any]) -> Dict[str, Any]:
@@ -220,12 +236,28 @@ class OperationsCenter:
         denied = _count(
             db, "SELECT COUNT(*) FROM admin_audit_logs WHERE action LIKE '%.denied' OR action LIKE '%denied%'"
         )
+        updater = getattr(self.stack, "signed_updates", None)
+        signatures: Dict[str, Any] = {"enabled": False, "keys": 0, "fingerprints": []}
+        if updater is not None:
+            try:
+                status = updater.status()
+                signatures = {
+                    "enabled": bool(status.get("enabled")),
+                    "keys": int(status.get("keys") or 0),
+                    "key_source": status.get("key_source") or "none",
+                    "fingerprints": list(status.get("key_fingerprints") or []),
+                    "policy": status.get("policy") or "manual",
+                    "journal_phase": status.get("journal_phase") or "",
+                }
+            except Exception as exc:  # noqa: BLE001 - 安全面板不能因更新状态异常而空白
+                signatures = {"enabled": False, "error": type(exc).__name__}
         return {
             "approvals": approvals,
             "tool_grants": _count(db, "SELECT COUNT(*) FROM bot_tool_grants"),
             "secrets": _count(db, "SELECT COUNT(*) FROM bot_secrets"),
             "nonces": _count(db, "SELECT COUNT(*) FROM task_nonces"),
             "denied_events": denied,
+            "signed_update": signatures,
             "recent_audit": audit,
             "note": "审计只记录动作、目标与结果码；无令牌、正文或 Secret 明文。",
         }
@@ -234,6 +266,14 @@ class OperationsCenter:
     def _panel_resource_center(self) -> Dict[str, Any]:
         db = self.stack.db
         now = float(time.time())
+        worker = getattr(self.stack, "dispatch_worker", None)
+        updater = getattr(self.stack, "signed_updates", None)
+        updates: Dict[str, Any] = {"enabled": False}
+        if updater is not None:
+            try:
+                updates = updater.status()
+            except Exception as exc:  # noqa: BLE001 - 资源面板不能因更新状态异常而空白
+                updates = {"enabled": False, "error": type(exc).__name__}
         return {
             "jobs_by_status": {row["status"]: int(row["count"]) for row in _rows(
                 db, "SELECT status, COUNT(*) AS count FROM dispatch_jobs GROUP BY status"
@@ -248,6 +288,9 @@ class OperationsCenter:
             ),
             "pap_results": len(getattr(self.stack, "pap", None).results(limit=1000))
             if getattr(self.stack, "pap", None) is not None else 0,
+            "worker_drain": worker.drain_status() if worker is not None else {"draining": False},
+            "active_workflow_runs": _active_workflow_runs(db),
+            "signed_update": updates,
         }
 
     # ------------------------------------------------------------- trace
@@ -342,6 +385,20 @@ class OperationsCenter:
                 "ORDER BY started_at, node_id, attempt LIMIT ?",
                 (key, capped),
             ))
+        update_audit: List[Dict[str, Any]] = []
+        update_journal: Dict[str, Any] = {}
+        updater = getattr(self.stack, "signed_updates", None)
+        if trace_id:
+            update_audit = _rows(
+                db,
+                "SELECT action, target, detail, actor, ts FROM admin_audit_logs "
+                "WHERE target = ? ORDER BY ts LIMIT ?",
+                (("update:" + trace_id)[:64], capped),
+            )
+            if updater is not None:
+                summary = updater.journal_summary()
+                if summary.get("trace_id") == trace_id:
+                    update_journal = summary
 
         timeline: List[Dict[str, Any]] = []
         for task in tasks.values():
@@ -375,6 +432,20 @@ class OperationsCenter:
                 "ts": node.get("finished_at") or node.get("started_at") or 0,
                 "detail": node.get("error_code") or "", "trace_id": node.get("trace_id") or "",
             })
+        for row in update_audit:
+            timeline.append({
+                "kind": "system_update", "id": row.get("target") or "", "event": row.get("action") or "",
+                "status": "", "ts": row.get("ts") or 0, "detail": row.get("detail") or "",
+                "actor": row.get("actor") or "", "trace_id": trace_id,
+            })
+        if update_journal:
+            timeline.append({
+                "kind": "system_update", "id": "journal", "event": update_journal.get("phase") or "",
+                "status": update_journal.get("phase") or "",
+                "ts": float(update_journal.get("updated_at_ms") or 0) / 1000.0,
+                "detail": str(update_journal.get("to") or ""), "actor": "",
+                "trace_id": trace_id,
+            })
         timeline.sort(key=lambda item: float(item.get("ts") or 0))
         return {
             "query": {
@@ -404,6 +475,7 @@ class OperationsCenter:
                 for run in runs.values()
             ],
             "nodes": nodes,
+            "updates": {"journal": update_journal, "audit": update_audit},
             "timeline": timeline,
         }
 
@@ -558,6 +630,34 @@ def add_ops_routes(app: Any, require_admin: Any) -> None:
             center = OperationsCenter(request.app.state.stack)
         return center
 
+    def _updater(request: Request) -> Any:
+        return getattr(request.app.state.stack, "signed_updates", None)
+
+    def _worker(request: Request) -> Any:
+        return getattr(request.app.state.stack, "dispatch_worker", None)
+
+    async def _body(request: Request) -> Dict[str, Any]:
+        try:
+            payload = await request.json()
+        except Exception:  # noqa: BLE001 - 非法 JSON 按空体处理
+            return {}
+        return dict(payload) if isinstance(payload, Mapping) else {}
+
+    def _trace_id(value: Any = "") -> str:
+        candidate = str(value or "").strip()
+        if candidate and all(char.isalnum() or char in "-_.:" for char in candidate):
+            return candidate[:48]
+        return "upd-" + secrets.token_hex(8)
+
+    def _audit(request: Request, action: str, trace: str, detail: str) -> None:
+        admin_audit.record(
+            request.app.state.stack.db,
+            action,
+            target=("update:" + trace)[:64],
+            detail=str(detail)[:512],
+            actor=str(getattr(request.state, "actor", "") or ""),
+        )
+
     @app.get("/ops", include_in_schema=False)
     async def ops_page() -> Any:
         return HTMLResponse(_page_html())
@@ -628,6 +728,167 @@ def add_ops_routes(app: Any, require_admin: Any) -> None:
             return {"ok": True, "adapter": _center(request).toggle_adapter(name, enabled, actor=actor)}
         except KeyError:
             return JSONResponse({"ok": False, "error": "adapter_unknown", "detail": name}, status_code=404)
+
+    # --------------------------------------------------------- 签名在线更新
+    @app.get("/api/admin/ops/update/status", include_in_schema=False)
+    async def ops_update_status(request: Request, _settings: Any = Depends(require_admin)) -> Any:
+        updater = _updater(request)
+        if updater is None:
+            return JSONResponse(
+                {"ok": False, "error": "signed_update_unavailable", "detail": "签名更新组件未装配"},
+                status_code=503,
+            )
+        worker = _worker(request)
+        data = updater.status()
+        data["worker_drain"] = worker.drain_status() if worker is not None else {"draining": False}
+        data["active_workflow_runs"] = _active_workflow_runs(request.app.state.stack.db)
+        return {"ok": True, "update": data}
+
+    @app.post("/api/admin/ops/update/check", include_in_schema=False)
+    async def ops_update_check(request: Request, _settings: Any = Depends(require_admin)) -> Any:
+        updater = _updater(request)
+        if updater is None:
+            return JSONResponse(
+                {"ok": False, "error": "signed_update_unavailable", "detail": "签名更新组件未装配"},
+                status_code=503,
+            )
+        body = await _body(request)
+        trace = _trace_id(body.get("trace_id"))
+        try:
+            result = await updater.check()
+        except UpdateError as exc:
+            _audit(request, "self_update.check", trace, f"error={exc.code}")
+            return JSONResponse({**exc.to_body(), "trace_id": trace}, status_code=exc.status_code)
+        _audit(
+            request,
+            "self_update.check",
+            trace,
+            f"latest={result.get('latest')} decision={((result.get('decision') or {}).get('reason'))}",
+        )
+        return {"ok": True, "trace_id": trace, "check": result}
+
+    @app.post("/api/admin/ops/update/drain", include_in_schema=False)
+    async def ops_update_drain(request: Request, _settings: Any = Depends(require_admin)) -> Any:
+        worker = _worker(request)
+        if worker is None:
+            return JSONResponse(
+                {"ok": False, "error": "dispatch_worker_unavailable", "detail": "派发 Worker 未装配"},
+                status_code=503,
+            )
+        body = await _body(request)
+        trace = _trace_id(body.get("trace_id"))
+        try:
+            timeout = float(body.get("timeout", getattr(_settings, "studio_update_grace_seconds", 30.0)))
+        except (TypeError, ValueError):
+            return JSONResponse({"ok": False, "error": "timeout_invalid", "detail": "timeout 必须是数字"}, status_code=400)
+        if not 0.0 <= timeout <= 600.0:
+            return JSONResponse({"ok": False, "error": "timeout_invalid", "detail": "timeout 超出 0–600 秒"}, status_code=400)
+        result = await worker.enter_drain_mode(timeout=timeout)
+        _audit(request, "self_update.drain", trace, f"drained={result.get('drained')} active={result.get('active')}")
+        return {"ok": True, "trace_id": trace, "drain": result}
+
+    @app.post("/api/admin/ops/update/resume", include_in_schema=False)
+    async def ops_update_resume(request: Request, _settings: Any = Depends(require_admin)) -> Any:
+        worker = _worker(request)
+        if worker is None:
+            return JSONResponse(
+                {"ok": False, "error": "dispatch_worker_unavailable", "detail": "派发 Worker 未装配"},
+                status_code=503,
+            )
+        body = await _body(request)
+        trace = _trace_id(body.get("trace_id"))
+        result = worker.resume_claims()
+        _audit(request, "self_update.resume", trace, f"reason={str(body.get('reason') or 'manual')[:80]}")
+        return {"ok": True, "trace_id": trace, "drain": result}
+
+    @app.post("/api/admin/ops/update/apply", include_in_schema=False)
+    async def ops_update_apply(request: Request, _settings: Any = Depends(require_admin)) -> Any:
+        updater = _updater(request)
+        worker = _worker(request)
+        if updater is None or worker is None:
+            return JSONResponse(
+                {"ok": False, "error": "signed_update_unavailable", "detail": "签名更新组件未装配"},
+                status_code=503,
+            )
+        body = await _body(request)
+        trace = _trace_id(body.get("trace_id"))
+        confirm = str(body.get("confirm") or "")
+        if confirm != updater.current_version:
+            return JSONResponse(
+                {
+                    "ok": False,
+                    "error": "confirm_version_mismatch",
+                    "detail": f"confirm 必须等于当前版本 {updater.current_version}",
+                    "trace_id": trace,
+                },
+                status_code=409,
+            )
+        grace = body.get("grace")
+        if grace is not None:
+            try:
+                grace = float(grace)
+            except (TypeError, ValueError):
+                return JSONResponse({"ok": False, "error": "grace_invalid", "detail": "grace 必须是数字"}, status_code=400)
+        try:
+            result = await updater.apply_from_service(
+                worker=worker,
+                workflows_active=lambda: _active_workflow_runs(request.app.state.stack.db),
+                actor=str(getattr(request.state, "actor", "") or "admin"),
+                trace_id=trace,
+                grace=grace,
+            )
+        except UpdateError as exc:
+            _audit(request, "self_update.apply", trace, f"error={exc.code}")
+            return JSONResponse({**exc.to_body(), "trace_id": trace}, status_code=exc.status_code)
+        _audit(
+            request,
+            "self_update.apply",
+            trace,
+            f"state={result.get('state')} to={result.get('to') or (result.get('prepared') or {}).get('version')}",
+        )
+        return {"ok": True, "trace_id": trace, "result": result}
+
+    @app.post("/api/admin/ops/update/rollback", include_in_schema=False)
+    async def ops_update_rollback(request: Request, _settings: Any = Depends(require_admin)) -> Any:
+        updater = _updater(request)
+        worker = _worker(request)
+        if updater is None or worker is None:
+            return JSONResponse(
+                {"ok": False, "error": "signed_update_unavailable", "detail": "签名更新组件未装配"},
+                status_code=503,
+            )
+        body = await _body(request)
+        trace = _trace_id(body.get("trace_id"))
+        confirm = str(body.get("confirm") or "")
+        if confirm != updater.current_version:
+            return JSONResponse(
+                {
+                    "ok": False,
+                    "error": "confirm_version_mismatch",
+                    "detail": f"confirm 必须等于当前版本 {updater.current_version}",
+                    "trace_id": trace,
+                },
+                status_code=409,
+            )
+        journal = updater.journal.read() or {}
+        target = str(body.get("to") or journal.get("from_version") or "")
+        if target and target != str(journal.get("from_version") or ""):
+            return JSONResponse(
+                {"ok": False, "error": "rollback_target_mismatch", "detail": f"只能回滚到 {journal.get('from_version')}", "trace_id": trace},
+                status_code=409,
+            )
+        try:
+            result = await updater.rollback_from_service(
+                worker=worker,
+                workflows_active=lambda: _active_workflow_runs(request.app.state.stack.db),
+                actor=str(getattr(request.state, "actor", "") or "admin"),
+                trace_id=trace,
+            )
+        except UpdateError as exc:
+            _audit(request, "self_update.rollback", trace, f"error={exc.code}")
+            return JSONResponse({**exc.to_body(), "trace_id": trace}, status_code=exc.status_code)
+        _audit(request, "self_update.rollback", trace, f"state={result.get('state')} to={result.get('to')}")
+        return {"ok": True, "trace_id": trace, "result": result}
 
 
 __all__ = (

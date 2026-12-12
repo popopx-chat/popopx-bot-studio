@@ -22,8 +22,8 @@ account and no e-mail address.
 - Zero model downloads: `needle3.cact` (33.7 MiB, under 50 MB) ships inside the repository, is
   SHA-256 verified before loading, and is usable the moment the service starts. Without a C
   runtime or SDK the runtime falls back to the deterministic extractor in this repo (section 5).
-- Self-test gate: `python3 -m app.main --self-test` → **47 groups / 13885 real assertions /
-  0 failures / ~34 s / exit code 0**. It only needs `studio/tests/fake_popopx_cli.py`
+- Self-test gate: `python3 -m app.main --self-test` → **48 groups / 14265 real assertions /
+  0 failures / ~35 s / exit code 0**. It only needs `studio/tests/fake_popopx_cli.py`
   (a local stand-in that speaks the same wire protocol and keeps profiles in `bot_chat.db`,
   so it survives a restart like the real CLI) — no network, no SMP server.
 - Independent agent platform: a unified executor contract (local / provider / MCP / plugin /
@@ -38,9 +38,11 @@ account and no e-mail address.
   dispatch heavy inference/media tasks to a LAN `popopx-mac-node` (config or mDNS discovery,
   the node key must still be pinned) — [PAP-V1](./docs/PAP-V1.md). Live interop with a real
   hub or Mac Node stays **BLOCKED** until the other products are bound in the same run.
-- Signed self-update: GitHub Releases carry an Ed25519 signature over `SHA256SUMS.txt` and
-  the archive; the updater verifies the whole chain, performs a two-rename directory swap and
-  rolls back automatically if the restart fails — [SELF-UPDATE](./docs/SELF-UPDATE.md).
+- Signed self-update: GitHub Releases carry an Ed25519 signature over `SHA256SUMS.txt`,
+  `release-manifest.json` and the archive; the legacy updater does a two-rename directory
+  swap, and the `popopx-studio update` CLI drains worker leases, backs up the SQLite file,
+  swaps an install symlink between release directories, probes `/healthz` and rolls the
+  version and database back on failure — [SELF-UPDATE](./docs/SELF-UPDATE.md).
 - Documentation: [SECURITY.md](./SECURITY.md) (trust boundaries, capability contract,
   audit retention), [CONTRIBUTING.md](./CONTRIBUTING.md), and `docs/` —
   [DEPLOYMENT](./docs/DEPLOYMENT.md) (Docker, systemd/launchd, reverse proxy),
@@ -319,6 +321,10 @@ The machine-facing PAP routes take a signed envelope, not the admin token:
 key, and `POST /api/pap/v1/node/callback` accepts a result only from the pinned node key,
 inside a ±120 s window and with single-use `message_id`s. `self-update/apply` requires
 `{"confirm": "<current version>"}`; without `UPDATE_RESTART_COMMAND` the swap is refused.
+The signed atomic updater adds Operations Center routes `GET /api/admin/ops/update/status`
+and `POST /api/admin/ops/update/check|drain|resume|apply|rollback` (each action audited
+under `update:<trace_id>`; `apply` drains worker leases first, `rollback` targets the
+journal's `from_version`) plus the `popopx-studio update` CLI.
 
 Guest channel (no admin token — the token *is* the credential): `GET /book`,
 `GET /book/<token>`, `POST /book/<token>` (submit a time preference) and
@@ -775,7 +781,8 @@ cd studio
 | `workflow_engine_v2` | 89 | draft → immutable published → rollback, runs record version/inputs/outputs/executor/duration/errors/`trace_id`, per-node records keyed by `(run,node,attempt)`, serial/parallel/condition/bounded loop/subworkflow/data mapping, retry/fallback/catch, approval pause and checkpoint resume, cron bucket dedupe and event triggers, and `tool_denied` instead of `workflow_crashed` |
 | `tool_registry` | 50 | unified tool schema (permissions, timeout, risk level, version), per-Bot grant intersection, file and domain scopes resolved fail-closed, quota and sliding-window rate limits, encrypted per-Bot secret vault with cross-Bot denial, and Ed25519-signed execution receipts |
 | `ops_center` | 81 | the six panels' data shapes (Bot Fleet, Workflow Monitor, Task Center, Integration Center, Security Center, Resource Center), `trace` lookup by `trace_id`/`task_id`/`correlation_id`, adapter enabled/configured/reachable shown truthfully, one-shot probe and toggle semantics, and 401/422 boundaries |
-| total | **13885** | 47/47 groups, 0 failures, exit code 0 |
+| `signed_update` | 380 | `release-manifest.json` schema/signature matrix (pass, tamper, wrong key, garbage, every invalid field), trusted-key env/builtin resolution and fingerprints, manual/security_only/auto policy decisions, two-directory layout bootstrap/stage/activate/rollback/cleanup with foreign-symlink and permission refusals, 0600 journal merge semantics, worker drain wait/timeout with timeout audit and claim blocking, physical DB backup (exact name, 0600, integrity, reuse, corrupt-backup refusal), network tamper matrix (sums/manifest/archive/BUILD-MANIFEST signatures, version/sha drift, traversal, redirects, staging cleanup), rollout success plus health-failure database restore and start/stop/backup failures, service apply/rollback journaling with spawn-failure recovery, the ops-center update API (auth, confirm, grace, trace timeline, 503 without updater) and the real CLI (`status --json`, `apply` without `--yes` refused) |
+| total | **14265** | 48/48 groups, 0 failures, exit code 0 |
 
 ## 11. Operations and security notes
 
