@@ -104,16 +104,25 @@ Ed25519 detached 签名与 SHA-256 清单，再进入 staging；任何一步失�
 
 ## 7. 发布侧签名（GitHub Actions）
 
-`release.yml` 在打包并自检 `sha256sum --check` 之后、发布之前：
+`release.yml` 在自检门禁之后、发布之前：
 
-1. 安装 `cryptography==51.0.1`；
-2. 要求 `RELEASE_SIGNING_KEY` secret 存在——**缺失即拒发**，不发布未签名资产；
-3. 用 `scripts/sign-release-asset.py` 对 `dist/SHA256SUMS.txt` 与归档分别签名；
-4. 立即用对应公钥对两个 `.sig` 验签（fail-closed）；
+1. 安装 `cryptography==51.0.1`，要求 `RELEASE_SIGNING_KEY` secret 存在——**缺失即拒发**，
+   不发布未签名资产；从种子派生公钥；
+2. `scripts/build-release.sh --builtin-pubkey <公钥> --security <0|1> --tests <记录>`
+   打包：把归档内 `studio/updater/builtin_key.py` 改写为该公钥（这是新更新器的
+   内置信任锚；源码树保持空元组），并生成 `release-manifest.json`
+   （schema `popopx.studio.release-manifest.v1`、`tarball_sha256` 与归档一致）；
+   `SHA256SUMS.txt` 仍**恰好**两条（归档 + `BUILD-MANIFEST.json`）；
+3. 用 `scripts/sign-release-asset.py` 对 `SHA256SUMS.txt`、归档与
+   `release-manifest.json` 分别签名；
+4. 立即验证三份 `.sig`（fail-closed），并断言归档内 `builtin_key.py` 就是本次签名公钥；
 5. 把公钥以 `UPDATE_PUBKEY=<base64url>` 写入 Actions Step Summary；
-6. 首次发布上传 5 个附件：归档、`SHA256SUMS.txt`、`BUILD-MANIFEST.json`、
-   `SHA256SUMS.txt.sig`、`<归档>.sig`。已存在的 Release 只做逐字节/正文
-   比对，不覆盖、不改写。
+6. 首次发布上传 7 个附件：归档、`SHA256SUMS.txt`、`BUILD-MANIFEST.json`、
+   `release-manifest.json`、`SHA256SUMS.txt.sig`、`<归档>.sig`、
+   `release-manifest.json.sig`。已存在的 Release 只做逐字节/正文比对，不覆盖、不改写。
+
+`security_only` 自动更新依赖清单里的 `security` 布尔值；流水线从仓库变量
+`RELEASE_SECURITY`（默认 `0`）透传，安全发行时在仓库设置里置 `1`。
 
 本地生成/轮换发行钥：
 
@@ -144,18 +153,89 @@ HTTP 等价操作：`POST /api/admin/self-update/apply`，body 必须含
 `{"confirm": "<当前 VERSION>"}`，不一致返回 `409 confirm_mismatch`。
 `--lan` 不影响更新通道；更新只使用固定的 GitHub 主机白名单。
 
+## 10. 签名原子在线更新（`popopx-studio update`）
+
+旧通道就地交换运行目录，需要手工停服务；新通道把「排空租约 → 物理备份 → 双目录
+原子切换 → 健康探测 → 失败回滚」收进一条命令，配置键是 `POPOPX_STUDIO_*`
+（见 [ENVIRONMENT.md](./ENVIRONMENT.md) §8.1，回退到旧 `UPDATE_*`）。
+
+### 10.1 目录布局
+
+```
+<install>                         符号链接 → <install>.releases/<version>
+<install>.releases/<version>/     各版本完整树（含 VERSION）
+<install>.releases/shared/        .env / .venv / var / dist（跨版本共享）
+<install>.update-journal.json     0600 更新记录（progress + 回滚依据）
+```
+
+`DeploymentLayout` 只接管空目录、受管符号链接或原样的运行目录；git 工作树、
+指向别处的符号链接、shared 冲突、`.env` 非 0600 / `var` 非 0700 一律拒绝。
+首次 apply 自动 bootstrap：把现有目录内容挪进 release、建 shared 链接。
+
+### 10.2 信任链（比 §1 多一层清单）
+
+`SHA256SUMS.txt`（恰好 2 条：归档 + `BUILD-MANIFEST.json`）**与**
+`release-manifest.json` 都必须有有效 Ed25519 `.sig`；清单的 `tarball_sha256`
+必须等于 SUMS 的归档摘要；`BUILD-MANIFEST` 的摘要/schema/`name`/`version`
+必须与 tag 一致；归档 `.sig` 存在时同样验签。公钥来源：显式配置 →
+`POPOPX_STUDIO_UPDATE_PUBKEY` → `UPDATE_PUBKEY` → 归档内置
+`builtin_key.py`（发行流水线写入）。任何一步失败保留现场。
+
+### 10.3 命令与流程
+
+```bash
+popopx-studio update status   [--json]
+popopx-studio update check    [--json]        # 只读：拉取、验签、策略判定
+popopx-studio update apply --yes [--offline] [--timeout 30] [--trace-id ID]
+popopx-studio update rollback --yes [--reason manual]
+popopx-studio update resume   [--reason manual]
+```
+
+`apply` 顺序：
+
+1. preflight：公钥、布局、停止/启动命令、回环健康 URL 缺一不可；
+2. 下载归档到 `<install>.releases/.staging-*`（0700），逐环验签（10.2）、
+   流式安全解包（同 §3 规则）、stage 成版本目录；
+3. 排空：`TaskDispatchWorker.enter_drain_mode()` 停止认领新作业，等待
+   `dispatch_jobs` 的 leased/accepted/running 租约与进程内活跃作业归零；
+   通过运营中心触发时还等待运行中的工作流；宽限超时不强杀，写
+   `self_update.drain_timeout` 审计并 `409` 拒绝切换；`resume_claims()` 恢复；
+4. 写 journal（phase=prepared，含 drain 结果）；
+5. 分离进程（`python -m updater.rollout`）执行：停旧版 → 备份
+   `<db>.pre-update-<version>.bak`（0600 + `integrity_check`）→ 原子切换符号
+   链接 → 启动新版 → 探测 `/healthz`（回环、`ok=true`、版本正好是新版本）；
+6. `completed`；任一步失败自动 `rollback`：切回旧 release、用备份还原数据库、
+   启动旧版并可再探测。
+
+`update resume` 只调用服务的 `/api/admin/ops/update/resume`，服务未运行视为成功
+（没有 Worker 需要恢复认领）。策略 `POPOPX_STUDIO_AUTO_UPDATE`：
+`manual` 只手动；`security_only` 仅清单 `security: true`；`auto` 全部；
+周期检查不越权——自动应用同样走完整排空/备份/探测流程。
+
+### 10.4 运营中心 API
+
+`GET /api/admin/ops/update/status`（版本、策略、公钥指纹、布局、journal、
+`ready_to_apply`）与 `POST .../check|drain|resume|apply|rollback`。`apply` 要求
+`confirm == 当前版本`（可带 `grace` 秒），`rollback` 的 `to` 必须等于 journal 的
+`from_version`。每次动作以 `trace_id` 写 `admin_audit_logs`，target 为
+`update:<trace_id>`，可在 `trace` 面板按时间线审计。
+
 ## 9. 已验证与未验证
 
-已验证（离线自检 `auto_update` 225 条断言 + 真实签名 CLI）：信任链每一环的
-失败码与「失败不触碰运行目录」、staging 失败清理、解包攻击矩阵、两次 rename
-与保留条目、重启失败反向回滚、全部 `recover_on_start` 相位、签名工具的
-keygen/权限/拒覆盖/轮换/篡改/错钥。
+已验证（离线自检 `auto_update` 225 条 + `signed_update` 380 条断言 + 真实签名 CLI）：
+旧通道的信任链每一环失败码与「失败不触碰运行目录」、staging 失败清理、解包攻击矩阵、
+两次 rename 与保留条目、重启失败反向回滚、全部 `recover_on_start` 相位、签名工具的
+keygen/权限/拒覆盖/轮换/篡改/错钥；新通道的 `release-manifest.json` 逐字段校验与签名
+矩阵、策略判定、双目录布局与拒绝路径、journal、排空等待/超时审计、物理备份、网络
+篡改矩阵、健康失败自动回滚并还原数据库、服务端 apply/rollback 与运营中心 API、真实
+CLI 子进程。
 
 **未验证 / BLOCKED**：
 
 - 真实 GitHub Release 的下载闭环（自检与沙箱无网络；URL 白名单逻辑用注入
-  transport 覆盖）：需要在一次真实发版后跑 `--update-check`；
+  transport 覆盖）：需要在一次真实发版后跑 `--update-check` 与
+  `popopx-studio update check`；
 - 对**正在运行**的本服务做原地替换与重启的真机演练：目前用临时目录 +
   假重启命令覆盖状态机——需要一台可丢弃的部署实例；
-- `release.yml` 新增的签名/验签步骤与 5 附件发布尚未在 CI 实跑；
-  「Release 已存在」分支仍未实跑过。
+- `release.yml` 扩展后的 7 附件发布尚未在 CI 实跑（按裁定不新建 Tag/Release）；
+  「Release 已存在」分支同样未实跑过。

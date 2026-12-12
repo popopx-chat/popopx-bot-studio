@@ -97,6 +97,7 @@ from . import workflow_admin
 from .agent_runtime import AgentRuntime, PLUGIN_ID as AGENT_PLUGIN_ID, build_sender
 from .agent_versioning import AgentVersioner, add_version_routes
 from .auto_update import AutoUpdater, UpdateError
+from updater.updater import SignedUpdater
 from .chat_task_cards import TaskChatBridge
 from .eco_admin import add_eco_routes
 from .eco_dispatcher import EcoDispatcher
@@ -277,6 +278,7 @@ class StudioStack:
     tool_loop: Optional[ToolLoopEngine] = None
     pap: Optional[EcoDispatcher] = None
     updates: Optional[AutoUpdater] = None
+    signed_updates: Optional[SignedUpdater] = None
     update_cycle: Optional[asyncio.Task] = None
     taskbus: Optional[TaskOrchestrator] = None
     nodes: Optional[MacNodeRegistry] = None
@@ -310,21 +312,35 @@ class StudioStack:
                 await self.agent.start_im_bridge()
             except Exception as exc:  # noqa: BLE001 - 桥接失败不能拖垮控制台
                 self.settings.startup_warnings.append(f"IM 桥接轮询启动失败：{type(exc).__name__}")
-        if self.updates is not None and self.updates.enabled and self.settings.update_check_interval_hours > 0:
+        interval = int(self.settings.update_check_interval_hours)
+        if (
+            self.signed_updates is not None
+            and interval > 0
+            and str(self.settings.studio_auto_update or "manual") != "manual"
+        ):
+            self.update_cycle = asyncio.create_task(self._signed_update_cycle())
+        elif self.updates is not None and self.updates.enabled and interval > 0:
             self.update_cycle = asyncio.create_task(self._update_cycle())
         return self.booted
 
     def _recover_update(self) -> None:
-        if self.updates is None:
-            return
-        try:
-            outcome = self.updates.recover_on_start()
-        except Exception as exc:  # noqa: BLE001 - 恢复失败只报警，不拖垮启动
-            self.settings.startup_warnings.append(f"自更新恢复失败：{type(exc).__name__}")
-            return
-        state = str(outcome.get("state") or "")
-        if state not in {"none", ""}:
-            self.settings.startup_warnings.append(f"自更新恢复：{state}")
+        if self.updates is not None:
+            try:
+                outcome = self.updates.recover_on_start()
+            except Exception as exc:  # noqa: BLE001 - 恢复失败只报警，不拖垮启动
+                self.settings.startup_warnings.append(f"自更新恢复失败：{type(exc).__name__}")
+            else:
+                state = str(outcome.get("state") or "")
+                if state not in {"none", ""}:
+                    self.settings.startup_warnings.append(f"自更新恢复：{state}")
+        if self.signed_updates is not None:
+            try:
+                outcome = self.signed_updates.recover_on_start()
+            except Exception as exc:  # noqa: BLE001 - 恢复失败只报警
+                self.settings.startup_warnings.append(f"签名在线更新恢复失败：{type(exc).__name__}")
+            else:
+                if outcome.get("pending"):
+                    self.settings.startup_warnings.append(str(outcome.get("warning") or "存在未完成的签名在线更新"))
 
     async def _update_cycle(self) -> None:
         hours = max(1, int(self.settings.update_check_interval_hours))
@@ -337,6 +353,33 @@ class StudioStack:
             except Exception as exc:  # noqa: BLE001 - 周期检查失败不退出循环
                 if self.updates is not None:
                     self.updates.last_check = {"state": "error", "error": type(exc).__name__}
+            await asyncio.sleep(hours * 3600.0)
+
+    def _active_workflow_runs(self) -> int:
+        try:
+            with self.db._lock:
+                row = self.db.conn.execute(
+                    "SELECT COUNT(*) FROM workflow_run_records "
+                    "WHERE status IN ('queued','running','awaiting_approval')"
+                ).fetchone()
+            return int(row[0] if row is not None else 0)
+        except Exception:  # noqa: BLE001 - 查询失败按活跃处理，失败关闭
+            return 1
+
+    async def _signed_update_cycle(self) -> None:
+        hours = max(1, int(self.settings.update_check_interval_hours))
+        while True:
+            try:
+                if self.signed_updates is not None:
+                    await self.signed_updates.auto_cycle(
+                        worker=self.dispatch_worker,
+                        workflows_active=self._active_workflow_runs,
+                    )
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:  # noqa: BLE001 - 周期更新失败不退出循环
+                if self.signed_updates is not None:
+                    self.signed_updates.last_check = {"state": "error", "error": type(exc).__name__}
             await asyncio.sleep(hours * 3600.0)
 
     def attach_agent(self) -> None:
@@ -468,6 +511,8 @@ def build_stack(
     # 生态调用与自更新：两者都只在被调用时构造客户端，装配阶段不建 socket、不读密钥。
     stack.pap = EcoDispatcher(conf, ledger)
     stack.updates = AutoUpdater.from_settings(conf)
+    # 签名在线更新与旧版 AutoUpdater 并存：只读同一发行源，但切换走双目录布局。
+    stack.signed_updates = SignedUpdater.from_settings(conf)
     # 统一任务生命周期：审批签名钥由根种子派生（域分离），装配期不读密钥文件。
     taskbus = TaskOrchestrator(
         ledger,

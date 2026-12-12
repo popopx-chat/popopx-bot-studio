@@ -5,16 +5,24 @@
 # 缓存、密钥与运行态目录一律不进入归档。产物为 dist/ 下的
 #   popopx-bot-studio-<VERSION>.tar.gz
 #   BUILD-MANIFEST.json   （版本 / commit / dirty / 文件数 / 字节数）
-#   SHA256SUMS.txt        （归档与清单的 SHA-256）
-# 脚本内置校验：归档必须含 VERSION/README/LICENSE，且不得含缓存/密钥/未跟踪残留。
+#   SHA256SUMS.txt        （归档与清单的 SHA-256，恰好两条）
+#   release-manifest.json （签名在线更新的策略清单；流水线另行生成 .sig）
+# 脚本内置校验：归档必须含 VERSION/README/LICENSE，且不得含缓存/密钥/未跟踪残留；
+# 传入 --builtin-pubkey 时把归档内的 studio/updater/builtin_key.py 改写为该公钥。
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 OUT="$ROOT/dist"
+BUILTIN_PUBKEY=""
+SECURITY_RELEASE="0"
+TESTS="not-recorded"
 
 usage() {
-  printf '用法：%s [--out DIR]\n' "$(basename "$0")"
-  printf '  --out DIR   产物目录，默认 <repo>/dist\n'
+  printf '用法：%s [--out DIR] [--builtin-pubkey KEY] [--security 0|1] [--tests STRING]\n' "$(basename "$0")"
+  printf '  --out DIR            产物目录，默认 <repo>/dist\n'
+  printf '  --builtin-pubkey KEY Ed25519 公钥（base64url 32 字节）；写入归档内置信任锚\n'
+  printf '  --security 0|1       是否安全发行（决定 security_only 策略是否自动应用）\n'
+  printf '  --tests STRING       release-manifest 里的自检记录，如 48/14265\n'
 }
 
 while [ "$#" -gt 0 ]; do
@@ -22,10 +30,31 @@ while [ "$#" -gt 0 ]; do
     --out)
       [ "$#" -ge 2 ] || { echo "--out 需要一个目录" >&2; exit 2; }
       OUT="$2"; shift 2 ;;
+    --builtin-pubkey)
+      [ "$#" -ge 2 ] || { echo "--builtin-pubkey 需要一个公钥" >&2; exit 2; }
+      BUILTIN_PUBKEY="$2"; shift 2 ;;
+    --security)
+      [ "$#" -ge 2 ] || { echo "--security 需要 0 或 1" >&2; exit 2; }
+      SECURITY_RELEASE="$2"; shift 2 ;;
+    --tests)
+      [ "$#" -ge 2 ] || { echo "--tests 需要一个字符串" >&2; exit 2; }
+      TESTS="$2"; shift 2 ;;
     -h|--help) usage; exit 0 ;;
     *) echo "未知参数 $1" >&2; usage >&2; exit 2 ;;
   esac
 done
+
+case "$SECURITY_RELEASE" in
+  0|1) ;;
+  *) echo "--security 只接受 0 或 1：'$SECURITY_RELEASE'" >&2; exit 2 ;;
+esac
+
+python3 - "$TESTS" <<'PY'
+import sys
+value = sys.argv[1]
+if not value or len(value) > 64 or any(ord(char) < 33 or ord(char) > 126 for char in value):
+    sys.exit("--tests 必须是 1–64 个可见 ASCII 字符")
+PY
 
 VERSION="$(tr -d '[:space:]' < "$ROOT/VERSION" 2>/dev/null || true)"
 if ! printf '%s' "$VERSION" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+([-+][0-9A-Za-z.-]+)?$'; then
@@ -74,6 +103,34 @@ if [ ! -s "$LIST" ]; then
 fi
 
 tar -C "$ROOT" --null -T "$LIST" -cf - | tar -C "$STAGE" -xf -
+
+if [ -n "$BUILTIN_PUBKEY" ]; then
+  python3 - "$STAGE/studio/updater/builtin_key.py" "$BUILTIN_PUBKEY" <<'PY'
+import base64
+import re
+import sys
+
+path, key = sys.argv[1], sys.argv[2].strip()
+if not re.fullmatch(r"[A-Za-z0-9_-]{43}", key):
+    sys.exit("--builtin-pubkey 必须是 43 字符无填充 base64url")
+if len(base64.urlsafe_b64decode(key + "=")) != 32:
+    sys.exit("--builtin-pubkey 解码后必须是 32 字节 Ed25519 公钥")
+source = open(path, encoding="utf-8").read()
+patched, count = re.subn(
+    r"BUILTIN_UPDATE_PUBKEYS[^=\n]*=\s*\([^)]*\)",
+    f'BUILTIN_UPDATE_PUBKEYS = ("{key}",)',
+    source,
+    count=1,
+)
+if count != 1:
+    sys.exit("未能在 builtin_key.py 中定位公钥元组")
+open(path, "w", encoding="utf-8").write(patched)
+PY
+  if ! grep -Fq "\"$BUILTIN_PUBKEY\"" "$STAGE/studio/updater/builtin_key.py"; then
+    echo "内置公钥改写后校验失败" >&2
+    exit 1
+  fi
+fi
 
 COMMIT="$(git -C "$ROOT" rev-parse HEAD)"
 DESCRIBE="$(git -C "$ROOT" describe --tags --always 2>/dev/null || printf 'v%s' "$VERSION")"
@@ -142,6 +199,32 @@ else
 fi
 ( cd "$OUT" && "${HASH[@]}" "$NAME.tar.gz" BUILD-MANIFEST.json > SHA256SUMS.txt )
 
+python3 - "$OUT/release-manifest.json" "$VERSION" "$COMMIT" "$CREATED_AT" "$TESTS" \
+  "$NAME.tar.gz" "$OUT/$NAME.tar.gz" "$SECURITY_RELEASE" <<'PY'
+import hashlib
+import json
+import sys
+
+(out, version, commit, generated, tests, tarball, archive_path, security) = sys.argv[1:9]
+digest = hashlib.sha256(open(archive_path, "rb").read()).hexdigest()
+payload = {
+    "schema": "popopx.studio.release-manifest.v1",
+    "schema_version": 1,
+    "name": "popopx-bot-studio",
+    "version": version,
+    "commit": commit,
+    "generated": generated,
+    "tests": tests,
+    "tarball": tarball,
+    "tarball_sha256": digest,
+    "security": security == "1",
+    "channel": "stable",
+    "min_version": "",
+}
+with open(out, "w", encoding="utf-8") as handle:
+    handle.write(json.dumps(payload, ensure_ascii=False, indent=2) + "\n")
+PY
+
 LISTING="$TMP/listing.txt"
 tar -tzf "$ARCHIVE" > "$LISTING"
 for required in VERSION LICENSE README.md README.zh-CN.md BUILD-MANIFEST.json \
@@ -168,4 +251,5 @@ fi
 echo "发行包：$ARCHIVE"
 echo "构建清单：$OUT/BUILD-MANIFEST.json"
 echo "校验文件：$OUT/SHA256SUMS.txt"
+echo "更新清单：$OUT/release-manifest.json"
 cat "$OUT/SHA256SUMS.txt"

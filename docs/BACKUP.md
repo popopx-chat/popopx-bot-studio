@@ -90,6 +90,10 @@ curl -s -H "X-Studio-Token: $TOKEN" http://127.0.0.1:8090/api/admin/backups
 ## 4. 备份安全
 
 - `backups/` 属于数据目录，权限 `0700`；备份文件 `0600`。拷离本机时请自行加密。
+- 签名在线更新（`popopx-studio update`）在切换前自动生成
+  `<db>.pre-update-<version>.bak`（0600，落盘后立即 `integrity_check`）；
+  切换或健康探测失败时用它把数据库连同版本一起回滚。既有备份会先验完整性再复用，
+  坏了直接拒绝更新。见 [`SELF-UPDATE.md`](./SELF-UPDATE.md) §10。
 - 定期把最新备份与 `--backup` 的 JSON 输出（含 SHA-256）一起归档到独立介质；
   恢复前可先用 `python -c` 或 `sha256sum` 复核摘要。
 - 审计日志没有自动清理策略（见 [`SECURITY.md`](../SECURITY.md) §5）；

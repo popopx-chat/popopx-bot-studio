@@ -244,6 +244,17 @@ class Settings:
     update_check_interval_hours: int = 0
     update_install_dir: str = ""
     update_restart_command: List[str] = field(default_factory=list)
+    #: 签名在线更新（release-manifest.json + Ed25519 + 双目录切换）。
+    studio_auto_update: str = "manual"
+    studio_update_pubkey: str = ""
+    studio_update_install_dir: str = ""
+    studio_update_stop_command: List[str] = field(default_factory=list)
+    studio_update_start_command: List[str] = field(default_factory=list)
+    studio_update_restart_command: List[str] = field(default_factory=list)
+    studio_update_health_url: str = ""
+    studio_update_health_timeout: float = 60.0
+    studio_update_poll_interval: float = 1.0
+    studio_update_grace_seconds: float = 30.0
     startup_warnings: List[str] = field(default_factory=list)
     _field_secret: str = field(default="", init=False, repr=False)
     _eco_secret: str = field(default="", init=False, repr=False)
@@ -653,6 +664,40 @@ def load_settings(
     update_restart_command = _json_argv_env(env, "UPDATE_RESTART_COMMAND")
     update_pubkey = (env.get("UPDATE_PUBKEY") or "").strip()
 
+    studio_auto_update = (env.get("POPOPX_STUDIO_AUTO_UPDATE") or "manual").strip().lower()
+    if studio_auto_update not in {"manual", "security_only", "auto"}:
+        raise ConfigError("POPOPX_STUDIO_AUTO_UPDATE 只允许 manual/security_only/auto")
+    studio_update_pubkey = (env.get("POPOPX_STUDIO_UPDATE_PUBKEY") or update_pubkey or "").strip()
+    studio_update_install_dir = (
+        env.get("POPOPX_STUDIO_UPDATE_INSTALL_DIR") or update_install_dir or ""
+    ).strip()
+    if studio_update_install_dir:
+        expanded = Path(studio_update_install_dir).expanduser()
+        if not expanded.is_absolute():
+            raise ConfigError("POPOPX_STUDIO_UPDATE_INSTALL_DIR 必须是绝对路径")
+        studio_update_install_dir = str(expanded)
+    studio_update_stop_command = _json_argv_env(env, "POPOPX_STUDIO_UPDATE_STOP_COMMAND")
+    studio_update_start_command = _json_argv_env(env, "POPOPX_STUDIO_UPDATE_START_COMMAND")
+    studio_update_restart_command = (
+        _json_argv_env(env, "POPOPX_STUDIO_UPDATE_RESTART_COMMAND") or update_restart_command
+    )
+    studio_update_health_url = (env.get("POPOPX_STUDIO_UPDATE_HEALTH_URL") or "").strip()
+    if studio_update_health_url:
+        problem = _http_url_error(studio_update_health_url)
+        if problem:
+            raise ConfigError(f"POPOPX_STUDIO_UPDATE_HEALTH_URL 无效：{problem}")
+        if not is_loopback_host(urlsplit(studio_update_health_url).hostname or ""):
+            raise ConfigError("POPOPX_STUDIO_UPDATE_HEALTH_URL 只允许回环地址")
+    studio_update_health_timeout = _float_env(
+        env, "POPOPX_STUDIO_UPDATE_HEALTH_TIMEOUT", 60.0, minimum=5.0, maximum=600.0
+    )
+    studio_update_poll_interval = _float_env(
+        env, "POPOPX_STUDIO_UPDATE_POLL_INTERVAL", 1.0, minimum=0.05, maximum=30.0
+    )
+    studio_update_grace_seconds = _float_env(
+        env, "POPOPX_STUDIO_UPDATE_GRACE_SECONDS", 30.0, minimum=0.0, maximum=600.0
+    )
+
     settings = Settings(
         host=host,
         port=port,
@@ -715,6 +760,16 @@ def load_settings(
         update_check_interval_hours=update_check_interval_hours,
         update_install_dir=update_install_dir,
         update_restart_command=update_restart_command,
+        studio_auto_update=studio_auto_update,
+        studio_update_pubkey=studio_update_pubkey,
+        studio_update_install_dir=studio_update_install_dir,
+        studio_update_stop_command=studio_update_stop_command,
+        studio_update_start_command=studio_update_start_command,
+        studio_update_restart_command=studio_update_restart_command,
+        studio_update_health_url=studio_update_health_url,
+        studio_update_health_timeout=studio_update_health_timeout,
+        studio_update_poll_interval=studio_update_poll_interval,
+        studio_update_grace_seconds=studio_update_grace_seconds,
     )
     if raw_locale and locale != raw_locale:
         settings.startup_warnings.append(
