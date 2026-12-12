@@ -50,7 +50,8 @@ HTTP/Open API 对接；对端未接线时，本仓的本地能力仍然可用。
   `bot-studio.status.read`、空 payload、可信来源钉扎公钥）；
 - 信封九键、canonical JSON、Ed25519 raw b64url；nonce 单次消费，重放 409；
 - payload 在 hub 是明文：只放引用与短状态，**不放密钥或聊天正文**；
-- 真实往返仍 **BLOCKED**，解除条件见 `PAP-V1.md` §7.2。
+- 对端 PAP 接收端已在 `popopx-service-suite` `main @ 1f9d3e4` 合入；真实
+  register/dispatch/callback 往返仍 **BLOCKED**，解除条件见 `PAP-V1.md` §7.2。
 
 ### 3.2 Bot Studio ↔ Mac Node（PAP v1，`field=value` 信封）
 
@@ -59,9 +60,10 @@ HTTP/Open API 对接；对端未接线时，本仓的本地能力仍然可用。
 - 节点回调只允许摘要/计数（`output_sha256` / `output_bytes` /
   `output_characters` / `fields`），**永不回传正文**；
 - 回调用钉扎 `ECO_NODE_PUBKEY`、±120 s 时间窗、`message_id` 去重；
-- 私网需 `ECO_NODE_ALLOW_PRIVATE=1` **且**已钉扎公钥；mDNS 只给候选，不自动信任；
-- 真实节点派发/回调与 Bonjour 广播仍 **BLOCKED**，解除条件见 `PAP-V1.md`
-  §7.3 / §7.4。
+- 连接主路径是 `ECO_NODE_URL` + 钉扎公钥（`ECO_NODE_PUBKEY`）；mDNS 只给可选
+  候选，不自动信任、不自动连接；当前 Mac Node `main @ cb454ef` 仍无 Bonjour 广播；
+- 对端 PAP 接收端已在 `popopx-mac-node` `main @ cb454ef` 合入；真实节点派发/回调
+  与 mDNS 发现仍 **BLOCKED**，解除条件见 `PAP-V1.md` §7.3 / §7.4。
 
 ### 3.3 Bot Studio ↔ 客户端 / Embedded
 
@@ -79,7 +81,7 @@ HTTP/Open API 对接；对端未接线时，本仓的本地能力仍然可用。
 | 本地建 Bot/工作流/审批失败 | Bot Studio | 看 `/ready`、审计与 Operations Center；与外部对端无关 |
 | PAP hub 一直不可达 | Service Suite hub 与本端 PAP 配置 | `status().suite.configured`、URL 策略、token、回调可达性 |
 | 节点无响应/回调验签失败 | Mac Node 与本端钉扎配置 | 公钥是否一致、时钟 ±120 s、地址策略、pending 记录 |
-| mDNS 发现为空 | Mac Node 广播实现 | 对端当前可能没有 Bonjour 广播；不要伪造候选 |
+| mDNS 发现为空 | Mac Node 广播实现 | 当前 `main @ cb454ef` 仍无 Bonjour 广播；连接必须用 `ECO_NODE_URL` + 钉扎公钥，不要伪造候选 |
 | 客户端看不到卡片/回执 | 客户端与本端 Chat 通道 | 先确认服务端任务状态；不要用前端自述改账本 |
 | 外部 IM 收不到/发不出 | IM 平台与本端桥配置 | 看 429/403 拒绝码、原始 body 是否被反代改写、出站是否停在 `awaiting_user` |
 
@@ -101,6 +103,11 @@ Mac Node 也不依赖 Bot Studio 才能启动。跨产品联动是**可选增强
 
 - PAP 协议版本是 `PAP_PROTOCOL_VERSION = "pap.v1"`，与产品 `VERSION`
   （当前 `1.2.0`）解耦；
+- 本仓 `v1.2.0`（schema v15）**不含** PAP v1 调用端；PAP 从 `main`
+  （v1.3.0-ready，schema v17，调用端自 `ad55933` 起）开始提供。对端基线：
+  Service Suite `main @ 1f9d3e4`、Mac Node `main @ cb454ef`，两端 PAP 接收端均
+  已合入各自 `main`（均未打对应 Tag）；
+- 端口、回调端点与逐方向 payload 边界见 `PAP-V1.md` §6.1 的兼容性矩阵；
 - 产品版本升级不自动改变信封字节；协议字段/签名规则变化必须单独审计并更新
   规范与测试向量；
 - 对端版本不兼容时，只应影响对应适配器的 `status()`/`probe()`，不允许拖垮本地

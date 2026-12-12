@@ -66,9 +66,13 @@ docker compose logs studio | head -40   # console URL + one-time admin token
   agents still create, run, cancel and recover — [PLATFORM-ARCHITECTURE](./docs/PLATFORM-ARCHITECTURE.md),
   audit in [INDEPENDENT-PLATFORM-AUDIT](./docs/INDEPENDENT-PLATFORM-AUDIT.md).
 - PAP v1 eco calls: signed envelopes call the `popopx-service-suite` scheduler/gateway and
-  dispatch heavy inference/media tasks to a LAN `popopx-mac-node` (config or mDNS discovery,
-  the node key must still be pinned) — [PAP-V1](./docs/PAP-V1.md). Live interop with a real
-  hub or Mac Node stays **BLOCKED** until the other products are bound in the same run.
+  dispatch heavy inference/media tasks to a LAN `popopx-mac-node`. The connection path is
+  explicit — `ECO_NODE_URL` plus a **pinned public key** (`ECO_NODE_PUBKEY`); mDNS is only
+  an optional candidate list, and the current Mac Node (`main @ cb454ef`) has no Bonjour
+  broadcast, so discovery never connects on its own — [PAP-V1](./docs/PAP-V1.md).
+  Both receivers are merged in their own `main` (Service Suite `main @ 1f9d3e4`, Mac Node
+  `main @ cb454ef`); the only remaining blocker is a recorded real-service round trip
+  (**BLOCKED**), gated by `scripts/verify_pap_interop.py`.
 - Signed self-update: GitHub Releases carry an Ed25519 signature over `SHA256SUMS.txt`,
   `release-manifest.json` and the archive; the legacy updater does a two-rename directory
   swap, and the `popopx-studio update` CLI drains worker leases, backs up the SQLite file,
