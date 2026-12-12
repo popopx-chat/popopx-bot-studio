@@ -33,7 +33,9 @@ HttpOnly `studio_token`（`SameSite=Strict`）与可读 `studio_csrf`，有效�
 
 | 变量 | 默认 | 说明 |
 | --- | --- | --- |
-| `STUDIO_DATA_DIR` | `<repo>/var/studio` | 数据根：`studio.db`、`studio.state.json`、`studio.key`、`backups/`、`bots/`。权限应为 `0700`。 |
+| `STUDIO_DATA_DIR` | `~/.popopx-studio` | 数据根：`studio.db`、`studio.state.json`、`studio.key`、`admin.token`、`backups/`、`bots/`。权限应为 `0700`。 |
+| `POPOPX_STUDIO_DATA_DIR` | 空 | 同义覆盖，优先于 `STUDIO_DATA_DIR`（容器/多实例按名区分）。 |
+| `POPOPX_STUDIO_STRICT_SECRETS` | `0` | 为 `1` 时关闭零配置自动生成（管理员令牌/密钥文件必须显式提供；production 始终如此）。 |
 | `STUDIO_LOG_FORMAT` | `text` | `text` 可读；`json` 单行结构化（含 request_id/trace_id、白名单字段）。 |
 | `STUDIO_BACKUP_KEEP` | `20` | `--backup` 后只保留最新 N 份 `backup-*.db`；`0` 停用清理；绝不删除 `*.pre-restore-*`。 |
 | `STUDIO_LOCALE` | `en` | 控制台默认语种；不在 21 语种列表内时回退并告警。 |

@@ -100,3 +100,80 @@ export type ScopeResponse = {
   grants: ScopeGrant[];
   error?: string;
 };
+
+// ---- Out-of-the-box quickstart (`studio/app/quickstart.py` mirrors) ----
+
+export type SeedTemplate = {
+  id: string;
+  name: string;
+  summary: string;
+  persona: string;
+  greeting: string;
+  intents: string[];
+  knowledge_count: number;
+  tool_ids: string[];
+};
+
+export type QuickstartStatus = {
+  ok: boolean;
+  bot_count: number;
+  seed_bots: Array<{
+    bot_id: string;
+    name: string;
+    display_name?: string;
+    template_id: string;
+    workflow_id: string;
+    locale: string;
+    applied_at: number;
+  }>;
+  templates: SeedTemplate[];
+  owner_identity: string;
+  zero_config: {
+    data_dir: string;
+    admin_token_file: string;
+    admin_token_source: string;
+    strict_secrets: boolean;
+    builtin_executor: string;
+  };
+};
+
+export type QrMatrix = {
+  size: number;
+  rows: number[][];
+};
+
+export type ConnectInfo = {
+  bot_id: string;
+  template_id: string;
+  workflow_id: string;
+  uri: string;
+  fingerprint: string;
+  pap: string;
+  qr: QrMatrix;
+};
+
+export type PlaygroundAnswer = {
+  text: string;
+  intent: string;
+  sources: Array<{ id: string; title: string; content: string }>;
+};
+
+export type PlaygroundView = {
+  run_id: string;
+  workflow_id: string;
+  status: string;
+  error_code: string;
+  answer: PlaygroundAnswer;
+  approval: { task_id: string; node_id: string } | null;
+  decided?: string;
+};
+
+export type QuickstartCreate = {
+  ok: boolean;
+  bot: BotRow;
+  template: SeedTemplate;
+  tools: string[];
+  workflow: { workflow_id: string; version: number; name: string };
+  connect: ConnectInfo;
+  playground_ready: boolean;
+};

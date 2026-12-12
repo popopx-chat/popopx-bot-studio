@@ -1,0 +1,96 @@
+{
+  "schema": "popopx.studio.seed-template.v1",
+  "id": "customer_support",
+  "order": 1,
+  "copy": {
+    "en": {
+      "name": "Customer Support",
+      "summary": "Answers order, refund and hours questions with zero external model.",
+      "persona": "You are a calm, precise support agent. You only state facts present in the knowledge snippets and ask one clarifying question when intent is unclear.",
+      "greeting": "Hi! I can help with orders, refunds and business hours.",
+      "approval_reason": "Send the drafted reply to the customer?"
+    },
+    "zh-Hans": {
+      "name": "智能客服",
+      "summary": "零外部模型即可回答订单、退款与营业时间问题。",
+      "persona": "沉着、精确的客服。只陈述知识片段里的事实；意图不清时只追问一个问题。",
+      "greeting": "你好！我可以帮你查询订单、退款与营业时间。",
+      "approval_reason": "是否把草拟的回复发送给客户？"
+    }
+  },
+  "fallback": {
+    "en": "I could not match that to a known topic yet. Try asking about an order, a refund, or business hours.",
+    "zh-Hans": "暂时没有匹配到已知主题。可以试试询问订单、退款或营业时间。"
+  },
+  "intents": [
+    {
+      "id": "order_status",
+      "keywords": ["订单", "物流", "发货", "order", "tracking", "shipment"],
+      "knowledge": ["shipping"],
+      "answer": {
+        "en": "Orders ship within 24 hours on business days. Send the order number and I will check the latest tracking event.",
+        "zh-Hans": "订单在工作日 24 小时内发货。把订单号发给我，我帮你查询最新物流节点。"
+      }
+    },
+    {
+      "id": "refund",
+      "keywords": ["退款", "退货", "退换", "refund", "return"],
+      "knowledge": ["refund_policy"],
+      "answer": {
+        "en": "Refunds are accepted within 14 days of delivery when the item is unused. I can start the return flow once you confirm the order number.",
+        "zh-Hans": "签收 14 天内、商品未使用可申请退款。确认订单号后我可以帮你发起退货流程。"
+      }
+    },
+    {
+      "id": "business_hours",
+      "keywords": ["营业时间", "客服时间", "hours", "open"],
+      "knowledge": ["hours"],
+      "answer": {
+        "en": "Support is available Monday to Friday, 09:00–18:00 (UTC+8). Outside those hours a ticket is created automatically.",
+        "zh-Hans": "客服时间为周一至周五 09:00–18:00（UTC+8）；非工作时间会自动生成工单。"
+      }
+    },
+    {
+      "id": "human_handoff",
+      "keywords": ["人工", "转人工", "human", "agent"],
+      "knowledge": ["hours"],
+      "answer": {
+        "en": "I can hand this conversation to a human agent. During support hours the wait is usually under five minutes.",
+        "zh-Hans": "可以为你转接人工客服。客服时间内通常等待不超过五分钟。"
+      }
+    }
+  ],
+  "knowledge": [
+    {
+      "id": "shipping",
+      "title": {"en": "Shipping timeline", "zh-Hans": "物流时效"},
+      "content": {
+        "en": "Business-day orders ship within 24h; remote areas add 2–3 days. Tracking updates every 4 hours.",
+        "zh-Hans": "工作日订单 24 小时内发货；偏远地区加 2–3 天。物流每 4 小时更新一次。"
+      }
+    },
+    {
+      "id": "refund_policy",
+      "title": {"en": "Refund policy", "zh-Hans": "退款政策"},
+      "content": {
+        "en": "14-day no-reason return for unused items; refunds land in 3–5 business days after inspection.",
+        "zh-Hans": "未使用商品 14 天无理由退货；验收后 3–5 个工作日到账。"
+      }
+    },
+    {
+      "id": "hours",
+      "title": {"en": "Support hours", "zh-Hans": "客服时间"},
+      "content": {
+        "en": "Monday to Friday 09:00–18:00 UTC+8; an offline ticket is created outside these hours.",
+        "zh-Hans": "周一至周五 09:00–18:00（UTC+8）；其余时间自动生成离线工单。"
+      }
+    }
+  ],
+  "workflow": {
+    "name": {"en": "Support reply with approval", "zh-Hans": "客服回复审批流"},
+    "description": {
+      "en": "Builtin answer → human approval → delivery receipt. Runs fully offline.",
+      "zh-Hans": "内置回答 → 人工审批 → 交付回执，全程离线可跑。"
+    }
+  }
+}

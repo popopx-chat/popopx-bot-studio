@@ -954,7 +954,10 @@ class WorkflowRuntime:
                     task_id, approver_identity=approver_identity or "", actor=actor
                 )
                 task = self.taskbus.get(task_id)
-                self.taskbus.approvals.authorize(task, consume=True)
+                # 审批范围按任务建单时记录的目标复核（与 TaskRuntime.approve 同约定）；
+                # 不带目标的任务保持空清单指纹。
+                recorded = [str(task.get("target") or "")] if str(task.get("target") or "") else []
+                self.taskbus.approvals.authorize(task, targets=recorded, consume=True)
             else:
                 self.taskbus.reject(
                     task_id, approver_identity=approver_identity or "", reason=reason or "rejected",

@@ -37,7 +37,7 @@ SCRIPT_DIR=$(CDPATH= cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
 
 REPO_DIR="$SCRIPT_DIR"
 APP_DIR="/opt/popopx-bot-studio"
-DATA_DIR=""                      # 空 → native: /var/lib/popopx-studio；dev: <repo>/var/studio
+DATA_DIR=""                      # 空 → native: /var/lib/popopx-studio；dev: <repo>/var/studio（脚本显式指定）
 ENV_FILE=""                      # 空 → <app-dir>/.env
 SERVICE_USER="popopx-studio"
 SERVICE_GROUP="popopx-studio"

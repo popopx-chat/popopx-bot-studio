@@ -527,6 +527,223 @@
   color: #ffb3b3;
 }
 
+/* ---- Out-of-the-box quickstart: wizard, connect QR, playground ---- */
+
+.lg-quickstart {
+  max-width: 1280px;
+  margin: 0 auto 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.lg-steps {
+  display: flex;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.lg-steps li {
+  padding: 5px 12px;
+  border-radius: 999px;
+  border: 1px solid rgb(255 255 255 / 0.12);
+  color: rgb(255 255 255 / 0.5);
+  font-size: 12px;
+}
+
+.lg-steps li.active {
+  color: #9fe7ff;
+  border-color: rgb(120 199 255 / 0.4);
+  background: rgb(60 140 220 / 0.16);
+}
+
+.lg-steps li.done {
+  color: #8ff2cd;
+  border-color: rgb(64 230 176 / 0.3);
+}
+
+.lg-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 12.5px;
+  color: rgb(255 255 255 / 0.72);
+}
+
+.lg-textarea {
+  width: 100%;
+  resize: vertical;
+  min-height: 74px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  border: 1px solid rgb(255 255 255 / 0.14);
+  background: rgb(0 0 0 / 0.28);
+  color: var(--lg-foreground);
+  font: inherit;
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+.lg-textarea:focus-visible {
+  outline: 2px solid rgb(120 199 255 / 0.65);
+  outline-offset: 1px;
+}
+
+.lg-template-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(210px, 1fr));
+  gap: 10px;
+}
+
+.lg-template {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+  text-align: start;
+  padding: 12px 14px;
+  border-radius: 16px;
+  border: 1px solid rgb(255 255 255 / 0.12);
+  background: rgb(255 255 255 / 0.04);
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+
+.lg-template:hover {
+  background: rgb(255 255 255 / 0.08);
+}
+
+.lg-template.picked {
+  border-color: rgb(120 199 255 / 0.5);
+  background: rgb(60 140 220 / 0.14);
+}
+
+.lg-template .lg-note {
+  margin: 0;
+}
+
+.lg-connect {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 16px;
+  align-items: start;
+}
+
+.lg-qr {
+  width: 148px;
+  height: 148px;
+  border-radius: 10px;
+  background: #fff;
+  padding: 4px;
+}
+
+.lg-connect-body {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+}
+
+.lg-uri {
+  display: block;
+  padding: 9px 12px;
+  border-radius: 12px;
+  background: rgb(0 0 0 / 0.35);
+  border: 1px solid rgb(255 255 255 / 0.08);
+  font-size: 11.5px;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+  color: #9fe7ff;
+}
+
+.lg-chat {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.lg-turn {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-width: 100%;
+}
+
+.lg-turn.user {
+  align-items: flex-end;
+}
+
+.lg-bubble {
+  max-width: min(640px, 92%);
+  padding: 9px 13px;
+  border-radius: 14px;
+  font-size: 13px;
+  line-height: 1.55;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  background: rgb(255 255 255 / 0.07);
+  border: 1px solid rgb(255 255 255 / 0.1);
+}
+
+.lg-turn.user .lg-bubble {
+  background: rgb(60 140 220 / 0.2);
+  border-color: rgb(120 199 255 / 0.3);
+}
+
+.lg-turn-meta {
+  display: flex;
+  gap: 7px;
+  flex-wrap: wrap;
+}
+
+.lg-sources {
+  margin: 0;
+  padding: 8px 12px 8px 26px;
+  border-radius: 12px;
+  background: rgb(0 0 0 / 0.25);
+  border: 1px solid rgb(255 255 255 / 0.06);
+  font-size: 12px;
+  color: rgb(255 255 255 / 0.75);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.lg-sources p {
+  margin: 2px 0 0;
+  color: rgb(255 255 255 / 0.6);
+}
+
+.lg-approval {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-width: 520px;
+  padding: 12px;
+  border-radius: 14px;
+  border: 1px solid rgb(255 198 92 / 0.3);
+  background: rgb(190 130 30 / 0.12);
+}
+
+.lg-approval .lg-note {
+  margin: 0;
+  color: #ffd489;
+}
+
+.lg-chat-input {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+}
+
+.lg-chat-input > *:first-child {
+  flex: 1 1 auto;
+}
+
 @media (max-width: 720px) {
   .lg-body {
     padding: 12px 12px 28px;
@@ -551,6 +768,15 @@
 
   .lg-row-controls {
     justify-content: flex-start;
+  }
+
+  .lg-connect {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .lg-chat-input {
+    flex-direction: column;
+    align-items: stretch;
   }
 }
 

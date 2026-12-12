@@ -1,0 +1,96 @@
+{
+  "schema": "popopx.studio.seed-template.v1",
+  "id": "knowledge_qa",
+  "order": 2,
+  "copy": {
+    "en": {
+      "name": "Enterprise Knowledge Q&A",
+      "summary": "Retrieves internal policy snippets and cites the source title.",
+      "persona": "A knowledge base librarian. Answers only from the provided snippets, cites titles, and says when a topic is not covered.",
+      "greeting": "Ask me about policies, onboarding or security training.",
+      "approval_reason": "Publish this knowledge answer to the requester?"
+    },
+    "zh-Hans": {
+      "name": "企业知识库",
+      "summary": "检索内部制度片段并标注出处标题。",
+      "persona": "知识库管理员。只依据提供的片段回答，标注出处；没有覆盖的主题要明确说明。",
+      "greeting": "可以问我制度、入职或安全培训相关的问题。",
+      "approval_reason": "是否把这条知识答复发送给提问者？"
+    }
+  },
+  "fallback": {
+    "en": "No knowledge snippet matched. Try a policy, onboarding or security-training question.",
+    "zh-Hans": "没有命中知识片段。可以试试制度、入职或安全培训相关的问题。"
+  },
+  "intents": [
+    {
+      "id": "reimbursement",
+      "keywords": ["报销", "发票", "费用", "reimburse", "invoice", "expense"],
+      "knowledge": ["reimbursement"],
+      "answer": {
+        "en": "Expense reports are filed monthly by the 25th with electronic invoices attached; approval takes two business days.",
+        "zh-Hans": "报销单每月 25 日前提交并附电子发票，审批通常两个工作日完成。"
+      }
+    },
+    {
+      "id": "onboarding",
+      "keywords": ["入职", "新人", "上手", "onboarding", "new hire"],
+      "knowledge": ["onboarding"],
+      "answer": {
+        "en": "New hires get accounts and a buddy on day one, a 30/60/90 plan from their manager, and security training in week one.",
+        "zh-Hans": "新同事入职当天拿到账号与伙伴（buddy），经理安排 30/60/90 计划，第一周完成安全培训。"
+      }
+    },
+    {
+      "id": "security_training",
+      "keywords": ["安全培训", "钓鱼", "密码", "security training", "phishing", "password"],
+      "knowledge": ["security_training"],
+      "answer": {
+        "en": "Security training is mandatory twice a year; phishing drills run quarterly and passwords must be rotated after any suspected leak.",
+        "zh-Hans": "安全培训每年两次必修；钓鱼演练每季度一次；疑似泄露后必须立即更换密码。"
+      }
+    },
+    {
+      "id": "owner",
+      "keywords": ["负责人", "联系人", "owner", "contact"],
+      "knowledge": ["onboarding"],
+      "answer": {
+        "en": "Each policy page lists an owner mailbox; when unsure, the People team routes the question to the right owner.",
+        "zh-Hans": "每个制度页面都标注负责人邮箱；不确定时由 People 团队转给对应负责人。"
+      }
+    }
+  ],
+  "knowledge": [
+    {
+      "id": "reimbursement",
+      "title": {"en": "Reimbursement workflow", "zh-Hans": "报销流程"},
+      "content": {
+        "en": "Submit by the 25th with e-invoices; manager then finance approval; two business days total.",
+        "zh-Hans": "25 日前提交并附电子发票；经理与财务两级审批；共两个工作日。"
+      }
+    },
+    {
+      "id": "onboarding",
+      "title": {"en": "Onboarding checklist", "zh-Hans": "入职清单"},
+      "content": {
+        "en": "Day 1 accounts + buddy; week 1 security training; manager owns the 30/60/90 plan.",
+        "zh-Hans": "第 1 天账号与伙伴；第 1 周安全培训；30/60/90 计划由经理负责。"
+      }
+    },
+    {
+      "id": "security_training",
+      "title": {"en": "Security training", "zh-Hans": "安全培训"},
+      "content": {
+        "en": "Twice-yearly mandatory training, quarterly phishing drills, rotate passwords after suspected leaks.",
+        "zh-Hans": "每年两次必修培训、每季度钓鱼演练、疑似泄露后立即更换密码。"
+      }
+    }
+  ],
+  "workflow": {
+    "name": {"en": "Knowledge answer with approval", "zh-Hans": "知识答复审批流"},
+    "description": {
+      "en": "Snippet retrieval → human approval → citation receipt, fully offline.",
+      "zh-Hans": "片段检索 → 人工审批 → 引用回执，全程离线。"
+    }
+  }
+}
