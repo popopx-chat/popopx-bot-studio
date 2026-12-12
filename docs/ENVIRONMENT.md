@@ -95,6 +95,12 @@ Mac Node 是 12 键 field=value 文本签名信封。**不做桥接**，调用�
 | `ECO_NODE_ID` | 空 | 节点标识（定向派发）；空 = 任意 worker。 |
 | `ECO_NODE_MDNS` | `1` | 允许一次 2 秒 mDNS 发现查询（只给候选，不自动连接）。 |
 | `ECO_NODE_ALLOW_PRIVATE` | `0` | 允许 http/私网 IP 节点；仍要求 `ECO_NODE_PUBKEY`。 |
+| `ECO_EXTERNAL_PAP_URL` | 空 | 可选的外部 PAP 对端基址；只用于 Integration Center 的 ExternalPAP 适配器探测，配置后适配器才启用。 |
+| `ECO_EXTERNAL_PAP_TOKEN` | 空 | 外部 PAP 对端的 Bearer 凭证；只走环境变量，不入账本、不回显，探测失败只记录在该适配器上。 |
+
+四个平台适配器（Chat / Node / Service / External PAP）互相独立：Chat、Node、Service
+适配器随各自既有配置启用，External PAP 由 `ECO_EXTERNAL_PAP_URL` 启用。任一通道未配置
+或断连只影响它自己的 `status()`，本地 Agent 执行路径不引用适配器。
 
 服务端两张表共用 `ECO_NODE_ALLOW_PRIVATE` 的语义：回环永远允许；私网 IP 字面量必须
 同时满足“开关为 1 + 公钥已钉扎”；link-local/multicast/unspecified 永远拒绝。

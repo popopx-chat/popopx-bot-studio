@@ -26,7 +26,7 @@ import time
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Awaitable, Callable, Dict, List, Optional, Tuple
+from typing import Any, Awaitable, Callable, Dict, List, Mapping, Optional, Tuple
 from urllib.parse import urlsplit
 
 from fastapi import Depends, FastAPI, HTTPException, Request
@@ -104,6 +104,21 @@ from .field_crypto import FieldCryptoError, cipher_from_settings
 from .mac_node_registry import CallbackVerifier, MacNodeRegistry, PAPNodeAdapter
 from .suite_registry import PAPSuiteAdapter, ServiceRegistry
 from .task_lifecycle import ApprovalService, TaskOrchestrator, derive_approval_seed
+from .executors import (
+    ExecutionRequest,
+    ExecutorRegistry,
+    ExternalServiceExecutor,
+    LocalExecutor,
+    MCPExecutor,
+    PluginExecutor,
+    ProviderExecutor,
+    RemoteNodeExecutor,
+)
+from .operations_center import OperationsCenter, add_ops_routes
+from .platform_adapters import build_adapters
+from .task_runtime import TaskDispatchWorker, TaskRuntime
+from .tool_registry import ToolRegistry
+from .workflow_runtime import WorkflowRuntime
 from .provider_registry import ProviderRegistry, add_provider_routes
 from .session_replay import add_replay_routes
 from .tool_loop import ToolLoopEngine
@@ -270,12 +285,24 @@ class StudioStack:
     node_adapter: Optional[PAPNodeAdapter] = None
     suite_adapter: Optional[PAPSuiteAdapter] = None
     chat_tasks: Optional[TaskChatBridge] = None
+    executors: Optional[ExecutorRegistry] = None
+    task_runtime: Optional[TaskRuntime] = None
+    dispatch_worker: Optional[TaskDispatchWorker] = None
+    workflows: Optional[WorkflowRuntime] = None
+    tools: Optional[ToolRegistry] = None
+    adapters: Optional[Any] = None
+    ops: Optional[OperationsCenter] = None
 
     async def start(self, *, spawn: bool = True) -> Dict[str, Any]:
         self._recover_update()
         await self.plugins.load_async()
         self.attach_agent()
         await self.plugins.start()
+        if self.dispatch_worker is not None:
+            try:
+                await self.dispatch_worker.start()
+            except Exception as exc:  # noqa: BLE001 - 派发 Worker 起不来不能拖垮控制台
+                self.settings.startup_warnings.append(f"任务派发 Worker 启动失败：{type(exc).__name__}")
         if spawn:
             self.booted = await self.supervisor.boot()
         if self.agent is not None:
@@ -322,6 +349,16 @@ class StudioStack:
             attach(self.agent)
 
     async def stop(self) -> None:
+        if self.dispatch_worker is not None:
+            try:
+                await self.dispatch_worker.stop()
+            except Exception:  # noqa: BLE001 - 停机顺序尽力而为
+                pass
+        if self.executors is not None:
+            try:
+                self.executors.dispose_all()
+            except Exception:  # noqa: BLE001
+                pass
         if self.update_cycle is not None:
             self.update_cycle.cancel()
             try:
@@ -462,6 +499,122 @@ def build_stack(
     stack.node_adapter = node_adapter
     stack.suite_adapter = suite_adapter
     stack.chat_tasks = TaskChatBridge(taskbus, locale=str(conf.default_locale or "zh"))
+
+    # ------------------------------------------- 独立开放平台：执行器与运行时
+    # 本地路径（local/provider/mcp/plugin）零外部模块依赖；远端两通道只在
+    # 配好 URL+token 时启用，且派发回执只算「接收」，不算执行成功。
+    executors = ExecutorRegistry()
+
+    local_executor = LocalExecutor()
+
+    def _local_health(**_: Any) -> Dict[str, Any]:
+        return {
+            "app": APP_NAME,
+            "version": APP_VERSION,
+            "loopback_only": is_loopback_host(conf.host),
+        }
+
+    local_executor.register("studio.local.health", _local_health)
+    executors.register(local_executor)
+    executors.register(ProviderExecutor(providers.chat))
+    executors.register(MCPExecutor(allow_loopback=True))
+    executors.register(PluginExecutor())
+
+    async def _dispatch_node(
+        *, node_id: str, capability: str, payload: Mapping[str, Any], task_id: str
+    ) -> Dict[str, Any]:
+        if stack.pap is None:
+            raise RuntimeError("pap_not_assembled")
+        result = await stack.pap.dispatch_node(
+            capability=capability,
+            prompt=str(payload.get("prompt") or ""),
+            text=str(payload.get("text") or ""),
+            model=str(payload.get("model") or ""),
+            media_base64=str(payload.get("media_base64") or ""),
+            task_id=task_id or None,
+            target_node=node_id,
+        )
+        return {
+            "task_id": str(result.get("task_id") or task_id),
+            "status": "accepted",
+            "receipt": result.get("receipt") or {},
+        }
+
+    async def _node_status(task_id: str) -> Dict[str, Any]:
+        if stack.pap is None:
+            return {"status": "pending"}
+        records = await asyncio.to_thread(lambda: stack.pap.results(limit=1000))
+        for record in records:
+            if str(record.get("task_id") or "") == str(task_id):
+                return {
+                    "status": str(record.get("status") or ""),
+                    "result": record.get("result"),
+                    "error_code": record.get("error_code") or "",
+                }
+        return {"status": "pending"}
+
+    async def _dispatch_suite(
+        *, node_id: str, capability: str, payload: Mapping[str, Any], task_id: str
+    ) -> Dict[str, Any]:
+        if stack.pap is None:
+            raise RuntimeError("pap_not_assembled")
+        result = await stack.pap.dispatch_suite(
+            capability, payload, ttl_ms=int(payload.get("ttl_ms") or 60_000)
+        )
+        task = result.get("task") if isinstance(result.get("task"), Mapping) else {}
+        return {
+            "task_id": str(task.get("task_id") or task_id),
+            "status": "accepted",
+            "receipt": dict(task),
+        }
+
+    async def _suite_status(task_id: str) -> Dict[str, Any]:
+        if stack.pap is None:
+            return {"status": "pending"}
+        result = await stack.pap.suite_task(task_id)
+        task = result.get("task") if isinstance(result.get("task"), Mapping) else {}
+        return {
+            "status": str(task.get("status") or "pending"),
+            "result": task.get("result"),
+            "error_code": task.get("error_code") or "",
+        }
+
+    executors.register(
+        RemoteNodeExecutor(_dispatch_node, status_fn=_node_status),
+        enabled=bool(conf.eco_node_url and conf.eco_node_token),
+    )
+    executors.register(
+        ExternalServiceExecutor(_dispatch_suite, status_fn=_suite_status),
+        enabled=bool(conf.eco_suite_url and conf.eco_suite_token),
+    )
+
+    task_runtime = TaskRuntime(ledger, taskbus=taskbus, executors=executors)
+    dispatch_worker = TaskDispatchWorker(task_runtime)
+    workflows = WorkflowRuntime(
+        ledger, taskbus=taskbus, task_runtime=task_runtime, worker=dispatch_worker
+    )
+    tools = ToolRegistry(ledger, cipher=cipher)
+    workflows.tool_registry = tools
+    # 入站 hub 任务的 nonce 防重放落库：重启后仍然有效，重复投递恒 409。
+    stack.pap.nonce_guard = taskbus.guard_nonce
+
+    external_url = str(os.environ.get("ECO_EXTERNAL_PAP_URL", "")).strip()
+    adapters = build_adapters(
+        conf,
+        bridge=stack.chat_tasks,
+        node_client_factory=stack.pap.node_client,
+        suite_client_factory=stack.pap.suite_client,
+        external_url=external_url,
+        external_token=str(os.environ.get("ECO_EXTERNAL_PAP_TOKEN", "")),
+        external_enabled=bool(external_url),
+    )
+    stack.executors = executors
+    stack.task_runtime = task_runtime
+    stack.dispatch_worker = dispatch_worker
+    stack.workflows = workflows
+    stack.tools = tools
+    stack.adapters = adapters
+    stack.ops = OperationsCenter(stack)
     return stack
 
 
@@ -922,6 +1075,8 @@ def _register_routes(app: FastAPI) -> None:
     im_bridge.add_im_routes(app)
     # PAP v1 生态调用（hub 入站 / Mac Node 回调）与签名自更新管理面
     add_eco_routes(app, require_admin)
+    # Operations Center：六只读面板、trace 时间线与可选适配器探测
+    add_ops_routes(app, require_admin)
     # 多 Provider 注册、Agent 版本账本与会话回放（全部只读/管理面，只在回环暴露）
     add_provider_routes(app)
     add_version_routes(app)

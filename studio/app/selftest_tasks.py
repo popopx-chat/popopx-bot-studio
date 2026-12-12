@@ -145,7 +145,7 @@ def group_task_lifecycle(t: Any, harness: Any) -> None:
     db.migrate()
     versions = [int(row[0]) for row in db.conn.execute("SELECT version FROM schema_migrations ORDER BY version")]
     t.eq("迁移版本序列", versions, list(range(1, len(versions) + 1)))
-    t.eq("schema 版本 16", versions[-1], 16)
+    t.eq("schema 版本 17", versions[-1], 17)
     db.migrate()
     again = [int(row[0]) for row in db.conn.execute("SELECT version FROM schema_migrations ORDER BY version")]
     t.eq("migrate 幂等", again, versions)

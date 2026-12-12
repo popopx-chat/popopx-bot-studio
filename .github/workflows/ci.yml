@@ -52,8 +52,8 @@ jobs:
         run: |
           set -euo pipefail
           python3 -m app.main --self-test 2>&1 | tee self-test.log
-          grep -Fq '合计 13578 条断言，43/43 组，0 条失败' self-test.log
-          grep -Fq '自检分组 43/43 组，断言 13578 条，失败 0 条' self-test.log
+          grep -Fq '合计 13885 条断言，47/47 组，0 条失败' self-test.log
+          grep -Fq '自检分组 47/47 组，断言 13885 条，失败 0 条' self-test.log
 
       - name: Smoke-test standalone group runners
         working-directory: studio

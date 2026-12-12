@@ -432,7 +432,7 @@ def _version(test: SelfTest, h: Harness) -> None:
     t.eq("管理状态可读", status.status_code, 200)
     body = status.json()
     t.eq("管理状态版本一致", body.get("version"), raw_version)
-    t.eq("管理状态 schema 版本", body.get("schema_version"), 16)
+    t.eq("管理状态 schema 版本", body.get("schema_version"), 17)
     t.eq("管理状态附能力闸健康", isinstance(body.get("capabilities"), dict), True)
 
     bot = stack.db.create_bot("scoperoute", 5637)

@@ -193,12 +193,27 @@ hub 不做发现、也不做加密：payload 在 hub 是明文，因此调用方
 [`E2-SERVICE-SUITE.md`](engineering/E2-SERVICE-SUITE.md)、
 [`E3-CHAT-INTEGRATION.md`](engineering/E3-CHAT-INTEGRATION.md)。
 
+### 平台适配器（协议版本独立）
+
+`PAP_PROTOCOL_VERSION = "pap.v1"` 只描述协议承诺，与产品 `VERSION` 解耦。
+`ChatAdapter / NodeAdapter / ServiceAdapter / ExternalPAPAdapter` 四条通道
+各自独立启停，任一通道断开、未配置或协议不兼容都只反映在自己的
+`status()` 里（`enabled / configured / reachable / last_error`），
+**本地 Agent 执行路径从不引用适配器**。`status()` 不建 socket，只有显式
+`probe()` 才发一次带 5 秒超时的只读探测；探测失败不抛出、不阻塞调用方，
+`reachable` 只会在 `not_configured / unknown / ok / failed / skipped` 中取值。
+Operations Center 的 Integration Center 面板原样展示这些字段，
+不会把「探测没做过」显示成「在线」。适配器不改任何 PAP 信封或签名字节。
+
 ## 6. 已验证与未验证
 
-已验证（离线自检 `pap_eco` 223 条断言 + 真实 CLI 签发）：规范 §4.1 向量
+已验证（离线自检 `pap_eco` 223 条断言 + `platform_runtime` / `ops_center`
+的适配器状态与探测断言 + 真实 CLI 签发）：规范 §4.1 向量
 逐字节一致、信封拒绝码、URL 策略、注入 transport 的注册/派发/回执全链、
 回调验签/重放/白名单、mDNS 报文编解码、管理/机器路由鉴权与拒绝路径、
-pending/result 文件权限与审计字段名。
+pending/result 文件权限与审计字段名；四条平台适配器的独立开关、
+状态如实展示与一次性探测语义。平台整体设计见
+[`PLATFORM-ARCHITECTURE.md`](PLATFORM-ARCHITECTURE.md)。
 
 **BLOCKED（未做真机互通，不得当作已完成）**：
 

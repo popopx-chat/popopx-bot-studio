@@ -128,6 +128,21 @@ ADMIN_AUDIT_ACTIONS = (
     "self_update.check",
     "self_update.apply",
     "self_update.rollback",
+    "task_runtime.submit",
+    "task_runtime.approved",
+    "adapter.toggle",
+    "tool.register",
+    "tool.toggle",
+    "tool.grant",
+    "tool.revoke",
+    "tool.policy",
+    "secret.put",
+    "secret.delete",
+    "workflow.publish",
+    "workflow.rollback",
+    "workflow.run",
+    "workflow.resume",
+    "workflow.trigger",
 )
 #: 模型 Provider 类型。``gateway`` 与 ``openai`` 同为 OpenAI 兼容协议，分开只为审计语义。
 PROVIDER_KINDS = ("openai", "ollama", "gateway")

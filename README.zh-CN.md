@@ -17,8 +17,14 @@
   `/usr/local/bin/popopx-cli`，或用 `--no-node-download` 完全跳过。
 - 模型零下载：`needle3.cact`（33.7 MiB，<50 MB）随仓库内置，加载前做 SHA-256 完整性校验，
   部署启动后即刻可用；没有 C 运行时或 SDK 时自动退回本仓自带的确定性抽取器（第 5 节）。
-- 自检门禁：`python3 -m app.main --self-test` → **43 组 / 13578 条真实断言 / 0 失败 / 约 34 秒 / 退出码 0**，
+- 自检门禁：`python3 -m app.main --self-test` → **47 组 / 13885 条真实断言 / 0 失败 / 约 34 秒 / 退出码 0**，
   只依赖 `studio/tests/fake_popopx_cli.py`（同样讲真协议、且把 profile 存在 `bot_chat.db` 里的有状态替身），不联网、不连 SMP。
+- 独立 Agent 平台：统一执行器契约（本地 / Provider / MCP / 插件 / 远端节点 / 外部服务）、单一权威的
+  16 态任务账本与带租约/心跳/退避/DLQ 的派发 Worker、版本化工作流引擎（草稿 → 不可变发布 → 运行，
+  审批暂停与检查点续跑）、带每 Bot 作用域/配额/限流/加密 Secret 封装柜的工具注册表，以及六面板运维中心。
+  所有外部通道都是可选项：Chat / Mac Node / Service Suite 全部离线时，本地 Agent 仍能建单、执行、
+  取消与恢复——见 [PLATFORM-ARCHITECTURE](./docs/PLATFORM-ARCHITECTURE.md) 与
+  [INDEPENDENT-PLATFORM-AUDIT](./docs/INDEPENDENT-PLATFORM-AUDIT.md)。
 - PAP v1 生态调用：以签名信封调用 `popopx-service-suite` 的调度/网关能力，并把重型推理、媒体
   任务派发到局域网 `popopx-mac-node`（配置或 mDNS 发现，节点公钥仍必须钉扎）——
   见 [PAP-V1](./docs/PAP-V1.md)。与真实 hub / Mac Node 的在线互通仍标记 **BLOCKED**，
@@ -34,7 +40,9 @@
   [TROUBLESHOOTING](./docs/TROUBLESHOOTING.md)、
   [PLUGIN-DEV](./docs/PLUGIN-DEV.md)、[WORKFLOW-DEV](./docs/WORKFLOW-DEV.md)、
   [AGENT-TOOL-DEV](./docs/AGENT-TOOL-DEV.md)、[PAP-V1](./docs/PAP-V1.md) 与
-  [SELF-UPDATE](./docs/SELF-UPDATE.md)。
+  [SELF-UPDATE](./docs/SELF-UPDATE.md)，以及
+  [PLATFORM-ARCHITECTURE](./docs/PLATFORM-ARCHITECTURE.md)、
+  [INDEPENDENT-PLATFORM-AUDIT](./docs/INDEPENDENT-PLATFORM-AUDIT.md)。
 
 ---
 
@@ -47,7 +55,7 @@
 │ POPOPX Bot Studio (Python 3.11 + FastAPI, 单进程)                  │
 │  main.py        路由、鉴权、生命周期                                            │
 │  config.py      .env / 环境变量 / 权限校验（0700·0600）                          │
-│  database.py    SQLite(WAL) 账本 + schema_migrations（当前 v15）                 │
+│  database.py    SQLite(WAL) 账本 + schema_migrations（当前 v17）                 │
 │  bot_supervisor.py  每 Bot 独立数据目录 + 回环端口 + 包装脚本 + 重连退避          │
 │  ws_protocol.py 与 popopx-cli 的行协议帧、/_address /_create /_send 等指令       │
 │  gateway.py     入站事件 → 规则/路由/插件 → 出站发送，更新缓冲（≤500 条）         │
@@ -90,6 +98,17 @@
         │
    http://127.0.0.1:18920   Mac Node（通道本机侧）：X-PPX-Token、只此回环、非回环直接拒
    http(s)://<studio>/book/<one_time_token>   通道 B：访客页，无会话、无 Cookie、无外链
+```
+
+独立平台层（schema v17）：
+
+```
+TaskRuntime → dispatch_jobs（租约 · 心跳 · 退避 · DLQ · 崩溃恢复）
+            → ExecutorRegistry：local · provider · mcp · plugin · remote_node · external_service
+WorkflowRuntime v2：草稿 → 不可变发布 → 运行（记版本、节点记录、检查点）
+ToolRegistry：每 Bot 授权 · 文件/域名作用域 · 配额 · 限流 · 加密 Secret 封装柜
+AdapterHub：PAP v1，Chat/Node/Service/ExternalPAP 四条可选通道，status() ≠ probe()
+运维中心：/ops 六面板，/api/admin/ops/{panels,trace,adapters,adapters/probe,adapters/toggle}
 ```
 
 隔离契约（由 `supervisor` / `config` / `install` / `mac_node` / `guest_portal` / `a2a` 分组断言把关）：
@@ -590,7 +609,7 @@ cd studio
 | 分组 | 断言 | 覆盖 |
 | --- | --- | --- |
 | `config` | 62 | 环境解析、回环约束、权限告警、Mac Node/话术端点非法值拒绝 |
-| `database` | 110 | 账本 CRUD、v1..v15 迁移、软删除、插件配置、提案/协商/访客表、工作流与日程协商表 |
+| `database` | 110 | 账本 CRUD、v1..v17 迁移、软删除、插件配置、提案/协商/访客表、工作流与日程协商表 |
 | `agent_ledger` | 153 | 提案与协商状态机持久化、审计写入、忙闲缓存、幂等，以及 v7 的 11 态任务行与 v6 旧行逐条映射（含 11 态词表、派生 `outcome`、`timeout` 错误码补齐） |
 | `ws_protocol` | 103 | 行协议帧、指令语法、探活命令与错误帧唤醒、异常与超时 |
 | `supervisor` | 86 | 端口分配、隔离目录、包装脚本与首启名片、重连退避 |
@@ -623,7 +642,7 @@ cd studio
 | `governance` | 92 | 统一能力闸门的逐工具分层（未知/写/敏感默认拒绝、拒绝清单优先、资源目标三级白名单、一次性 `resource_gate` 放行、回环网络例外）；插件总线在执行前拦截并计数、拒绝只写空正文日志、普通插件不受连带影响；定时公告与运行时卡片/回执直发同样先验权再外发；Needle 识别意图与 Dispatcher 验权分离（拒绝仍留抽取审计且零外发）；令牌轮换/吊销后旧令牌下一请求即 401；管理员审计覆盖 Bot 创建/更新/删除、插件配置、三级白名单、工作流保存与令牌操作，只落字段名，导出无明文密钥、画像值或聊天正文 |
 | `agent_tooling` | 221 | 受控多步循环：只读白名单自动执行、工具输出剥离伪帧/零宽并加不可信边界、写/外发挂起、HMAC 与 Ed25519 一次性放行、公钥 TOFU、拒签/超时/显式红线安全终止、步数上限；多 Provider 注册表：AES-GCM 落库、`****` 末 4 位、5xx 切换与不含密钥的审计、回环/域名探测策略；版本快照递增与回滚审计；correlation 回放聚合与零明文导出；字段加密旧明文就地迁移与坏密文 fail-closed |
 | `capability_scope` | 102 | capp_t 词法与规范化、非法声明 fail closed（未知域/动作、相对路径、`..`、shell 元字符、超长/超条数）、Dispatcher 交集语义（画像白名单与 `resource_gate` 都不能复活范围外调用）、工具循环硬阻断且不推审批卡、会话级范围与库内范围取交集、审批期间收窄范围后恢复被拒、非法 `capp_t` 拒绝启动、越界审计只落能力名与 `domain:action` |
-| `release_packaging` | 72 | `VERSION` 语义校验与回退、`/api/health` `/healthz` `/api/admin/status` 版本一致与 schema 15、scope 管理路由（401/404/400、规范化、清空、审计字段名）、发行脚本语法与可执行位、只收 git 跟踪文件（未跟踪哨兵/`prompt.md`/缓存/密钥/库文件不进包）、清单计数等于归档文件数、`SHA256SUMS` 用 hashlib 二次复核、归档内版本一致 |
+| `release_packaging` | 72 | `VERSION` 语义校验与回退、`/api/health` `/healthz` `/api/admin/status` 版本一致与 schema 17、scope 管理路由（401/404/400、规范化、清空、审计字段名）、发行脚本语法与可执行位、只收 git 跟踪文件（未跟踪哨兵/`prompt.md`/缓存/密钥/库文件不进包）、清单计数等于归档文件数、`SHA256SUMS` 用 hashlib 二次复核、归档内版本一致 |
 | `hardening` | 148 | P0 加固（真实路由与账本）：Query Token 策略、CSRF、凭证加密、身份边界与 A2A 审计 |
 | `p1_hardening` | 305 | P1 加固（真实实现）：Docker 非 Root/回环/零捆绑静态契约、ReDoS 安全正则、Cron 语法、路径沙箱、命令执行限制、SSRF 阻断、崩溃安全 SQLite、工具隔离、审批安全与访客门户边界 |
 | `p2_engineering` | 173 | P2 工程化：滑动窗口限流（真实 429 与 `Retry-After`）、工具/工作流可靠性、模块 Facade 与 API 契约断言 |
@@ -632,7 +651,11 @@ cd studio
 | `auto_update` | 225 | 版本/预发布排序、`SHA256SUMS` 形状、分离签名轮换/篡改、URL 白名单与 ≤4 次校验重定向、tar 解包攻击（绝对路径/`..`/链接/设备/前缀不符/VERSION 与清单不符、setuid 剥离）、check/prepare 失败清理 staging、两次 rename 的热替换保留 `.env/.venv/var/dist`、重启失败回滚、`recover_on_start` 全相位，以及真实 `sign-release-asset.py` CLI（0600 keygen、拒绝覆盖、env seed、verify/篡改/错钥） |
 | `task_lifecycle` | 63 | 非法跃迁与终态锁（已拒绝/过期/吊销不再回到执行链）、幂等键、Ed25519 绑定审批（异种子/篡改范围/目标集不符/过期/撤销/一次性）、事务 Outbox 离线补发与退避、回调幂等，以及全账本列的零明文审计普查 |
 | `eco_adapters` | 71 | mDNS 候选保持 `DISCOVERED` 直至指纹钉扎信任、派发前 SSRF 重验、PAP Node 信封/回调验签（±120 秒时间窗与持久化 nonce）、Service Suite 数据最小化（正文键拒收、密钥掩码、穿越引用拒绝）与密钥轮换/吊销、任务卡片与 `::CB::ppxok/ppxno` 审批回执 |
-| 合计 | **13578** | 43/43 组 0 失败，退出码 0 |
+| `platform_runtime` | 87 | 执行器契约以 `LocalExecutor` 加注入传输的远端替身做端到端验证（远端回执绝不算成功、`supports_cancel=False` 如实上报；provider/mcp/plugin 是生产注册实现，本轮未接真服务）、16 态任务事实源、派发载荷贯通、一次性审批只消费一次、重复提交幂等、作业租约/心跳/指数退避/最大次数/DLQ/崩溃恢复、真实取消与迟到结果对账、重启后仍有效的限流历史，以及跨编排器实例的 nonce 重放拒绝 |
+| `workflow_engine_v2` | 89 | 草稿 → 不可变发布 → 回滚，运行记录版本/输入输出/执行器/耗时/错误/`trace_id`，节点记录以 `(run,node,attempt)` 为主键，串行/并行/条件/有界循环/子流程/数据映射，Retry/Fallback/Catch，审批暂停与检查点续跑，Cron 桶去重与事件触发，工具拒绝收敛为 `tool_denied` 而非 `workflow_crashed` |
+| `tool_registry` | 50 | 统一工具 schema（权限、超时、风险级、版本）、每 Bot 授权交集、文件与域名作用域解析后 fail-closed、配额与滑动窗口限流、每 Bot 加密 Secret 封装柜与跨 Bot 拒绝、Ed25519 签名执行回执 |
+| `ops_center` | 81 | 六面板数据形状（Bot Fleet、Workflow Monitor、Task Center、Integration Center、Security Center、Resource Center）、按 `trace_id`/`task_id`/`correlation_id` 串联的 `trace`、适配器 enabled/configured/reachable 如实展示、一次性探测与开关语义，以及 401/422 边界 |
+| 合计 | **13885** | 47/47 组 0 失败，退出码 0 |
 
 ## 11. 运维与安全注意
 
