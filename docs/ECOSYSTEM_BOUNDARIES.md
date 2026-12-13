@@ -102,9 +102,9 @@ Mac Node 也不依赖 Bot Studio 才能启动。跨产品联动是**可选增强
 ## 6. 版本与兼容
 
 - PAP 协议版本是 `PAP_PROTOCOL_VERSION = "pap.v1"`，与产品 `VERSION`
-  （当前 `1.2.0`）解耦；
-- 本仓 `v1.2.0`（schema v15）**不含** PAP v1 调用端；PAP 从 `main`
-  （v1.3.0-ready，schema v17，调用端自 `ad55933` 起）开始提供。对端基线：
+  （当前 `1.3.0`）解耦；
+- 本仓 `v1.2.0`（schema v15）**不含** PAP v1 调用端；PAP 从 `v1.3.0`
+  （schema v17，调用端自 `ad55933` 起）开始提供。对端基线：
   Service Suite `main @ 1f9d3e4`、Mac Node `main @ cb454ef`，两端 PAP 接收端均
   已合入各自 `main`（均未打对应 Tag）；
 - 端口、回调端点与逐方向 payload 边界见 `PAP-V1.md` §6.1 的兼容性矩阵；

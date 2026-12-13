@@ -8,7 +8,7 @@
 
 1. 一个 `STUDIO_DATA_DIR` 同一时刻只允许一个进程。横向扩容（多副本/多 worker）
    当前不支持，见 §3。
-2. 升级前先备份；降级不受支持。**v1.2.0（schema v15）→ v1.3.0-ready
+2. 升级前先备份；降级不受支持。**v1.2.0（schema v15）→ v1.3.0
    （schema v17）必须先执行 `--backup`；v17 备份不被 v15 程序接受，不能只换
    程序不换库。** 备份/恢复见 §2。
 3. 审批、取消、派发全部 fail-closed：拿不到授权或状态不明时拒绝，不猜测。
@@ -101,7 +101,7 @@ curl -sS http://127.0.0.1:8090/ready
 
 ## 5. 升级路径
 
-> **强制前提：v1.2.0（schema v15）→ v1.3.0-ready（schema v17）**
+> **强制前提：v1.2.0（schema v15）→ v1.3.0（schema v17）**
 >
 > 1. 先停服务（或走在线更新的排空流程），再执行
 >    `cd studio && ../.venv/bin/python -m app.main --backup`，把 JSON 输出
