@@ -13,7 +13,7 @@ body:
     attributes:
       label: 版本
       description: 输出 `popopx-studio --version` 或附上发行包文件名
-      placeholder: "1.2.0 / popopx-studio-1.2.0.tar.gz"
+      placeholder: "1.3.0 / popopx-studio-1.3.0.tar.gz"
     validations:
       required: true
   - type: dropdown

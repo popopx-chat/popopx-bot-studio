@@ -452,7 +452,7 @@ def _check_docs(t: SelfTest) -> None:
         "docs/OPERATIONS_RUNBOOK.md": 5_000,
         "docs/PLUGINS_AND_IM_BRIDGES.md": 5_000,
         "docs/ECOSYSTEM_BOUNDARIES.md": 3_000,
-        "docs/RELEASE_NOTES_v1.3.0_DRAFT.md": 3_000,
+        "docs/RELEASE_NOTES_v1.3.0.md": 3_000,
     }
     for name, minimum in docs.items():
         text = _read(REPO / name)
@@ -542,10 +542,10 @@ def _check_docs(t: SelfTest) -> None:
     t.check("社区：每个表单都有安全提醒",
             all("安全提醒" in _read(issue_dir / name) for name in forms), "")
 
-    release_draft = _read(REPO / "docs" / "RELEASE_NOTES_v1.3.0_DRAFT.md")
-    t.check("文档：v1.3.0 草案标注未打 Tag 且覆盖 schema v17",
-            "DRAFT" in release_draft and "schema v17" in release_draft
-            and "未" in release_draft, "")
+    release_notes = _read(REPO / "docs" / "RELEASE_NOTES_v1.3.0.md")
+    t.check("文档：v1.3.0 发布说明定稿且覆盖 schema v17 与 BLOCKED 边界",
+            "v1.3.0" in release_notes and "schema v17" in release_notes
+            and "BLOCKED" in release_notes, "")
 
 
 def group_p3_engineering(test: SelfTest, h: Harness) -> None:

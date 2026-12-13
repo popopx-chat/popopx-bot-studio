@@ -84,9 +84,9 @@ docker compose logs studio | head -40   # 控制台地址 + 一次性管理员�
   （`ecommerce_order_exception`、`manufacturing_quality_alert`），只使用已实现节点；
   用 `GET /api/admin/workflows/templates` 列出、`POST /api/admin/workflows/import` 导入。
   模板里的示例域名上线前必须替换。
-- 发布就绪：[RELEASE_NOTES_v1.3.0_DRAFT](./docs/RELEASE_NOTES_v1.3.0_DRAFT.md)
-  以结构化对比表列清 `v1.2.0`（schema v15）与当前主干（schema v17）的差异。它只是草案——
-  未经明确授权不会创建 `v1.3.0` Tag 或 Release。
+- 发布说明：[RELEASE_NOTES_v1.3.0](./docs/RELEASE_NOTES_v1.3.0.md)
+  以结构化对比表列清 `v1.2.0`（schema v15）与 `v1.3.0`（schema v17）的差异，
+  并写明升级前必须 `--backup`、不支持降级。
 
 ---
 
@@ -693,7 +693,7 @@ cd studio
 | `hardening` | 148 | P0 加固（真实路由与账本）：Query Token 策略、CSRF、凭证加密、身份边界与 A2A 审计 |
 | `p1_hardening` | 305 | P1 加固（真实实现）：Docker 非 Root/回环/零捆绑静态契约、ReDoS 安全正则、Cron 语法、路径沙箱、命令执行限制、SSRF 阻断、崩溃安全 SQLite、工具隔离、审批安全与访客门户边界 |
 | `p2_engineering` | 173 | P2 工程化：滑动窗口限流（真实 429 与 `Retry-After`）、工具/工作流可靠性、模块 Facade 与 API 契约断言 |
-| `p3_engineering` | 200 | P3 工程化：多阶段容器契约、配置加固（掩码、生产环境弱令牌拒绝）、`/health` `/ready` 语义、真实 CLI 备份/恢复往返（0600/完整性/保留策略/拒绝降级）、审计操作者指纹与工作流/工具审计行，以及文档/社区契约（运维 Runbook、插件与 IM、生态边界、PAP 解除清单、手工联调脚本、Issue 模板、发布说明草案） |
+| `p3_engineering` | 200 | P3 工程化：多阶段容器契约、配置加固（掩码、生产环境弱令牌拒绝）、`/health` `/ready` 语义、真实 CLI 备份/恢复往返（0600/完整性/保留策略/拒绝降级）、审计操作者指纹与工作流/工具审计行，以及文档/社区契约（运维 Runbook、插件与 IM、生态边界、PAP 解除清单、手工联调脚本、Issue 模板、发布说明） |
 | `pap_eco` | 223 | Service Suite PAP v1 逐字节向量（canonical JSON、签名前像、Ed25519、§4.1 签名）、信封拒绝码、URL 策略、注入传输的 register/dispatch/task/callback；Mac Node `field=value` 签名体、12 键任务信封、钉钥回调与 ±120 s/重放/结果白名单；mDNS 报文解码（压缩指针、畸形包）与派发端 nonce 单次消费、0600 挂起/结果文件与审计字段名；管理端/机器端路由鉴权与拒绝路径 |
 | `auto_update` | 225 | 版本/预发布排序、`SHA256SUMS` 形状、分离签名轮换/篡改、URL 白名单与 ≤4 次校验重定向、tar 解包攻击（绝对路径/`..`/链接/设备/前缀不符/VERSION 与清单不符、setuid 剥离）、check/prepare 失败清理 staging、两次 rename 的热替换保留 `.env/.venv/var/dist`、重启失败回滚、`recover_on_start` 全相位，以及真实 `sign-release-asset.py` CLI（0600 keygen、拒绝覆盖、env seed、verify/篡改/错钥） |
 | `task_lifecycle` | 63 | 非法跃迁与终态锁（已拒绝/过期/吊销不再回到执行链）、幂等键、Ed25519 绑定审批（异种子/篡改范围/目标集不符/过期/撤销/一次性）、事务 Outbox 离线补发与退避、回调幂等，以及全账本列的零明文审计普查 |

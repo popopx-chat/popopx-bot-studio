@@ -98,9 +98,9 @@ docker compose logs studio | head -40   # console URL + one-time admin token
   DAGs (`ecommerce_order_exception`, `manufacturing_quality_alert`) built only from
   implemented node kinds; list them via `GET /api/admin/workflows/templates`, import via
   `POST /api/admin/workflows/import`. Their demo domains must be replaced before production.
-- Release readiness: [RELEASE_NOTES_v1.3.0_DRAFT](./docs/RELEASE_NOTES_v1.3.0_DRAFT.md)
-  compares `v1.2.0` (schema v15) with the current main (schema v17). It is a draft — no
-  `v1.3.0` tag or release is created until explicitly authorized.
+- Release notes: [RELEASE_NOTES_v1.3.0](./docs/RELEASE_NOTES_v1.3.0.md) compares
+  `v1.2.0` (schema v15) with `v1.3.0` (schema v17) and records the mandatory
+  `--backup` before the schema upgrade and the unsupported downgrade path.
 
 ---
 
@@ -824,7 +824,7 @@ cd studio
 | `hardening` | 148 | P0 hardening on real routes and ledger: query-token policy, CSRF, credential encryption at rest, identity boundaries and A2A audit |
 | `p1_hardening` | 305 | P1 hardening on real implementations: Docker non-root/loopback/bundling static contract, ReDoS-safe regex, cron grammar, path sandboxing, command execution limits, SSRF blocking, crash-safe SQLite, tool isolation, approval security and guest portal boundaries |
 | `p2_engineering` | 173 | P2 engineering: sliding-window rate limiting (real 429 + `Retry-After`), tool/workflow reliability, module facades and API contract checks |
-| `p3_engineering` | 200 | P3 engineering: multi-stage container contract, config hardening (masking, production secrets), `/health` `/ready` semantics, real CLI backup/restore roundtrip with 0600/integrity/retention/downgrade refusal, audit operator fingerprint and workflow/tool audit rows, and the documentation/community contracts (runbook, plugins/IM, ecosystem boundaries, PAP unblock criteria, manual interop script, issue templates, release-notes draft) |
+| `p3_engineering` | 200 | P3 engineering: multi-stage container contract, config hardening (masking, production secrets), `/health` `/ready` semantics, real CLI backup/restore roundtrip with 0600/integrity/retention/downgrade refusal, audit operator fingerprint and workflow/tool audit rows, and the documentation/community contracts (runbook, plugins/IM, ecosystem boundaries, PAP unblock criteria, manual interop script, issue templates, release notes) |
 | `pap_eco` | 223 | Service Suite PAP v1 vectors byte-for-byte (canonical JSON, signing preimage, Ed25519, §4.1 signature), envelope rejection codes, URL policy, injected-transport register/dispatch/task/callback; Mac Node `field=value` signing body, 12-key task envelope, pinned-key callback with ±120 s/replay/result whitelist; mDNS wire decoding (compression pointers, malformed packets) and the dispatcher's nonce single-use, 0600 pending/result files and audit field names; admin/machine route auth and rejection paths |
 | `auto_update` | 225 | semver/pre-release ordering, `SHA256SUMS` shape, detached signature rotation/tamper, URL allowlist with ≤4 validated redirects, tar extraction attacks (absolute/`..`/links/devices/wrong prefix/VERSION and manifest mismatches, setuid stripped), check/prepare failures that clean staging, two-rename apply with preserved `.env/.venv/var/dist`, restart-failure rollback, every `recover_on_start` phase, and the real `sign-release-asset.py` CLI (0600 keygen, refuse-overwrite, env seed, verify/tamper/wrong key) |
 | `task_lifecycle` | 63 | illegal transitions and terminal locks (rejected/expired/revoked never re-enter the run chain), idempotency keys, Ed25519-bound approvals (wrong seed/tampered scope/wrong target set/expired/revoked/single-use), transactional outbox with offline retry and backoff, callback idempotency, and a zero-plaintext audit sweep over every ledger column |

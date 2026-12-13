@@ -5,16 +5,17 @@ order under [Semantic Versioning](https://semver.org/spec/v2.0.0.html). The root
 single source of the version, and `.github/workflows/release.yml` refuses a tag that does not equal
 `v$(cat VERSION)`.
 
-## [Unreleased]
+## [1.3.0] - 2026-12-13
 
 ### Added — v1.3.0 release readiness and operations
 
-- `docs/RELEASE_NOTES_v1.3.0_DRAFT.md` compares the published `v1.2.0`
-  (schema v15, 39 groups / 12990 assertions) with this branch (schema v17,
+- `docs/RELEASE_NOTES_v1.3.0.md` compares the published `v1.2.0`
+  (schema v15, 39 groups / 12990 assertions) with `v1.3.0` (schema v17,
   49 groups / 14431 assertions; baseline `main` was 14388): the 16-state task
   ledger, independent platform layer, Operations Center, PAP v1 adapters and the
   signed self-update pipeline, plus an explicit release-readiness checklist.
-  `VERSION` stays at `1.2.0` and no tag or Release is created in this change.
+  `VERSION` is `1.3.0`, and the `v1.3.0` tag and Release are cut from this
+  ledger.
 - `docs/PAP-V1.md` gains hard unblock criteria for the three BLOCKED interop
   paths (Service Suite status round-trip, Mac Node pinned-key summary callback,
   real peer mDNS broadcast); `scripts/verify_pap_interop.py` is a manual,
@@ -141,9 +142,8 @@ single source of the version, and `.github/workflows/release.yml` refuses a tag 
   `localStorage`, `sessionStorage`, the URL or the DOM, legacy keys are purged at
   boot, and the admin API base is strictly same-origin. Header/Bearer clients are
   unchanged.
-- Self-test total is **13444** assertions (41 groups, 0 failures): +448 from the
-  two new groups (`pap_eco` 223, `auto_update` 225) and +6 from the install
-  group's updated `create_service_user` probe.
+- Self-test total is **14431** assertions (49 groups, 0 failures); the exact
+  group/assertion census is recorded in `docs/RELEASE_NOTES_v1.3.0.md` §2.5.
 
 ### Fixed
 
@@ -293,5 +293,6 @@ single source of the version, and `.github/workflows/release.yml` refuses a tag 
   encrypted slot negotiation, external IM bridges (Telegram, WhatsApp, WeCom), workflow canvas,
   governance and auditing, multi-provider failover and AES-256-GCM field encryption (schema v12).
 
+[1.3.0]: https://github.com/popopx-chat/popopx-bot-studio/compare/v1.2.0...v1.3.0
 [1.1.0]: https://github.com/popopx-chat/popopx-bot-studio/compare/v1.0.0...v1.1.0
 [1.0.0]: https://github.com/popopx-chat/popopx-bot-studio/releases/tag/v1.0.0
