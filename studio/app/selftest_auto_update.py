@@ -969,7 +969,9 @@ def _signing_cli(t: SelfTest) -> None:
         decoded = pap_crypto.b64url_decode(sig.read_text(encoding="ascii").strip())
         t.eq("签名是 64 原始字节", len(decoded or b""), 64)
 
-        verified = _cli("verify", "--public-key", pub_line, "--in", str(data), "--sig", str(sig))
+        # 随机公钥可能以 "-" 开头，必须用 --public-key=<值> 单 token 形式，
+        # 否则 argparse 会把它当成选项（rc=2），这是一次 1/64 概率的假红。
+        verified = _cli("verify", f"--public-key={pub_line}", "--in", str(data), "--sig", str(sig))
         t.eq("verify 正样本通过", verified.returncode, 0)
         t.contains("verify 输出 VERIFY OK", verified.stdout, "VERIFY OK")
 
@@ -981,7 +983,7 @@ def _signing_cli(t: SelfTest) -> None:
         t.eq("sign --force 覆盖成功", forced.returncode, 0)
 
         data.write_bytes(b"tampered payload\n")
-        tampered = _cli("verify", "--public-key", pub_line, "--in", str(data), "--sig", str(sig))
+        tampered = _cli("verify", f"--public-key={pub_line}", "--in", str(data), "--sig", str(sig))
         t.eq("verify 篡改文件失败", tampered.returncode, 1)
 
         wrong_key = _cli("verify", "--public-key", OTHER_PUB, "--in", str(data), "--sig", str(sig))

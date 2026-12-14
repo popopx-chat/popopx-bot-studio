@@ -37,6 +37,18 @@ shows the connect URI `popopx://bot/<bot_id>?fp=…&pap=…` with a QR code, and
 answers are produced in-process by the `builtin_starter` executor, and every outgoing delivery
 pauses for your approve/reject decision.
 
+For a one-click background deployment use `./install.sh`: it checks Python ≥ 3.11, creates an
+isolated `.venv`, registers a user-level daemon (macOS LaunchAgent / Linux systemd --user —
+loopback only unless you pass `--lan`), waits for `/healthz`, then prints
+`http://127.0.0.1:<port>/setup` (`--check` preflights, `--dry-run` prints without touching
+disk, `--uninstall` removes the daemon but keeps the data directory). The **`/setup` browser
+wizard** sets the admin password, picks the network mode (local loopback / Cloudflare Tunnel
+zero-exposure ingress / own-domain HTTPS) and atomically writes `<data_dir>/studio.env` +
+`<data_dir>/admin.token` (both `0600`, taking effect without a restart). Completing it locks
+the wizard permanently — the API answers `403 setup_already_completed` and the page redirects
+home; only deleting `setup.state.json` re-arms it. The wizard and the console *Security* panel
+embed the same bilingual, one-click-copy Cloudflare Tunnel guide.
+
 Docker is equally zero-config:
 
 ```bash
@@ -53,7 +65,7 @@ docker compose logs studio | head -40   # console URL + one-time admin token
 - Zero model downloads: `needle3.cact` (33.7 MiB, under 50 MB) ships inside the repository, is
   SHA-256 verified before loading, and is usable the moment the service starts. Without a C
   runtime or SDK the runtime falls back to the deterministic extractor in this repo (section 5).
-- Self-test gate: `python3 -m app.main --self-test` → **49 groups / 14431 real assertions /
+- Self-test gate: `python3 -m app.main --self-test` → **50 groups / 14564 real assertions /
   0 failures / ~40 s / exit code 0**. It only needs `studio/tests/fake_popopx_cli.py`
   (a local stand-in that speaks the same wire protocol and keeps profiles in `bot_chat.db`,
   so it survives a restart like the real CLI) — no network, no SMP server.
@@ -835,7 +847,8 @@ cd studio
 | `ops_center` | 81 | the six panels' data shapes (Bot Fleet, Workflow Monitor, Task Center, Integration Center, Security Center, Resource Center), `trace` lookup by `trace_id`/`task_id`/`correlation_id`, adapter enabled/configured/reachable shown truthfully, one-shot probe and toggle semantics, and 401/422 boundaries |
 | `signed_update` | 380 | `release-manifest.json` schema/signature matrix (pass, tamper, wrong key, garbage, every invalid field), trusted-key env/builtin resolution and fingerprints, manual/security_only/auto policy decisions, two-directory layout bootstrap/stage/activate/rollback/cleanup with foreign-symlink and permission refusals, 0600 journal merge semantics, worker drain wait/timeout with timeout audit and claim blocking, physical DB backup (exact name, 0600, integrity, reuse, corrupt-backup refusal), network tamper matrix (sums/manifest/archive/BUILD-MANIFEST signatures, version/sha drift, traversal, redirects, staging cleanup), rollout success plus health-failure database restore and start/stop/backup failures, service apply/rollback journaling with spawn-failure recovery, the ops-center update API (auth, confirm, grace, trace timeline, 503 without updater) and the real CLI (`status --json`, `apply` without `--yes` refused) |
 | `quickstart` | 121 | zero-config bootstrap on a fresh data dir (one-time high-entropy admin token persisted 0600 and reused idempotently, field/eco key generation, strict mode that generates nothing and never writes a token file), the five seed templates, cold start reaching the admin API with the generated token, template-bound `builtin_starter` answers (intent, sources, readable fallback), Bot creation with persona/tools/published workflow, the connect URI (`popopx://bot/…?fp=sha256:…&pap=…`) with a square QR matrix, and the Live Playground approval loop (pending binding, approve and reject, no pending approval afterwards) |
-| total | **14431** | 49/49 groups, 0 failures, exit code 0 |
+| `setup_wizard` | 131 | `/setup` state machine on real routes: loopback-without-forwarded-headers skips the credential while proxies/remote peers must present the current token (401 + rate limit), the three modes (loopback / `tunnel` / `domain`) with domain/host/port validation and weak-password refusal, config precedence (process env > wizard-managed `studio.env` > repo `.env`), atomic 0600 writes of `studio.env` + `admin.token` + `setup.state.json` (commit point last), the permanent re-install lock (second POST `403 setup_already_completed`, files byte-identical, `GET /setup` → 302) and live token rotation without a restart, the external-config refusal (`403 setup_requires_external_config` for production / strict secrets / explicit tokens), the bilingual seven-step Cloudflare Tunnel guide with port/domain interpolation, and the `install.sh` contract (`bash -n`, `--help`, `--check`, `--dry-run` with no side effects, `--port` bounds) plus the wizard page's offline-only asset and copy-button guarantees |
+| total | **14564** | 50/50 groups, 0 failures, exit code 0 |
 
 ## 11. Operations and security notes
 

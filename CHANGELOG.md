@@ -5,6 +5,43 @@ order under [Semantic Versioning](https://semver.org/spec/v2.0.0.html). The root
 single source of the version, and `.github/workflows/release.yml` refuses a tag that does not equal
 `v$(cat VERSION)`.
 
+## [Unreleased]
+
+### Added — one-click install, `/setup` initialization wizard and permanent lock
+
+- `install.sh` (repository root): one-click zero-config daemon deployment on macOS
+  and Linux — Python ≥ 3.11 preflight (`--check`), isolated data directory
+  (default `~/.popopx-studio`, `0700`), automatic `0600` secret generation via the
+  existing zero-config bootstrap, user-level daemon registration (macOS
+  LaunchAgent / Linux systemd --user, loopback only unless `--lan`), `/healthz`
+  polling and a printed `http://127.0.0.1:<port>/setup` link; `--dry-run` prints
+  without touching disk and `--uninstall` removes the daemon but keeps the data
+  directory.
+- Browser initialization wizard `GET /setup` + `GET /api/setup/status` +
+  `POST /api/setup/complete`: set the admin password, pick loopback / Cloudflare
+  Tunnel / own-domain HTTPS, and get `<data_dir>/studio.env` and
+  `<data_dir>/admin.token` atomically written (`0600`); a loopback peer without
+  forwarded headers may finish without a token, while proxied or remote callers
+  need the current admin token (401 + rate limit). Completion **locks the wizard
+  permanently**: the API answers `403 setup_already_completed`, `GET /setup`
+  redirects home, and no file is rewritten; only manually deleting
+  `setup.state.json` re-arms it. Instances managed by explicit configuration
+  (production, strict secrets, or an explicit token source) refuse with
+  `403 setup_requires_external_config`.
+- Config precedence is now process env > wizard-managed `<data_dir>/studio.env` >
+  repo `.env` (`Settings.admin_token_source` records the winner); a zero-config
+  process re-reads `admin.token` live (mtime-cached), so the wizard's new password
+  applies without a restart and the old bootstrap token stops working immediately.
+- Bilingual (zh/en) seven-step, one-click-copy Cloudflare Tunnel guide is served
+  from a single source (`setup_wizard.tunnel_guide`) and embedded both in the
+  wizard page and in the console **Security** panel (`SetupGuide.tsx`), with the
+  wizard state chips (locked / open / externally managed).
+- Self-test group `setup_wizard` (131 assertions): state machine, credential
+  gate, payload validation, config precedence, `0600` atomic writes, permanent
+  re-install lock with byte-identical files, live token rotation, external-config
+  refusal, guide interpolation, `install.sh` CLI contract and the offline-only
+  wizard page. Totals re-pinned to **50 groups / 14564 assertions**.
+
 ## [1.3.0] - 2026-12-13
 
 ### Added — v1.3.0 release readiness and operations

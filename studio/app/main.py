@@ -100,6 +100,8 @@ from .auto_update import AutoUpdater, UpdateError
 from .bootstrap import prepare_zero_config
 from .builtin_starter import BuiltinStarterExecutor
 from .quickstart import add_quickstart_routes
+from . import setup_wizard
+from .setup_wizard import add_setup_routes
 from updater.updater import SignedUpdater
 from .chat_task_cards import TaskChatBridge
 from .eco_admin import add_eco_routes
@@ -759,8 +761,37 @@ def csrf_problem(request: Request) -> str:
     return ""
 
 
+_TOKEN_FILE_CACHE: Dict[str, Any] = {}
+
+
+def live_admin_token(settings: Settings) -> str:
+    """解析当前管理员令牌；零配置来源以 ``admin.token`` 文件为准。
+
+    ``prepare_zero_config`` 启动时已把文件里的令牌读进 ``settings``；``/setup``
+    向导在同一进程内原子改写文件后，下一次请求按 mtime 重读即可生效，无需
+    重启。显式配置来源（进程环境 / studio.env / 仓库 .env）不参与文件解析，
+    保持原有优先级。
+    """
+    if settings.admin_token_source:
+        return settings.admin_token
+    path = settings.admin_token_file
+    try:
+        info = path.stat()
+    except OSError:
+        return settings.admin_token
+    key = str(path)
+    if _TOKEN_FILE_CACHE.get("path") == key and _TOKEN_FILE_CACHE.get("mtime") == info.st_mtime_ns:
+        return str(_TOKEN_FILE_CACHE.get("value") or "")
+    try:
+        value = path.read_text(encoding="utf-8").strip()
+    except OSError:
+        return settings.admin_token
+    _TOKEN_FILE_CACHE.update({"path": key, "mtime": info.st_mtime_ns, "value": value})
+    return value
+
+
 def token_ok(request: Request, settings: Settings) -> bool:
-    expected = settings.admin_token
+    expected = live_admin_token(settings)
     if not expected:
         return False
     supplied = request_token(request, settings)
@@ -1127,6 +1158,8 @@ def _register_routes(app: FastAPI) -> None:
     add_eco_routes(app, require_admin)
     # 开箱即用：模板目录、3 步向导建 Bot、连接 URI/二维码与 Live Playground
     add_quickstart_routes(app, require_admin)
+    # 浏览器初始化向导 /setup：未初始化时可用，完成后永久锁定（403/302）
+    add_setup_routes(app)
     # Operations Center：六只读面板、trace 时间线与可选适配器探测
     add_ops_routes(app, require_admin)
     # 多 Provider 注册、Agent 版本账本与会话回放（全部只读/管理面，只在回环暴露）
@@ -2077,6 +2110,11 @@ def cmd_serve(settings: Settings, *, reload: bool = False) -> int:
             f"[info] 数据目录 {zero['data_dir']}（schema v{zero['schema_version']}；密钥：{keys}）"
         )
         print(f"[info] 控制台地址 http://{settings.host}:{settings.port}/")
+        if not setup_wizard.is_completed(settings):
+            print(
+                f"[info] 初始化向导 http://{settings.host}:{settings.port}/setup"
+                "（浏览器完成初始化后永久锁定）"
+            )
         if zero.get("token_created"):
             print(
                 f"[info] 首次启动：管理员令牌（仅本次打印，已保存到 "

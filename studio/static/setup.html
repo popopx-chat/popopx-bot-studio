@@ -1,0 +1,501 @@
+<!DOCTYPE html>
+<html lang="zh-Hans">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex, nofollow">
+<title>PopoPX Studio 初始化 · Setup</title>
+<style>
+  :root {
+    --bg: #0f1115; --panel: #171a21; --panel-2: #1e232c; --line: #2a3140;
+    --text: #e8ecf3; --muted: #9aa4b5; --accent: #5b8cff; --accent-2: #3f6fe0;
+    --ok: #3ecf8e; --warn: #f2b84b; --err: #ff6b6b; --radius: 14px;
+    font-size: 15px;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text);
+         font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "PingFang SC", "Noto Sans SC", sans-serif; }
+  .wrap { max-width: 860px; margin: 0 auto; padding: 40px 20px 80px; }
+  header { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 28px; }
+  .brand { font-size: 1.15rem; font-weight: 700; letter-spacing: .02em; }
+  .brand small { color: var(--muted); font-weight: 400; margin-inline-start: 8px; }
+  .lang { display: flex; border: 1px solid var(--line); border-radius: 999px; overflow: hidden; }
+  .lang button { border: 0; background: transparent; color: var(--muted); padding: 6px 14px; cursor: pointer; font-size: .85rem; }
+  .lang button.on { background: var(--accent); color: #fff; }
+  .card { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); padding: 22px; margin-bottom: 18px; }
+  h1 { font-size: 1.5rem; margin: 0 0 6px; }
+  h2 { font-size: 1.05rem; margin: 0 0 14px; }
+  .sub { color: var(--muted); margin: 0 0 4px; line-height: 1.6; }
+  .steps { display: flex; gap: 8px; margin: 18px 0 22px; flex-wrap: wrap; }
+  .steps span { font-size: .8rem; color: var(--muted); border: 1px solid var(--line); border-radius: 999px; padding: 4px 12px; }
+  .steps span.on { color: var(--text); border-color: var(--accent); background: rgba(91,140,255,.12); }
+  label.field { display: block; margin: 14px 0 6px; color: var(--muted); font-size: .88rem; }
+  input[type=password], input[type=text] {
+    width: 100%; padding: 11px 12px; border-radius: 10px; border: 1px solid var(--line);
+    background: var(--panel-2); color: var(--text); font-size: 1rem;
+  }
+  input:focus { outline: none; border-color: var(--accent); }
+  .hint { color: var(--muted); font-size: .8rem; margin-top: 6px; line-height: 1.5; }
+  .modes { display: grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); gap: 12px; margin-top: 8px; }
+  .mode { border: 1px solid var(--line); border-radius: 12px; padding: 14px; cursor: pointer; background: var(--panel-2); }
+  .mode:hover { border-color: var(--accent-2); }
+  .mode.on { border-color: var(--accent); background: rgba(91,140,255,.1); }
+  .mode b { display: block; margin-bottom: 6px; }
+  .mode p { margin: 0; color: var(--muted); font-size: .84rem; line-height: 1.5; }
+  .row { display: flex; gap: 14px; align-items: center; flex-wrap: wrap; margin-top: 14px; }
+  .check { display: flex; gap: 8px; align-items: center; color: var(--muted); font-size: .88rem; }
+  .actions { display: flex; gap: 12px; margin-top: 22px; flex-wrap: wrap; }
+  button.primary, button.ghost {
+    border-radius: 10px; padding: 11px 20px; font-size: .95rem; cursor: pointer; border: 1px solid transparent;
+  }
+  button.primary { background: var(--accent); color: #fff; }
+  button.primary:disabled { background: var(--panel-2); color: var(--muted); cursor: not-allowed; }
+  button.ghost { background: transparent; color: var(--muted); border-color: var(--line); }
+  .notice { border-radius: 10px; padding: 12px 14px; margin: 14px 0; font-size: .9rem; line-height: 1.55; display: none; }
+  .notice.show { display: block; }
+  .notice.err { background: rgba(255,107,107,.12); color: var(--err); border: 1px solid rgba(255,107,107,.35); }
+  .notice.ok { background: rgba(62,207,142,.1); color: var(--ok); border: 1px solid rgba(62,207,142,.35); }
+  .notice.warn { background: rgba(242,184,75,.1); color: var(--warn); border: 1px solid rgba(242,184,75,.35); }
+  .summary { border: 1px dashed var(--line); border-radius: 10px; padding: 14px; margin-top: 16px; font-size: .9rem; line-height: 1.8; color: var(--muted); }
+  .summary b { color: var(--text); font-weight: 600; }
+  section.guide h2 { margin-bottom: 4px; }
+  .step { border: 1px solid var(--line); border-radius: 10px; margin: 12px 0; overflow: hidden; }
+  .step-head { padding: 10px 14px; background: var(--panel-2); font-size: .9rem; font-weight: 600; }
+  .cmd { position: relative; margin: 0; }
+  .cmd + .cmd { border-top: 1px dashed var(--line); }
+  .cmd pre {
+    margin: 0; padding: 12px 84px 12px 14px; font-family: ui-monospace, SFMono-Regular, "SF Mono", Menlo, monospace;
+    font-size: .82rem; line-height: 1.55; white-space: pre-wrap; word-break: break-all; color: #cdd6e4;
+  }
+  .cmd .copy {
+    position: absolute; inset-inline-end: 10px; top: 10px; border: 1px solid var(--line); border-radius: 8px;
+    background: var(--panel); color: var(--muted); font-size: .78rem; padding: 4px 10px; cursor: pointer;
+  }
+  .cmd .copy.done { color: var(--ok); border-color: var(--ok); }
+  .notes { color: var(--muted); font-size: .86rem; line-height: 1.7; padding-inline-start: 18px; }
+  .hidden { display: none !important; }
+  footer { color: var(--muted); font-size: .78rem; text-align: center; margin-top: 36px; }
+  @media (max-width: 520px) { .wrap { padding: 24px 14px 60px; } .card { padding: 16px; } }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <div class="brand">PopoPX Bot Studio<small id="brandSub">初始化向导</small></div>
+    <div class="lang" role="group" aria-label="Language">
+      <button type="button" id="langZh" onclick="setLang('zh')">中文</button>
+      <button type="button" id="langEn" onclick="setLang('en')">EN</button>
+    </div>
+  </header>
+
+  <div class="card" id="lockedCard" style="display:none">
+    <h1 id="lockedTitle"></h1>
+    <p class="sub" id="lockedText"></p>
+    <div class="actions">
+      <button type="button" class="primary" onclick="location.replace('/')" id="lockedHome"></button>
+    </div>
+  </div>
+
+  <div class="card" id="wizardCard" style="display:none">
+    <h1 id="wizardTitle"></h1>
+    <p class="sub" id="wizardSub"></p>
+    <div class="steps" id="stepBadges">
+      <span data-step="1" class="on" id="badge1"></span>
+      <span data-step="2" id="badge2"></span>
+      <span data-step="3" id="badge3"></span>
+    </div>
+
+    <div id="credBox" class="hidden">
+      <p class="sub" id="credText"></p>
+      <label class="field" for="existingToken" id="credLabel"></label>
+      <input type="password" id="existingToken" autocomplete="off" spellcheck="false">
+    </div>
+
+    <form id="setupForm" autocomplete="off">
+      <div id="step1">
+        <label class="field" for="pw1" id="pw1Label"></label>
+        <input type="password" id="pw1" autocomplete="new-password" minlength="12">
+        <label class="field" for="pw2" id="pw2Label"></label>
+        <input type="password" id="pw2" autocomplete="new-password">
+        <p class="hint" id="pwHint"></p>
+      </div>
+
+      <div id="step2" class="hidden">
+        <label class="field" id="modeLabel"></label>
+        <div class="modes">
+          <div class="mode on" data-mode="loopback" role="radio" aria-checked="true" tabindex="0">
+            <b id="modeLoopbackTitle"></b><p id="modeLoopbackDesc"></p>
+          </div>
+          <div class="mode" data-mode="tunnel" role="radio" aria-checked="false" tabindex="0">
+            <b id="modeTunnelTitle"></b><p id="modeTunnelDesc"></p>
+          </div>
+          <div class="mode" data-mode="domain" role="radio" aria-checked="false" tabindex="0">
+            <b id="modeDomainTitle"></b><p id="modeDomainDesc"></p>
+          </div>
+        </div>
+        <div id="domainBox" class="hidden">
+          <label class="field" for="domain" id="domainLabel"></label>
+          <input type="text" id="domain" placeholder="studio.example.com" spellcheck="false">
+          <div class="row">
+            <label class="check"><input type="checkbox" id="allowLan"> <span id="allowLanLabel"></span></label>
+          </div>
+          <label class="field hidden" for="lanHost" id="lanHostLabel"></label>
+          <input type="text" id="lanHost" class="hidden" placeholder="192.168.1.10" spellcheck="false">
+          <p class="hint" id="domainHint"></p>
+        </div>
+      </div>
+
+      <div id="step3" class="hidden">
+        <label class="field" id="confirmLabel"></label>
+        <div class="summary" id="summary"></div>
+      </div>
+
+      <div class="notice err" id="formErr" role="alert"></div>
+      <div class="actions">
+        <button type="button" class="ghost" id="backBtn"></button>
+        <button type="submit" class="primary" id="nextBtn"></button>
+      </div>
+    </form>
+  </div>
+
+  <div class="card hidden" id="doneCard">
+    <h1 id="doneTitle"></h1>
+    <p class="sub" id="doneText"></p>
+    <div class="notice warn show hidden" id="restartNote"></div>
+    <div class="actions"><button type="button" class="primary" onclick="location.replace('/')" id="doneBtn"></button></div>
+  </div>
+
+  <section class="card guide" id="guideCard" style="display:none">
+    <h2 id="guideTitle"></h2>
+    <p class="sub" id="guideIntro"></p>
+    <div id="guideSteps"></div>
+    <ul class="notes" id="guideNotes"></ul>
+  </section>
+
+  <footer id="footer"></footer>
+</div>
+
+<script>
+"use strict";
+var I18N = {
+  zh: {
+    brand: "初始化向导",
+    wizardTitle: "初始化你的 PopoPX Bot Studio",
+    wizardSub: "三步完成：设置管理员密码、选择网络接入方式、确认并写入配置。完成后本页永久锁定。",
+    b1: "① 管理员密码", b2: "② 网络接入", b3: "③ 确认完成",
+    credText: "当前不是直连回环访问。为防止反向代理绕过，请先填写现有管理员令牌。",
+    credLabel: "现有管理员令牌（admin.token 或安装日志）",
+    pw1Label: "管理员密码（至少 12 个字符）", pw2Label: "再次输入密码",
+    pwHint: "密码就是管理控制台的登录凭证；将写入数据目录 admin.token（0600），不会进入日志。",
+    modeLabel: "网络接入模式（以后可修改 studio.env 并重启）",
+    mLoopT: "本地回环（推荐）", mLoopD: "只监听 127.0.0.1，仅本机浏览器可访问。最安全，无需任何网络配置。",
+    mTunnelT: "Cloudflare Tunnel 零公网穿透", mTunnelD: "绑定保持回环，由 cloudflared 隧道把域名安全映射到本机端口，无需公网 IP、无需开放防火墙。",
+    mDomainT: "自有域名 HTTPS", mDomainD: "配合你自己的反向代理（Caddy/Nginx）终结 TLS；反代同机可保持回环，也可显式开启局域网监听。",
+    domainLabel: "对外域名（不含协议与端口）",
+    domainHint: "反代目标固定为 http://127.0.0.1:PORT；Cloudflare 或你的 DNS 指向本机。",
+    allowLanLabel: "反代不在本机：允许局域网监听（显式开启）",
+    lanHostLabel: "局域网绑定地址（IPv4 字面量）",
+    confirmLabel: "请确认以下设置",
+    back: "上一步", next: "下一步", submit: "完成初始化",
+    sumMode: "接入模式", sumPort: "监听端口", sumBind: "绑定地址", sumDomain: "对外域名", sumPwd: "管理员密码",
+    sumPwdMask: "已设置（不回显）",
+    modeLoopback: "本地回环", modeTunnel: "Cloudflare Tunnel", modeDomain: "自有域名 HTTPS",
+    errPwShort: "管理员密码至少 12 个字符", errPwMismatch: "两次输入的密码不一致",
+    errDomain: "请填写合法域名（如 studio.example.com）",
+    errHost: "开启局域网监听时请填写合法 IPv4 地址",
+    errGeneric: "初始化失败：", errLocked: "初始化已完成，向导已永久锁定。", 
+    doneTitle: "初始化完成", doneText: "向导已永久锁定（再次访问 /setup 会跳回首页）。已自动登录控制台。",
+    restartNote: "绑定地址或端口有变化：重启 Studio 进程后生效（macOS launchd / Linux systemd 会自动重启）。",
+    doneBtn: "进入控制台",
+    lockedTitleDone: "向导已锁定", lockedTextDone: "本实例已完成初始化。如需重新初始化，请人工删除数据目录下的 setup.state.json 后重启。",
+    lockedTitleExt: "配置由外部环境管理", lockedTextExt: "检测到显式配置的管理员令牌或严格密钥模式，浏览器向导已禁用；请直接维护现有 .env / 进程环境配置。",
+    home: "返回首页",
+    guideTitle: "Cloudflare Tunnel 分步指南",
+    copy: "复制", copied: "已复制",
+    footer: "PopoPX Bot Studio · 本地自托管 · AGPL-3.0-only"
+  },
+  en: {
+    brand: "Setup wizard",
+    wizardTitle: "Initialize your PopoPX Bot Studio",
+    wizardSub: "Three steps: set the admin password, choose the network ingress, confirm and write the config. This page locks permanently afterwards.",
+    b1: "① Admin password", b2: "② Network ingress", b3: "③ Confirm",
+    credText: "This request is not a direct loopback connection. To prevent reverse-proxy bypass, enter the current admin token first.",
+    credLabel: "Current admin token (admin.token or install log)",
+    pw1Label: "Admin password (at least 12 characters)", pw2Label: "Repeat the password",
+    pwHint: "The password is the console credential; it is written to admin.token (0600) in the data directory and never logged.",
+    modeLabel: "Network ingress (editable later via studio.env + restart)",
+    mLoopT: "Local loopback (recommended)", mLoopD: "Listen on 127.0.0.1 only; reachable from this machine's browser. Safest, zero network setup.",
+    mTunnelT: "Cloudflare Tunnel zero-exposure ingress", mTunnelD: "Keep the loopback bind; cloudflared maps your domain to the local port securely — no public IP, no open firewall ports.",
+    mDomainT: "Own domain over HTTPS", mDomainD: "Pair with your own reverse proxy (Caddy/Nginx) terminating TLS; keep loopback for a same-host proxy or explicitly enable LAN listening.",
+    domainLabel: "Public domain (no scheme or port)",
+    domainHint: "The proxy target stays http://127.0.0.1:PORT; point Cloudflare or your DNS at this machine.",
+    allowLanLabel: "Proxy runs on another host: allow LAN listening (explicit opt-in)",
+    lanHostLabel: "LAN bind address (IPv4 literal)",
+    confirmLabel: "Confirm these settings",
+    back: "Back", next: "Next", submit: "Finish setup",
+    sumMode: "Ingress mode", sumPort: "Listen port", sumBind: "Bind address", sumDomain: "Public domain", sumPwd: "Admin password",
+    sumPwdMask: "set (hidden)",
+    modeLoopback: "Local loopback", modeTunnel: "Cloudflare Tunnel", modeDomain: "Own domain HTTPS",
+    errPwShort: "Admin password must be at least 12 characters", errPwMismatch: "Passwords do not match",
+    errDomain: "Enter a valid domain (e.g. studio.example.com)",
+    errHost: "Enter a valid IPv4 address to enable LAN listening",
+    errGeneric: "Setup failed: ", errLocked: "Setup is already completed; the wizard is locked.",
+    doneTitle: "Setup complete", doneText: "The wizard is now permanently locked (visiting /setup redirects home). You are signed in to the console.",
+    restartNote: "Bind address or port changed: restart the Studio process to apply (launchd/systemd does this automatically on macOS/Linux).",
+    doneBtn: "Open console",
+    lockedTitleDone: "Wizard locked", lockedTextDone: "This instance is already initialized. To re-initialize, manually delete setup.state.json in the data directory and restart.",
+    lockedTitleExt: "Managed by external configuration", lockedTextExt: "An explicit admin token or strict-secret mode was detected, so the browser wizard is disabled. Maintain your .env / process environment instead.",
+    home: "Back to home",
+    guideTitle: "Cloudflare Tunnel step-by-step guide",
+    copy: "Copy", copied: "Copied",
+    footer: "PopoPX Bot Studio · local self-hosted · AGPL-3.0-only"
+  }
+};
+
+var lang = (navigator.language || "zh").toLowerCase().indexOf("zh") === 0 ? "zh" : "en";
+var state = { step: 1, mode: "loopback", status: null, token: "" };
+
+function T(key) { return (I18N[lang] && I18N[lang][key]) || I18N.zh[key] || key; }
+function $(id) { return document.getElementById(id); }
+
+function setLang(next) {
+  lang = next === "en" ? "en" : "zh";
+  document.documentElement.lang = lang === "zh" ? "zh-Hans" : "en";
+  $("langZh").classList.toggle("on", lang === "zh");
+  $("langEn").classList.toggle("on", lang === "en");
+  applyStaticText();
+  if (state.status) { renderGuide(state.status.guide); }
+  renderSummary();
+}
+
+function applyStaticText() {
+  $("brandSub").textContent = T("brand");
+  $("wizardTitle").textContent = T("wizardTitle");
+  $("wizardSub").textContent = T("wizardSub");
+  $("badge1").textContent = T("b1"); $("badge2").textContent = T("b2"); $("badge3").textContent = T("b3");
+  $("credText").textContent = T("credText"); $("credLabel").textContent = T("credLabel");
+  $("pw1Label").textContent = T("pw1Label"); $("pw2Label").textContent = T("pw2Label");
+  $("pwHint").textContent = T("pwHint"); $("modeLabel").textContent = T("modeLabel");
+  $("modeLoopbackTitle").textContent = T("mLoopT"); $("modeLoopbackDesc").textContent = T("mLoopD");
+  $("modeTunnelTitle").textContent = T("mTunnelT"); $("modeTunnelDesc").textContent = T("mTunnelD");
+  $("modeDomainTitle").textContent = T("mDomainT"); $("modeDomainDesc").textContent = T("mDomainD");
+  $("domainLabel").textContent = T("domainLabel"); $("domainHint").textContent = T("domainHint");
+  $("allowLanLabel").textContent = T("allowLanLabel"); $("lanHostLabel").textContent = T("lanHostLabel");
+  $("confirmLabel").textContent = T("confirmLabel");
+  $("backBtn").textContent = T("back");
+  $("nextBtn").textContent = state.step === 3 ? T("submit") : T("next");
+  $("doneTitle").textContent = T("doneTitle"); $("doneText").textContent = T("doneText");
+  $("restartNote").textContent = T("restartNote"); $("doneBtn").textContent = T("doneBtn");
+  $("lockedHome").textContent = T("home");
+  $("footer").textContent = T("footer");
+}
+
+function showError(text) {
+  var el = $("formErr");
+  el.textContent = text;
+  el.classList.add("show");
+}
+function clearError() { $("formErr").classList.remove("show"); }
+
+function setStep(step) {
+  state.step = step;
+  for (var i = 1; i <= 3; i++) { $("step" + i).classList.toggle("hidden", i !== step); }
+  var badges = document.querySelectorAll("#stepBadges span");
+  badges.forEach(function (b) { b.classList.toggle("on", Number(b.dataset.step) <= step); });
+  $("backBtn").style.visibility = step === 1 ? "hidden" : "visible";
+  $("nextBtn").textContent = step === 3 ? T("submit") : T("next");
+  if (step === 3) { renderSummary(); }
+  clearError();
+}
+
+function renderSummary() {
+  if (!$("summary")) { return; }
+  var port = state.status && state.status.port ? state.status.port : 8090;
+  var host = state.mode === "domain" && $("allowLan").checked
+    ? ($("lanHost").value.trim() || "0.0.0.0") : "127.0.0.1";
+  var modeText = state.mode === "loopback" ? T("modeLoopback")
+    : state.mode === "tunnel" ? T("modeTunnel") : T("modeDomain");
+  var rows = [
+    [T("sumMode"), modeText],
+    [T("sumBind"), host],
+    [T("sumPort"), String(port)],
+  ];
+  if (state.mode === "domain") { rows.push([T("sumDomain"), $("domain").value.trim() || "—"]); }
+  rows.push([T("sumPwd"), T("sumPwdMask")]);
+  $("summary").innerHTML = rows.map(function (r) {
+    return "<div>" + r[0] + "：<b>" + escapeHtml(r[1]) + "</b></div>";
+  }).join("");
+}
+
+function escapeHtml(text) {
+  return String(text).replace(/[&<>"']/g, function (c) {
+    return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c];
+  });
+}
+
+function renderGuide(guide) {
+  if (!guide || !guide[lang]) { $("guideCard").style.display = "none"; return; }
+  var g = guide[lang];
+  $("guideCard").style.display = "block";
+  $("guideTitle").textContent = g.title;
+  $("guideIntro").textContent = g.intro;
+  var html = "";
+  (g.steps || []).forEach(function (step) {
+    html += '<div class="step"><div class="step-head">' + escapeHtml(step.title) + "</div>";
+    (step.commands || []).forEach(function (cmd) {
+      html += '<div class="cmd"><pre>' + escapeHtml(cmd) + '</pre>' +
+        '<button type="button" class="copy" data-cmd="' + escapeHtml(cmd) + '">' + escapeHtml(T("copy")) + "</button></div>";
+    });
+    html += "</div>";
+  });
+  $("guideSteps").innerHTML = html;
+  $("guideNotes").innerHTML = (g.notes || []).map(function (n) { return "<li>" + escapeHtml(n) + "</li>"; }).join("");
+  document.querySelectorAll(".cmd .copy").forEach(function (btn) {
+    btn.addEventListener("click", function () {
+      var text = btn.getAttribute("data-cmd");
+      var done = function () {
+        btn.classList.add("done"); btn.textContent = T("copied");
+        setTimeout(function () { btn.classList.remove("done"); btn.textContent = T("copy"); }, 1400);
+      };
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(text).then(done, done);
+      } else {
+        var ta = document.createElement("textarea");
+        ta.value = text; document.body.appendChild(ta); ta.select();
+        try { document.execCommand("copy"); } catch (e) {}
+        document.body.removeChild(ta); done();
+      }
+    });
+  });
+}
+
+function applyStatus(payload) {
+  state.status = payload;
+  if (payload.completed) {
+    $("wizardCard").style.display = "none";
+    $("lockedCard").style.display = "block";
+    $("lockedTitle").textContent = T("lockedTitleDone");
+    $("lockedText").textContent = T("lockedTextDone");
+    $("guideCard").style.display = "none";
+    return;
+  }
+  if (payload.locked_reason && payload.locked_reason !== "completed") {
+    $("wizardCard").style.display = "none";
+    $("lockedCard").style.display = "block";
+    $("lockedTitle").textContent = T("lockedTitleExt");
+    $("lockedText").textContent = T("lockedTextExt") + " [" + payload.locked_reason + "]";
+    $("guideCard").style.display = "none";
+    return;
+  }
+  $("wizardCard").style.display = "block";
+  $("credBox").classList.toggle("hidden", !payload.requires_credential);
+  if (payload.guide) { renderGuide(payload.guide); } else { $("guideCard").style.display = "none"; }
+  renderSummary();
+}
+
+function fetchStatus() {
+  var headers = {};
+  if (state.token) { headers["X-Studio-Token"] = state.token; }
+  return fetch("/api/setup/status", { headers: headers, credentials: "same-origin" })
+    .then(function (r) { return r.json(); })
+    .then(applyStatus)
+    .catch(function () { showError(T("errGeneric") + "status"); });
+}
+
+function chooseMode(mode) {
+  state.mode = mode;
+  document.querySelectorAll(".mode").forEach(function (el) {
+    var on = el.dataset.mode === mode;
+    el.classList.toggle("on", on); el.setAttribute("aria-checked", on ? "true" : "false");
+  });
+  $("domainBox").classList.toggle("hidden", mode !== "domain");
+}
+
+document.querySelectorAll(".mode").forEach(function (el) {
+  el.addEventListener("click", function () { chooseMode(el.dataset.mode); });
+  el.addEventListener("keydown", function (ev) {
+    if (ev.key === "Enter" || ev.key === " ") { ev.preventDefault(); chooseMode(el.dataset.mode); }
+  });
+});
+$("allowLan").addEventListener("change", function () {
+  var on = $("allowLan").checked;
+  $("lanHost").classList.toggle("hidden", !on);
+  $("lanHostLabel").classList.toggle("hidden", !on);
+});
+
+$("backBtn").addEventListener("click", function () { if (state.step > 1) { setStep(state.step - 1); } });
+
+$("setupForm").addEventListener("submit", function (ev) {
+  ev.preventDefault();
+  clearError();
+  if (state.step === 1) {
+    var pw1 = $("pw1").value, pw2 = $("pw2").value;
+    if (pw1.length < 12) { showError(T("errPwShort")); return; }
+    if (pw1 !== pw2) { showError(T("errPwMismatch")); return; }
+    setStep(2);
+    return;
+  }
+  if (state.step === 2) {
+    if (state.mode === "domain") {
+      var domain = $("domain").value.trim().toLowerCase();
+      if (!/^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+$/.test(domain)) {
+        showError(T("errDomain")); return;
+      }
+      if ($("allowLan").checked) {
+        var host = $("lanHost").value.trim();
+        if (!/^\d{1,3}(\.\d{1,3}){3}$/.test(host)) { showError(T("errHost")); return; }
+      }
+    }
+    setStep(3);
+    return;
+  }
+  var body = {
+    password: $("pw1").value,
+    mode: state.mode,
+    language: lang,
+    domain: state.mode === "domain" ? $("domain").value.trim().toLowerCase() : "",
+    allow_lan: state.mode === "domain" && $("allowLan").checked,
+    host: state.mode === "domain" && $("allowLan").checked ? $("lanHost").value.trim() : "127.0.0.1"
+  };
+  var headers = { "Content-Type": "application/json" };
+  if (state.token) { headers["X-Studio-Token"] = state.token; }
+  $("nextBtn").disabled = true;
+  fetch("/api/setup/complete", {
+    method: "POST", headers: headers, credentials: "same-origin", body: JSON.stringify(body)
+  }).then(function (r) { return r.json().then(function (data) { return { status: r.status, data: data }; }); })
+    .then(function (res) {
+      $("nextBtn").disabled = false;
+      if (res.data && res.data.ok) {
+        $("wizardCard").style.display = "none";
+        $("guideCard").style.display = "none";
+        $("doneCard").classList.remove("hidden");
+        $("doneCard").style.display = "block";
+        if (res.data.restart_required) { $("restartNote").classList.remove("hidden"); }
+        setTimeout(function () { location.replace(res.data.redirect || "/"); }, 1600);
+        return;
+      }
+      if (res.status === 403 && res.data && res.data.error === "setup_already_completed") {
+        location.replace("/"); return;
+      }
+      if (res.status === 401) {
+        $("credBox").classList.remove("hidden");
+        showError(T("errGeneric") + (res.data.description || "401"));
+        return;
+      }
+      var problems = (res.data && res.data.problems) || [];
+      showError(T("errGeneric") + (problems.join("；") || (res.data && res.data.description) || res.status));
+    })
+    .catch(function () { $("nextBtn").disabled = false; showError(T("errGeneric") + "network"); });
+});
+
+$("existingToken").addEventListener("change", function () {
+  state.token = $("existingToken").value.trim();
+  fetchStatus();
+});
+
+setLang(lang);
+setStep(1);
+fetchStatus();
+</script>
+</body>
+</html>

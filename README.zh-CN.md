@@ -31,6 +31,16 @@ Ed25519 身份由它域分离派生）与管理员令牌，**不往仓库里写�
 生成后页面给出连接串 `popopx://bot/<bot_id>?fp=…&pap=…` 与二维码，以及 Live Playground：
 回答由 `builtin_starter` 执行器在本进程内生成，每一次外发都会先暂停等你放行或拒绝。
 
+一键后台部署用 `./install.sh`：校验 Python ≥ 3.11、创建隔离 `.venv`、注册用户级守护进程
+（macOS LaunchAgent / Linux systemd --user，默认只绑回环，显式 `--lan` 才开放），等
+`/healthz` 就绪后直接打印 `http://127.0.0.1:<端口>/setup`（另有 `--check` 预检、
+`--dry-run` 只打印不动盘、`--uninstall` 卸载守护进程但保留数据目录）。**`/setup` 网页
+初始化向导**引导你设置管理员密码、选择网络模式（本地回环 / Cloudflare Tunnel 零公网穿透 /
+自有域名 HTTPS），并把 `<数据目录>/studio.env` 与 `<数据目录>/admin.token`（均 0600）
+原子落盘，无需重启即时生效。完成后向导**永久锁定**——接口恒返回
+`403 setup_already_completed`、页面重定向首页；只有人工删除 `setup.state.json` 才会重新
+武装。向导与控制台「设置」面板内嵌同一份中英双语、可一键复制的 Cloudflare Tunnel 分步指南。
+
 Docker 同样零配置：
 
 ```bash
@@ -45,7 +55,7 @@ docker compose logs studio | head -40   # 控制台地址 + 一次性管理员�
   `/usr/local/bin/popopx-cli`，或用 `--no-node-download` 完全跳过。
 - 模型零下载：`needle3.cact`（33.7 MiB，<50 MB）随仓库内置，加载前做 SHA-256 完整性校验，
   部署启动后即刻可用；没有 C 运行时或 SDK 时自动退回本仓自带的确定性抽取器（第 5 节）。
-- 自检门禁：`python3 -m app.main --self-test` → **49 组 / 14431 条真实断言 / 0 失败 / 约 40 秒 / 退出码 0**，
+- 自检门禁：`python3 -m app.main --self-test` → **50 组 / 14564 条真实断言 / 0 失败 / 约 40 秒 / 退出码 0**，
   只依赖 `studio/tests/fake_popopx_cli.py`（同样讲真协议、且把 profile 存在 `bot_chat.db` 里的有状态替身），不联网、不连 SMP。
 - 独立 Agent 平台：统一执行器契约（本地 / Provider / MCP / 插件 / 远端节点 / 外部服务）、单一权威的
   16 态任务账本与带租约/心跳/退避/DLQ 的派发 Worker、版本化工作流引擎（草稿 → 不可变发布 → 运行，
@@ -704,7 +714,8 @@ cd studio
 | `ops_center` | 81 | 六面板数据形状（Bot Fleet、Workflow Monitor、Task Center、Integration Center、Security Center、Resource Center）、按 `trace_id`/`task_id`/`correlation_id` 串联的 `trace`、适配器 enabled/configured/reachable 如实展示、一次性探测与开关语义，以及 401/422 边界 |
 | `signed_update` | 380 | `release-manifest.json` 模式/签名矩阵（通过、篡改、错钥、垃圾数据、逐字段非法值）、受信公钥 env/内置解析与指纹、manual/security_only/auto 策略判定、双目录启动/staging/切换/回滚/清理与外来符号链接、权限拒绝、0600 journal 合并语义、Worker 排空等待与超时审计及停止认领、物理数据库备份（精确文件名、0600、完整性、复用、坏备份拒绝）、网络篡改矩阵（SUMS/清单/归档/BUILD-MANIFEST 签名、版本与摘要漂移、穿越、重定向、staging 清理）、切换成功、健康失败数据库还原与启动/停止/备份失败、服务端 apply/rollback 的 journal 与 spawn 失败恢复、运营中心更新 API（鉴权、confirm、grace、trace 时间线、无更新器 503），以及真实 CLI（`status --json`、无 `--yes` 拒绝 apply） |
 | `quickstart` | 121 | 空数据目录零配置引导（一次性高熵管理员令牌 0600 落盘且幂等复用、field/eco 密钥生成、严格模式不生成任何密钥且不落令牌文件）、5 套行业模板、用生成令牌冷启动直达管理 API、模板绑定的 `builtin_starter` 回答（意图、来源、可读兜底）、带人设/工具/已发布工作流的 Bot 创建、连接 URI（`popopx://bot/…?fp=sha256:…&pap=…`）与方形二维码矩阵，以及 Live Playground 审批闭环（待决绑定、放行与拒绝、事后无待决项） |
-| 合计 | **14431** | 49/49 组 0 失败，退出码 0 |
+| `setup_wizard` | 131 | `/setup` 真实路由状态机：回环直连且无转发头时免令牌，反代/远程来源必须携带现有令牌（401 与限流），三种模式（loopback / `tunnel` / `domain`）的域名/host/端口校验与弱口令拒绝，配置优先级（进程环境 > 向导托管 `studio.env` > 仓库 `.env`），`studio.env` + `admin.token` + `setup.state.json`（提交点最后写）三文件 0600 原子落盘，永久防重装锁（二次提交 `403 setup_already_completed`、文件字节不变、`GET /setup` → 302）与免重启的活令牌轮换，外部配置拒绝（production / 严格密钥 / 显式令牌 → `403 setup_requires_external_config`），带端口/域名插值的中英双语七步 Cloudflare Tunnel 指南，以及 `install.sh` 契约（`bash -n`、`--help`、`--check`、零副作用的 `--dry-run`、`--port` 边界）与向导页离线资源、一键复制保证 |
+| 合计 | **14564** | 50/50 组 0 失败，退出码 0 |
 
 ## 11. 运维与安全注意
 
