@@ -177,7 +177,7 @@ Provider 不可达等可选依赖只作为 `checks.cli` 等信息字段，不会
 
 `.github/workflows/release.yml` 只在推送 `v*` 标签时运行，顺序是：
 
-1. 全量自检门禁（49 组 / 14431 条断言 / 0 失败），计数 grep 硬断言；
+1. 全量自检门禁（50 组 / 14564 条断言 / 0 失败），计数 grep 硬断言；
 2. 校验标签与根 `VERSION` 一致、检出提交与 `GITHUB_SHA` 一致；
 3. 从 `CHANGELOG.md` 抽取 `## [x.y.z]` 段落作为发行说明；
 4. `scripts/build-release.sh --builtin-pubkey <签名公钥> --security <0|1> --tests <记录>`

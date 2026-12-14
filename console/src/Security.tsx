@@ -3,6 +3,7 @@ import { Button, Dialog, Input, Modal, Select, Switch } from "glisse";
 import { api, exportAudit } from "./api";
 import type { Translate } from "./i18n";
 import type { BotRow, StatusResponse } from "./types";
+import SetupGuide from "./SetupGuide";
 import { Card, Chip, Empty, KV, errorText, fmtTime, stateTone } from "./ui";
 
 type ScopeRow = { scoped: boolean; capp_t: string; grants: any[]; error?: string };
@@ -255,6 +256,8 @@ export default function Security(props: {
           )}
         </Card>
       )}
+
+      <SetupGuide notify={notify} />
 
       <div className="lg-grid bots">
         {bots.map((bot) => {

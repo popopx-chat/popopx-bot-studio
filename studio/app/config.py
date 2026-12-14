@@ -94,6 +94,14 @@ def find_env_file(start: Optional[Path] = None) -> Optional[Path]:
     return cwd_candidate if cwd_candidate.is_file() else None
 
 
+def managed_env_dir(env: Dict[str, str]) -> Path:
+    """向导托管配置（``studio.env``）所在的数据目录，按给定环境映射解析。"""
+    override = env.get("POPOPX_STUDIO_DATA_DIR") or env.get("STUDIO_DATA_DIR")
+    if override:
+        return Path(override).expanduser().resolve()
+    return default_data_dir()
+
+
 def is_loopback_host(host: str) -> bool:
     """True for addresses that cannot be reached from another machine."""
     lowered = host.strip().strip("[]").lower()
@@ -182,6 +190,10 @@ class Settings:
     host: str = DEFAULT_HOST
     port: int = DEFAULT_PORT
     admin_token: str = ""
+    #: 管理员令牌来源：``process_env`` / ``studio_env`` / ``env_file``；空串表示
+    #: 未显式配置（零配置引导可能从 ``admin.token`` 生成，向导改写文件后活进程
+    #: 按文件实时解析；显式来源保持原有优先级，不参与文件解析）。
+    admin_token_source: str = ""
     environment: str = "development"
     #: ``POPOPX_STUDIO_STRICT_SECRETS=1``：关闭零配置引导里的自动生成动作
     #: （管理员令牌 / 密钥文件必须由运维显式提供；production 环境始终如此）。
@@ -553,10 +565,23 @@ def load_settings(
 ) -> Settings:
     """Build *Settings* from ``os.environ`` plus the first ``.env`` found."""
     env = dict(os.environ if environ is None else environ)
-    resolved_env_file = env_file if env_file is not None else find_env_file()
-    if resolved_env_file is not None:
-        for key, value in load_env_file(resolved_env_file, env).items():
+    # 优先级：进程环境 > data 目录的向导托管配置（studio.env）> 仓库 .env。
+    # 托管配置只由 /setup 向导写入（HOST/PORT/ALLOW_LAN 等无秘密项），必须先于
+    # 仓库 .env 合并，否则仓库 .env 会压过向导在浏览器里做出的选择。
+    managed_env_file = managed_env_dir(env) / "studio.env"
+    managed_token = False
+    if managed_env_file.is_file():
+        managed_pairs = load_env_file(managed_env_file, env)
+        for key, value in managed_pairs.items():
             env.setdefault(key, value)
+        managed_token = bool((managed_pairs.get("STUDIO_ADMIN_TOKEN") or "").strip())
+    resolved_env_file = env_file if env_file is not None else find_env_file()
+    file_token = False
+    if resolved_env_file is not None:
+        file_pairs = load_env_file(resolved_env_file, env)
+        for key, value in file_pairs.items():
+            env.setdefault(key, value)
+        file_token = bool((file_pairs.get("STUDIO_ADMIN_TOKEN") or "").strip())
 
     host = (env.get("STUDIO_HOST") or DEFAULT_HOST).strip() or DEFAULT_HOST
     allow_lan = (env.get("STUDIO_ALLOW_LAN") or "").strip().lower() in {"1", "true", "yes", "on"}
@@ -579,6 +604,15 @@ def load_settings(
         raise ConfigError("BOT_WS_PORT_MAX 必须不小于 BOT_WS_PORT_BASE")
 
     admin_token = (env.get("STUDIO_ADMIN_TOKEN") or "").strip()
+    if admin_token and not managed_token and not file_token:
+        # 令牌只能来自进程环境（两份文件都已因优先级被排除或本身没有该键）。
+        admin_token_source = "process_env"
+    elif admin_token and managed_token:
+        admin_token_source = "studio_env"
+    elif admin_token and file_token:
+        admin_token_source = "env_file"
+    else:
+        admin_token_source = ""
     environment = (env.get("STUDIO_ENV") or "development").strip().lower() or "development"
     if environment not in ENVIRONMENTS:
         raise ConfigError(
@@ -713,6 +747,7 @@ def load_settings(
         host=host,
         port=port,
         admin_token=admin_token,
+        admin_token_source=admin_token_source,
         environment=environment,
         strict_secrets=_bool_env(env, "POPOPX_STUDIO_STRICT_SECRETS", False),
         allow_query_token=allow_query_token,
